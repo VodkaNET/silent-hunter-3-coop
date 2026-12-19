@@ -1,0 +1,30 @@
+#pragma once
+
+#include <windows.h>
+#include <array>
+#include <string>
+
+class PanelGraphics;
+
+struct OverlayContent {
+    std::wstring caption;
+    bool score = false;
+    std::array<std::array<std::wstring, 6>, 3> rows{};
+};
+
+class GameOverlay {
+public:
+    explicit GameOverlay(const PanelGraphics& graphics) : graphics_(graphics) {}
+    ~GameOverlay();
+    static bool registerClass(HINSTANCE instance);
+    void initialize(HINSTANCE instance);
+    void update(HWND game, OverlayContent content);
+
+private:
+    static LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
+    void paint(HDC dc) const;
+
+    const PanelGraphics& graphics_;
+    HWND window_ = nullptr;
+    OverlayContent content_;
+};

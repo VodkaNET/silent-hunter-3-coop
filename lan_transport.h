@@ -10,7 +10,7 @@ namespace sh3 {
 
 inline constexpr std::uint16_t lanPort = 36312;
 inline constexpr std::string_view lanFrameType = "sh3-live-6";
-inline constexpr std::string_view careerFrameType = "sh3-career-1";
+inline constexpr std::string_view careerFrameType = "sh3-career-2";
 
 struct LanSettings {
     std::wstring address;

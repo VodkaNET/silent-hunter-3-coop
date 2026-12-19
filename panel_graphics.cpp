@@ -10,6 +10,10 @@
 
 using Microsoft::WRL::ComPtr;
 
+PanelGraphics::~PanelGraphics() {
+    if (overlayLogo_) DeleteObject(overlayLogo_);
+}
+
 bool PanelGraphics::initialize(HWND window) {
     DXGI_SWAP_CHAIN_DESC swap{};
     swap.BufferCount = 2;
@@ -117,8 +121,46 @@ bool PanelGraphics::loadLogo() {
 
     const D3D11_SUBRESOURCE_DATA content{pixels.data(), stride, 0};
     ComPtr<ID3D11Texture2D> bitmap;
-    return SUCCEEDED(device_->CreateTexture2D(&texture, &content, &bitmap)) &&
-           SUCCEEDED(device_->CreateShaderResourceView(bitmap.Get(), nullptr, &logo_));
+    if (FAILED(device_->CreateTexture2D(&texture, &content, &bitmap)) ||
+        FAILED(device_->CreateShaderResourceView(bitmap.Get(), nullptr, &logo_))) return false;
+
+    BITMAPINFO dib{};
+    dib.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    dib.bmiHeader.biWidth = static_cast<LONG>(width);
+    dib.bmiHeader.biHeight = -static_cast<LONG>(height);
+    dib.bmiHeader.biPlanes = 1;
+    dib.bmiHeader.biBitCount = 32;
+    void* bits = nullptr;
+    overlayLogo_ = CreateDIBSection(nullptr, &dib, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (overlayLogo_) {
+        overlayCrop_ = {static_cast<LONG>(left), static_cast<LONG>(top),
+                        static_cast<LONG>(right), static_cast<LONG>(bottom)};
+        auto* bgra = static_cast<BYTE*>(bits);
+        for (size_t i = 0; i < pixels.size(); i += 4) {
+            const auto alpha = pixels[i + 3];
+            bgra[i] = static_cast<BYTE>(pixels[i + 2] * alpha / 255);
+            bgra[i + 1] = static_cast<BYTE>(pixels[i + 1] * alpha / 255);
+            bgra[i + 2] = static_cast<BYTE>(pixels[i] * alpha / 255);
+            bgra[i + 3] = alpha;
+        }
+    }
+    return true;
+}
+
+void PanelGraphics::drawOverlayLogo(HDC dc, int x, int y, int width, int height) const {
+    if (!overlayLogo_) return;
+    const int sourceWidth = overlayCrop_.right - overlayCrop_.left;
+    const int sourceHeight = overlayCrop_.bottom - overlayCrop_.top;
+    const int targetWidth = std::min(width, MulDiv(height, sourceWidth, sourceHeight));
+    const int targetHeight = MulDiv(targetWidth, sourceHeight, sourceWidth);
+    const auto source = CreateCompatibleDC(dc);
+    if (!source) return;
+    const auto previous = SelectObject(source, overlayLogo_);
+    const BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+    AlphaBlend(dc, x, y + (height - targetHeight) / 2, targetWidth, targetHeight, source,
+               overlayCrop_.left, overlayCrop_.top, sourceWidth, sourceHeight, blend);
+    SelectObject(source, previous);
+    DeleteDC(source);
 }
 
 void PanelGraphics::drawLogo(float maxWidth) const {

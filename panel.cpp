@@ -10,6 +10,7 @@
 
 #include "live_link.h"
 #include "career_panel.h"
+#include "game_overlay.h"
 #include "panel_graphics.h"
 #include "imgui.h"
 #include "imgui_impl_win32.h"
@@ -37,6 +38,7 @@ constexpr UINT timerId = 1;
 constexpr int toggleHotkey = 1;
 constexpr UINT gameStepMessage = WM_APP + 12;
 constexpr UINT gameMapStopMessage = WM_APP + 13;
+constexpr UINT gameTabMessage = WM_APP + 14;
 
 enum class Action { attach, toggle, mark, close };
 
@@ -262,8 +264,7 @@ std::filesystem::path executablePath() {
 }
 
 
-constexpr wchar_t panelClass[] = L"SH3CoopPanelV7";
-constexpr wchar_t noticeClass[] = L"SH3CoopNoticeV7";
+constexpr wchar_t panelClass[] = L"SH3CoopPanelV8";
 constexpr wchar_t title[] = L"Silent Hunter 3 CO-OP";
 constexpr ImVec4 muted{0.62f, 0.71f, 0.76f, 1};
 constexpr ImVec4 teal{0.42f, 0.81f, 0.77f, 1};
@@ -306,7 +307,7 @@ PanelSettings readSettings() {
         result.logs = result.shared / L"logs";
         std::filesystem::create_directories(result.shared);
     } else if (count != 1) {
-        throw std::runtime_error("Usage: sh3_sync_panel_v7 [--host SHARED_FOLDER | --guest SHARED_FOLDER]");
+        throw std::runtime_error("Usage: sh3_sync_panel_v8 [--host SHARED_FOLDER | --guest SHARED_FOLDER]");
     } else if (_wcsicmp(executable.filename().c_str(), L"SH3-LAN-Host.exe") == 0) {
         result.lan.emplace();
         result.lan->roomCode = sh3::newRoomCode();
@@ -341,13 +342,13 @@ void setupStyle(float scale) {
     style.ItemSpacing = {10, 8};
     style.CellPadding = {8, 3};
     auto* colors = style.Colors;
-    colors[ImGuiCol_WindowBg] = {0.05f, 0.075f, 0.094f, 1};
-    colors[ImGuiCol_ChildBg] = {0.085f, 0.123f, 0.149f, 1};
+    colors[ImGuiCol_WindowBg] = {0.054f, 0.058f, 0.061f, 1};
+    colors[ImGuiCol_ChildBg] = {0.084f, 0.091f, 0.094f, 1};
     colors[ImGuiCol_PopupBg] = colors[ImGuiCol_ChildBg];
     colors[ImGuiCol_Border] = {0.19f, 0.25f, 0.28f, 1};
     colors[ImGuiCol_Text] = {0.90f, 0.94f, 0.95f, 1};
     colors[ImGuiCol_TextDisabled] = muted;
-    colors[ImGuiCol_FrameBg] = {0.12f, 0.17f, 0.20f, 1};
+    colors[ImGuiCol_FrameBg] = {0.12f, 0.15f, 0.16f, 1};
     colors[ImGuiCol_FrameBgHovered] = {0.17f, 0.24f, 0.27f, 1};
     colors[ImGuiCol_FrameBgActive] = colors[ImGuiCol_FrameBgHovered];
     colors[ImGuiCol_Button] = {0.15f, 0.26f, 0.29f, 1};
@@ -356,6 +357,9 @@ void setupStyle(float scale) {
     colors[ImGuiCol_Header] = colors[ImGuiCol_Button];
     colors[ImGuiCol_HeaderHovered] = colors[ImGuiCol_ButtonHovered];
     colors[ImGuiCol_HeaderActive] = colors[ImGuiCol_ButtonActive];
+    colors[ImGuiCol_Tab] = colors[ImGuiCol_FrameBg];
+    colors[ImGuiCol_TabHovered] = colors[ImGuiCol_ButtonHovered];
+    colors[ImGuiCol_TabSelected] = colors[ImGuiCol_ButtonActive];
     colors[ImGuiCol_CheckMark] = teal;
     colors[ImGuiCol_NavCursor] = teal;
     style.ScaleAllSizes(scale);
@@ -377,38 +381,50 @@ void setupStyle(float scale) {
     }
 }
 
-LRESULT CALLBACK noticeProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
-    if (message == WM_NCHITTEST) return HTTRANSPARENT;
-    if (message == WM_ERASEBKGND) return 1;
-    if (message != WM_PAINT) return DefWindowProcW(window, message, wParam, lParam);
-    PAINTSTRUCT paint{};
-    const auto dc = BeginPaint(window, &paint);
-    RECT bounds{};
-    GetClientRect(window, &bounds);
-    SetDCBrushColor(dc, RGB(18, 30, 37));
-    const auto brush = static_cast<HBRUSH>(GetStockObject(DC_BRUSH));
-    FillRect(dc, &bounds, brush);
-    SetDCBrushColor(dc, RGB(80, 146, 142));
-    FrameRect(dc, &bounds, brush);
-    const int dpi = static_cast<int>(GetDpiForWindow(window));
-    const auto px = [dpi](int value) { return MulDiv(value, dpi, 96); };
-    RECT heading{px(10), px(5), bounds.right - px(10), px(23)};
-    RECT action{px(10), px(23), bounds.right - px(10), bounds.bottom - px(4)};
-    wchar_t label[128]{};
-    GetWindowTextW(window, label, static_cast<int>(std::size(label)));
-    SetBkMode(dc, TRANSPARENT);
-    const auto font = CreateFontW(-px(14), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                                   OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                                   DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
-    const auto previous = SelectObject(dc, font);
-    SetTextColor(dc, RGB(152, 211, 205));
-    DrawTextW(dc, title, -1, &heading, DT_SINGLELINE | DT_NOPREFIX);
-    SetTextColor(dc, RGB(237, 244, 246));
-    DrawTextW(dc, label, -1, &action, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
-    SelectObject(dc, previous);
-    DeleteObject(font);
-    EndPaint(window, &paint);
-    return 0;
+OverlayContent scoreContent(const std::optional<sh3::career::PortView>& state) {
+    OverlayContent result;
+    result.score = true;
+    result.rows[0][0] = L"Хост";
+    result.rows[1][0] = L"Гость";
+    result.rows[2][0] = L"Вместе";
+    for (auto& row : result.rows) {
+        for (size_t column = 1; column < row.size(); ++column) row[column] = L"—";
+    }
+    const sh3::career::Result* host = nullptr;
+    const sh3::career::Result* guest = nullptr;
+    if (state && state->underway) {
+        host = state->hostReport ? &*state->hostReport : nullptr;
+        guest = state->guestReport ? &*state->guestReport : nullptr;
+        result.caption = (host || guest) ? L"Поход · отчёты игроков" : L"Поход · отчётов пока нет";
+    } else if (state && state->last) {
+        host = &state->last->host;
+        guest = &state->last->guest;
+        result.caption = state->last->completed ?
+            (*state->last->completed ? L"Последний поход · выполнено" : L"Последний поход · не выполнено") :
+            L"Последний поход";
+    } else {
+        result.caption = L"Отчётов пока нет";
+    }
+    const auto setRow = [](auto& row, const sh3::career::Result& report) {
+        row[1] = std::to_wstring(report.tonnage) + L" т";
+        if (!report.ships) return;
+        const auto& ships = *report.ships;
+        row[2] = std::to_wstring(ships.merchant + ships.warship + ships.other);
+        row[3] = std::to_wstring(ships.merchant);
+        row[4] = std::to_wstring(ships.warship);
+        row[5] = std::to_wstring(ships.other);
+    };
+    if (host) setRow(result.rows[0], *host);
+    if (guest) setRow(result.rows[1], *guest);
+    if (host && guest) {
+        sh3::career::Result combined{host->tonnage + guest->tonnage, 0, {}};
+        if (host->ships && guest->ships) {
+            combined.ships = sh3::career::ShipCounts{host->ships->merchant + guest->ships->merchant,
+                host->ships->warship + guest->ships->warship, host->ships->other + guest->ships->other};
+        }
+        setRow(result.rows[2], combined);
+    }
+    return result;
 }
 
 void beginCard(const char* id, const char* heading) {
@@ -441,7 +457,6 @@ public:
 
     ~Panel() {
         input_.stop();
-        if (notice_) DestroyWindow(notice_);
         if (renderReady_) ImGui_ImplDX11_Shutdown();
         if (platformReady_) ImGui_ImplWin32_Shutdown();
         if (ImGui::GetCurrentContext()) ImGui::DestroyContext();
@@ -463,10 +478,8 @@ public:
         if (!renderReady_) throw std::runtime_error("Could not initialize Dear ImGui.");
 
         if (paired_) {
-            keyboardReady_ = input_.start(window, gameStepMessage, gameMapStopMessage, !guest_);
-            notice_ = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
-                        noticeClass, L"", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, instance, nullptr);
-            if (notice_) SetLayeredWindowAttributes(notice_, 0, 247, LWA_ALPHA);
+            keyboardReady_ = input_.start(window, gameStepMessage, gameMapStopMessage, gameTabMessage, !guest_);
+            overlay_.initialize(instance);
         } else {
             hotkeyReady_ = RegisterHotKey(window_, toggleHotkey, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_F8) != FALSE;
         }
@@ -511,6 +524,14 @@ public:
                 controller_->submit({Action::attach, autoPid_, {}});
             }
         }
+        if (settings_.lan && !closing_) {
+            if (!career_) career_.emplace(settings_.profile.parent_path() / "career", guest_);
+            career_->update(view_.live, view_.careerFrame);
+            if (const auto output = career_->outgoing(); output != lastCareerFrame_) {
+                lastCareerFrame_ = output;
+                controller_->submitCareerFrame(output);
+            }
+        }
         if (paired_) {
             input_.setGame(view_.live.pid, available() && !guest_ && canToggle(), view_.link.mapBlocked);
             updateNotice();
@@ -539,8 +560,6 @@ public:
             drawJoin();
         } else {
             if (settings_.lan) {
-                if (!career_) career_.emplace(settings_.profile.parent_path() / "career", guest_);
-                career_->update(view_.live, view_.careerFrame);
                 if (ImGui::BeginTabBar("mainTabs")) {
                     if (ImGui::BeginTabItem("Комната")) {
                         drawConnection();
@@ -554,14 +573,10 @@ public:
                     if (openInvite) careerInviteShown_ = true;
                     const auto flags = openInvite ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
                     if (ImGui::BeginTabItem("Карьера", nullptr, flags)) {
-                        career_->draw(window_);
+                        if (career_) career_->draw(window_, graphics_);
                         ImGui::EndTabItem();
                     }
                     ImGui::EndTabBar();
-                }
-                if (const auto output = career_->outgoing(); output != lastCareerFrame_) {
-                    lastCareerFrame_ = output;
-                    controller_->submitCareerFrame(output);
                 }
             } else {
                 drawTools();
@@ -580,6 +595,11 @@ public:
 
     void gameStep(int direction, bool fromHud) {
         if (controller_ && paired_ && !guest_ && !closing_) controller_->submitStep(direction, fromHud);
+    }
+
+    void gameTab(bool held) {
+        tabHeld_ = held;
+        updateNotice();
     }
 
     void gameMapStop() {
@@ -789,32 +809,25 @@ private:
     }
 
     void updateNotice() {
-        if (!notice_) return;
-        std::wstring text;
-        if (view_.link.mapStopPending) {
-            text = L"Карта · обе игры переходят к ×1";
-        } else if (view_.link.mapReadyToEdit) {
-            text = L"Карта · ×1, повтори действие";
-        } else if (view_.link.preview) {
-            text = L"Выбрано ×" + std::to_wstring(view_.link.preview);
-        }
         const auto game = GetForegroundWindow();
         DWORD owner = 0;
         GetWindowThreadProcessId(game, &owner);
-        POINT corner{};
-        if (closing_ || !owner || owner != view_.live.pid || text.empty() || !ClientToScreen(game, &corner)) {
-            if (IsWindowVisible(notice_)) ShowWindow(notice_, SW_HIDE);
+        if (closing_ || !owner || owner != view_.live.pid) {
+            tabHeld_ = false;
+            overlay_.update(nullptr, {});
             return;
         }
-        if (noticeText_ != text) {
-            noticeText_ = std::move(text);
-            SetWindowTextW(notice_, noticeText_.c_str());
-            InvalidateRect(notice_, nullptr, FALSE);
+        OverlayContent content;
+        if (tabHeld_) {
+            content = scoreContent(career_ ? career_->score() : std::nullopt);
+        } else if (view_.link.mapStopPending) {
+            content.caption = L"Карта · обе игры переходят к ×1";
+        } else if (view_.link.mapReadyToEdit) {
+            content.caption = L"Карта · ×1, повтори действие";
+        } else if (view_.link.preview) {
+            content.caption = L"Выбрано ×" + std::to_wstring(view_.link.preview);
         }
-        const int dpi = static_cast<int>(GetDpiForWindow(game));
-        const auto px = [dpi](int value) { return MulDiv(value, dpi, 96); };
-        SetWindowPos(notice_, HWND_TOPMOST, corner.x + px(22), corner.y + px(54), px(269), px(46),
-                     SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        overlay_.update(game, std::move(content));
     }
 
     PanelSettings settings_;
@@ -822,8 +835,10 @@ private:
     bool paired_;
     std::unique_ptr<Controller> controller_;
     PanelGraphics graphics_;
+    GameOverlay overlay_{graphics_};
     sh3::GameInput input_;
-    HWND window_ = nullptr, notice_ = nullptr;
+    HWND window_ = nullptr;
+    bool tabHeld_ = false;
     float scale_ = 1;
     UINT width_ = 0, height_ = 0;
     bool platformReady_ = false, renderReady_ = false, minimized_ = false;
@@ -833,7 +848,6 @@ private:
     std::chrono::steady_clock::time_point refreshAt_{};
     std::vector<DWORD> ids_;
     std::vector<std::wstring> addresses_;
-    std::wstring noticeText_;
     std::string joinError_;
     std::array<char, 16> address_{};
     std::array<char, 32> roomCode_{};
@@ -871,6 +885,7 @@ LRESULT CALLBACK panelProc(HWND window, UINT message, WPARAM wParam, LPARAM lPar
         case WM_HOTKEY: if (wParam == toggleHotkey) panel->shortcut(); return 0;
         case gameStepMessage: panel->gameStep(wParam ? 1 : -1, lParam != 0); return 0;
         case gameMapStopMessage: panel->gameMapStop(); return 0;
+        case gameTabMessage: panel->gameTab(wParam != 0); return 0;
         case WM_DESTROY:
             KillTimer(window, timerId);
             UnregisterHotKey(window, toggleHotkey);
@@ -893,7 +908,7 @@ bool registerWindowClass(HINSTANCE instance, const wchar_t* name, WNDPROC proc) 
 
 int runPanel(HINSTANCE instance, int show) {
     if (!registerWindowClass(instance, panelClass, panelProc) ||
-        !registerWindowClass(instance, noticeClass, noticeProc)) {
+        !GameOverlay::registerClass(instance)) {
         throw std::runtime_error("Could not register the panel windows.");
     }
     Panel panel(readSettings());
@@ -944,4 +959,3 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     if (SUCCEEDED(com)) CoUninitialize();
     return status;
 }
-

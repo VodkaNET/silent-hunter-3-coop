@@ -146,19 +146,18 @@ GameInput* GameInput::active_ = nullptr;
 
 GameInput::~GameInput() { stop(); }
 
-bool GameInput::start(HWND receiver, UINT message, UINT mapStopMessage, bool host) {
+bool GameInput::start(HWND receiver, UINT message, UINT mapStopMessage, UINT tabMessage, bool host) {
     if (active_) {
         return false;
     }
     receiver_ = receiver;
     message_ = message;
     mapStopMessage_ = mapStopMessage;
+    tabMessage_ = tabMessage;
     host_ = host;
     active_ = this;
     const auto module = GetModuleHandleW(nullptr);
-    if (host_) {
-        keyboard_ = SetWindowsHookExW(WH_KEYBOARD_LL, onKey, module, 0);
-    }
+    keyboard_ = SetWindowsHookExW(WH_KEYBOARD_LL, onKey, module, 0);
     mouse_ = SetWindowsHookExW(WH_MOUSE_LL, onMouse, module, 0);
     return keyboard_ != nullptr;
 }
@@ -180,6 +179,7 @@ void GameInput::stop() {
 void GameInput::setGame(DWORD pid, bool enabled, bool mapBlocked) {
     if (pid != pid_) {
         pid_ = pid;
+        tabHeld_ = false;
         if (host_) {
             hud_ = TimeHud::read(gameFolder(pid_));
         }
@@ -210,7 +210,17 @@ int GameInput::hudStepAt(HWND window, POINT position) const {
 }
 
 bool GameInput::handleKey(WPARAM message, const KBDLLHOOKSTRUCT& key) {
-    if (key.vkCode != VK_ADD && key.vkCode != VK_SUBTRACT) {
+    if (key.vkCode == VK_TAB) {
+        if (message == WM_KEYUP || message == WM_SYSKEYUP) {
+            if (tabHeld_) PostMessageW(receiver_, tabMessage_, FALSE, 0);
+            tabHeld_ = false;
+        } else if (message == WM_KEYDOWN && !tabHeld_ && foregroundGame() &&
+                   !(GetAsyncKeyState(VK_CONTROL) & 0x8000)) {
+            tabHeld_ = PostMessageW(receiver_, tabMessage_, TRUE, 0) != FALSE;
+        }
+        return false;
+    }
+    if (!host_ || (key.vkCode != VK_ADD && key.vkCode != VK_SUBTRACT)) {
         return false;
     }
     const bool plus = key.vkCode == VK_ADD;
