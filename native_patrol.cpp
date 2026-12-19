@@ -23,24 +23,54 @@ constexpr const char* keys[]{"Z01","M01","A01","A02","S01","S02","S03","E01","E0
                              "SNK_MASK","H01","H02","N01","R01","C01","BLD","ALB","TAR"};
 constexpr std::string_view header = "[PLAYER_SUBMARINE]";
 
+bool safeCharacter(char c, std::string_view extra) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+           extra.find(c) != std::string_view::npos;
+}
+
 bool safe(std::string_view value, std::string_view extra = {}) {
-    return !value.empty() && std::all_of(value.begin(), value.end(), [&](char c) {
-        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
-               extra.find(c) != std::string_view::npos;
-    });
+    return !value.empty() && std::all_of(value.begin(), value.end(), [&](char c) { return safeCharacter(c, extra); });
+}
+
+bool emblemPath(std::string_view value) {
+    constexpr std::string_view prefix = "data/emblems/subemblems/";
+    constexpr std::string_view extension = ".tga";
+    if (value.size() <= prefix.size() + extension.size() ||
+        _strnicmp(value.data(), prefix.data(), prefix.size()) != 0 ||
+        _strnicmp(value.data() + value.size() - extension.size(), extension.data(), extension.size()) != 0) {
+        return false;
+    }
+    value.remove_prefix(prefix.size());
+    while (!value.empty()) {
+        const auto slash = value.find('/');
+        const auto component = value.substr(0, slash);
+        if (component.empty() || component.front() == '.' || component.front() == ' ') return false;
+        if (!std::all_of(component.begin(), component.end(), [](char c) {
+            return static_cast<unsigned char>(c) >= 128 || safeCharacter(c, " _-.!()'&");
+        })) return false;
+        if (slash == value.npos) return true;
+        value.remove_prefix(slash + 1);
+    }
+    return false;
+}
+
+bool validEquipment(std::string_view key, std::string_view value) {
+    if (value.empty()) return true;
+    if (value.size() > 120 || value.find("..") != value.npos) return false;
+    if ((key == "E01" || key == "E02") && value.find('/') != value.npos) return emblemPath(value);
+    if (key == "Z01" && value.rfind("data/objects/", 0) == 0) value.remove_prefix(13);
+    return safe(value, "_-.");
+}
+
+bool validBoat(std::string_view name, std::string_view type) {
+    return name.size() <= 32 && safe(name, " ._-") && safe(name.substr(0, 1)) &&
+        type.size() <= 32 && type.size() > 6 && type.rfind("SSType", 0) == 0 && safe(type);
 }
 
 bool validBoat(const Boat& boat) {
-    if (boat.name.size() > 32 || !safe(boat.name, " ._-") || !safe(boat.name.substr(0, 1)) ||
-        boat.type.size() > 32 || boat.type.size() <= 6 || boat.type.rfind("SSType", 0) != 0 ||
-        !safe(boat.type)) return false;
+    if (!validBoat(boat.name, boat.type)) return false;
     for (size_t i = 0; i < boat.equipment.size(); ++i) {
-        const auto& value = boat.equipment[i];
-        if (value.empty()) continue;
-        if (value.size() > 80 || value.find("..") != std::string::npos) return false;
-        if (i == 0 && value.rfind("data/objects/", 0) == 0) {
-            if (!safe(value.substr(13), "_-.")) return false;
-        } else if (!safe(value, "_-.")) return false;
+        if (!validEquipment(keys[i], boat.equipment[i])) return false;
     }
     return true;
 }
@@ -156,6 +186,19 @@ std::string generatedClass(Target& target) {
     return {};
 }
 
+std::string equipmentDifferences(const Fields& seen, const Boat& expected) {
+    std::string changed;
+    for (size_t i = 0; i < expected.equipment.size(); ++i) {
+        if (expected.equipment[i].empty()) continue;
+        const auto field = seen.find(keys[i]);
+        if (field == seen.end() || field->second != expected.equipment[i]) {
+            if (!changed.empty()) changed += ',';
+            changed += keys[i];
+        }
+    }
+    return changed;
+}
+
 void replace(const Path& source, const Path& target, const Path* backup = nullptr) {
     if (!ReplaceFileW(target.c_str(), source.c_str(), backup ? backup->c_str() : nullptr, 0, nullptr, nullptr)) {
         throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), "Запись профиля SH3");
@@ -174,8 +217,16 @@ Boat readBoat(const Path& path) {
     if (!file) throw std::runtime_error("Не удалось прочитать .psc.");
     auto fields = readSection(*file).fields;
     Boat boat{fields["UnitName"], fields["ClassName"], {}};
-    for (size_t i = 0; i < boat.equipment.size(); ++i) boat.equipment[i] = fields[keys[i]];
-    if (!validBoat(boat)) throw std::runtime_error("Имя, класс или комплектация лодки не поддерживаются.");
+    if (!validBoat(boat.name, boat.type)) throw std::runtime_error("Имя или класс лодки не поддерживается.");
+    for (size_t i = 0; i < boat.equipment.size(); ++i) {
+        auto& value = boat.equipment[i];
+        const std::string_view key = keys[i];
+        value = fields[keys[i]];
+        if (key == "Z01" || key == "E01" || key == "E02") std::replace(value.begin(), value.end(), '\\', '/');
+        if (!validEquipment(key, value)) {
+            throw std::runtime_error(std::string("В .psc неподдерживаемое поле оснащения: ") + keys[i] + ".");
+        }
+    }
     return boat;
 }
 
@@ -184,7 +235,12 @@ std::string encode(const Exchange& data) {
     std::ostringstream out;
     out << "P9 " << data.id << ' ' << data.revision << ' ' << data.date << ' ' << data.grid << ' '
         << data.installed << ' ' << data.armed << ' ' << std::quoted(data.boat.name) << ' ' << data.boat.type;
-    for (const auto& value : data.boat.equipment) out << ' ' << (value.empty() ? "~" : value);
+    for (const auto& value : data.boat.equipment) {
+        out << ' ';
+        if (value.empty()) out << '~';
+        else if (value.find(' ') != value.npos) out << std::quoted(value);
+        else out << value;
+    }
     return out.str();
 }
 
@@ -199,7 +255,7 @@ std::optional<Exchange> decode(std::string_view text) {
     exchange.installed = installed == 1;
     exchange.armed = armed == 1;
     for (auto& value : exchange.boat.equipment) {
-        if (!(in >> value)) return {};
+        if (!(in >> std::quoted(value))) return {};
         if (value == "~") value.clear();
     }
     return (in >> std::ws).eof() && validExchange(exchange) ? std::optional{exchange} : std::nullopt;
@@ -358,7 +414,27 @@ void Startup::arm(DWORD pid, const Path& config, const Path& logFolder, const Ex
                 write(evidence / (target.file.filename().wstring() + L".generated"), target.generated);
                 write(evidence / (target.file.filename().wstring() + L".applied"), target.installed);
             }
-            while (!stop_ && gameOpen()) std::this_thread::sleep_for(150ms);
+            std::array<bool, 3> rewriteLogged{};
+            while (!stop_ && gameOpen()) {
+                for (size_t i = 0; i < targets.size(); ++i) {
+                    const auto& target = targets[i];
+                    if (rewriteLogged[i]) continue;
+                    const auto current = bytes(target.file);
+                    if (!current || *current == target.installed) continue;
+                    try {
+                        const auto changed = equipmentDifferences(readSection(*current).fields, boats[i]);
+                        if (changed.empty()) continue;
+                        const auto name = target.file.filename();
+                        write(evidence / (name.wstring() + L".rewritten"), *current);
+                        log(journal, "equipment_rewritten " + name.string() + " fields=" + changed);
+                        rewriteLogged[i] = true;
+                        publish(State::applied, "SH3 повторно записала поля оснащения. Открой журнал запуска.");
+                    } catch (const std::runtime_error&) {
+                        // A file that is still being written can be checked on the next pass.
+                    }
+                }
+                std::this_thread::sleep_for(150ms);
+            }
             if (!gameOpen()) {
                 for (auto& target : targets) {
                     if (bytes(target.file) != std::optional{target.installed}) continue;

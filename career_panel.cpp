@@ -341,7 +341,8 @@ void CareerPanel::drawNative(HWND window) {
             auto mission = guest_ ? std::optional<Manifest>{} :
                                     std::optional{sh3::career::importSave(source, sh3::newRoomCode()).next};
             const sh3::patrol::Exchange sample{"123456789ABC", 1, "193909011040", "AL36", false, false, boat};
-            if (sh3::patrol::encode(sample).size() > 640) {
+            const auto payload = sh3::patrol::encode(sample);
+            if (payload.empty() || payload.size() > 640) {
                 throw std::runtime_error("Комплектация лодки слишком велика для обмена по LAN.");
             }
             nativeBoat_ = std::move(boat);
@@ -349,7 +350,7 @@ void CareerPanel::drawNative(HWND window) {
             nativeEnabled_ = true;
             installedGuest_.reset();
             nativeNeedsNewRevision_ = false;
-            nativeMessage_.clear();
+            nativeMessage_ = "Профиль лодки импортирован.";
         }
     }
     if (chooseGame) {
@@ -433,6 +434,8 @@ void CareerPanel::draw(HWND window, const PanelGraphics& graphics) {
         ImGui::EndTabItem();
     }
     if (ImGui::BeginTabItem("Архив кампании")) {
+        ImGui::TextWrapped("Для переноса оснащения из .psc открой вкладку «Выход вдвоём». "
+                           "Архив запускает поход со штатной комплектацией LAN.");
         const auto state = nativeStartup_.status().state;
         if (!guest_ && nativeEnabled_ &&
             state != sh3::patrol::State::waiting && state != sh3::patrol::State::applied &&

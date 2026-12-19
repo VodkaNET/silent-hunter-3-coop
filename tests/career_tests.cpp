@@ -61,6 +61,9 @@ void cycle(const fs::path& root) {
     const auto source = root / "source" / "123.psc";
     const auto game = root / "game";
     write(source, "[PLAYER_SUBMARINE]\nClassName=SSTypeVIIB\nUnitName=U-45\n"
+          "Z01=data/objects/Turm7b_2_hd\nA01=20mmShield_Single_UFlak_High\nS01=20mmVierling_High\n"
+          "E01=data/emblems/subemblems/Das Schwein.tga\nE02=data/emblems/subemblems/Flotillas/7th flotilla.tga\n"
+          "H01=NULL\nH02=KDB\nN01=SGerat\nR01=FuMO30\nC01=FuMB1Metox\n"
           "CrtYear=1939\nCrtMonth=9\nCrtDay=1\nCrtHour=10\nCrtMin=40\nPatrolArea=AL36\n"
           "DeparturePointLong=1218729.0\nDeparturePointLat=6521451.0\nDeparturePointHeading=50.251987\n");
     write(game / "sh3.exe", "");
@@ -173,7 +176,7 @@ void lan(const fs::path& root) {
     check(wait([&] { return host.careerFrame().empty() && guest.careerFrame() == state; }),
           "Outdated guest readiness did not expire while time packets kept flowing");
     patrol::Exchange launch{campaign.next.id, campaign.next.revision, campaign.next.date, campaign.next.grid,
-                            true, true, {"U-45", "SSTypeVIIB", {}}};
+                            true, true, patrol::readBoat(root / "source/123.psc")};
     auto reply = launch;
     reply.boat = {"U-6", "SSTypeIIA", {}};
     reply.installed = false;
@@ -206,8 +209,14 @@ void nativeDeparture(const fs::path& root) {
     const patrol::Exchange launch{mission.id, 1, mission.date, mission.grid, true, true, hostBoat};
     const auto payload = patrol::encode(launch);
     const auto decoded = patrol::decode(payload);
-    check(decoded && decoded->boat == hostBoat && decoded->date == mission.date && decoded->armed,
-          "The host profile could not round-trip");
+    check(!payload.empty() && decoded && decoded->boat == hostBoat && decoded->date == mission.date && decoded->armed &&
+          payload.find("\"data/emblems/subemblems/Das Schwein.tga\"") != std::string::npos,
+          "The equipped host profile and emblem with spaces could not round-trip");
+    auto invalid = launch;
+    for (auto& field : invalid.boat.equipment) {
+        if (field == "data/emblems/subemblems/Das Schwein.tga") field = "data/emblems/subemblems/../Other.tga";
+    }
+    check(patrol::encode(invalid).empty(), "An out-of-tree emblem path was accepted");
     auto reply = launch;
     reply.boat = guest;
     const auto guestPayload = patrol::encode(reply);
@@ -281,6 +290,22 @@ void nativeDeparture(const fs::path& root) {
     check(read(localCfg) == installed && read(guestCfg) == installed &&
           read(hostCfg).find("ClassName=SSTypeVIIB") != std::string::npos &&
           read(hostCfg).find("CrtMin=40") != std::string::npos, "Both numbered profiles and local alias must agree");
+    const auto loadedHost = read(hostCfg);
+    check(loadedHost.find("Z01=data/objects/Turm7b_2_hd\r\n") != std::string::npos &&
+          loadedHost.find("E01=data/emblems/subemblems/Das Schwein.tga\r\n") != std::string::npos &&
+          loadedHost.find("S01=20mmVierling_High\r\n") != std::string::npos &&
+          loadedHost.find("R01=FuMO30\r\n") != std::string::npos &&
+          loadedHost.find("H01=NULL\r\n") != std::string::npos, "Saved equipment did not reach the numbered profile");
+
+    write(localCfg, config.c_str());
+    const auto diagnose = std::chrono::steady_clock::now() + 700ms;
+    while (read(result.journal).find("equipment_rewritten PlayerSettings.cfg") == std::string::npos &&
+           std::chrono::steady_clock::now() < diagnose) {
+        std::this_thread::sleep_for(20ms);
+    }
+    check(read(result.journal).find("equipment_rewritten PlayerSettings.cfg fields=Z01,H01") != std::string::npos,
+          "Rewritten equipment was not reported");
+    write(localCfg, installed.c_str());
     check(WaitForSingleObject(gameHandle.get(), 6000) == WAIT_OBJECT_0, "Fixture did not exit");
     const auto restore = std::chrono::steady_clock::now() + 2s;
     while (watcher.status().state == patrol::State::applied && std::chrono::steady_clock::now() < restore) {
