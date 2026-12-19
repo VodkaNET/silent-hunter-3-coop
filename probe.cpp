@@ -1,6 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include "time_control.h"
+#include "native_lan_probe.h"
 
 #include <algorithm>
 #include <charconv>
@@ -79,6 +80,7 @@ void usage() {
               << "  sh3_probe list\n"
               << "  sh3_probe record SECONDS HOST_PID [CLIENT_PID]\n"
               << "  sh3_probe observe SECONDS HOST_PID [CLIENT_PID]\n"
+              << "  sh3_probe native-lan SECONDS PID  (read-only LAN roster and boat profiles)\n"
               << "  sh3_probe pulse SECONDS PID  (1-30 seconds at 2x)\n"
               << "  sh3_probe pulse-sync SECONDS PID START_FILE\n"
               << "  sh3_probe reset PID [SCALE]\n";
@@ -296,6 +298,11 @@ int main(int argc, char* argv[]) {
             return ids.empty() ? 1 : 0;
         }
 
+        if (command == "native-lan" && argc == 4) {
+            const auto duration = parseNumber(argv[2], "recording duration");
+            if (duration > 900) throw std::runtime_error("Choose a recording duration from 1 to 900 seconds.");
+            return sh3::observeNativeLan(parseNumber(argv[3], "target PID"), std::chrono::seconds(duration));
+        }
         const bool scheduledPulse = command == "pulse-sync" && argc == 5;
         if ((command == "pulse" && argc == 4) || scheduledPulse) {
             const DWORD seconds = parseNumber(argv[2], "trial duration");

@@ -81,6 +81,15 @@ cmake --build build --config Release
 
 Сгенерированное решение лежит в `build/SilentHunter3Coop.sln`. Готовые сборки находятся в `out/sh3_sync_panel_v8.exe` и `out/sh3_probe.exe`. Тест портового цикла запускается командой `ctest --test-dir build -C Release --output-on-failure`.
 
+## Диагностика запуска штатной LAN-миссии
+
+```powershell
+.\out\sh3_probe_native.exe list
+.\out\sh3_probe_native.exe native-lan 90 1234 | Set-Content -Encoding utf8 native-lan.jsonl
+```
+
+Запустите запись в меню SH3, заменив `1234` на PID игры, затем создайте LAN-лобби, выберите лодку и нажмите **Старт**. В журнале появляются изменения таблицы игроков и класса в `Documents\SH3\data\cfg\PlayerSettings*.cfg`. `initial: true` отмечает файлы, найденные в первом замере, включая файлы от предыдущей миссии. `rawFields` и `phaseCode` сохраняют исходные значения для диагностики. Команда читает файлы и память игры. Она сверяет версию `Multiplayer.act` перед записью журнала.
+
 ## LAN-тест ×2
 
 1. Откройте одну и ту же LAN-миссию на обеих машинах. Начните на ×1 в спокойном участке, где виден один и тот же корабль или есть ориентир для сравнения движения.

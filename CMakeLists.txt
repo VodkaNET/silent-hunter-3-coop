@@ -10,8 +10,8 @@ enable_language(RC)
 add_library(sh3_time STATIC time_control.cpp mission_clock.cpp)
 target_compile_features(sh3_time PUBLIC cxx_std_17)
 
-add_executable(sh3_probe probe.cpp)
-target_link_libraries(sh3_probe PRIVATE sh3_time)
+add_executable(sh3_probe probe.cpp native_lan_probe.cpp)
+target_link_libraries(sh3_probe PRIVATE sh3_time shell32)
 
 set(imgui_dir third_party/imgui)
 add_library(sh3_imgui STATIC
