@@ -1,0 +1,5 @@
+#pragma once
+
+#define IDD_SH3_LAN_GUEST 201
+#define IDC_SH3_LAN_ADDRESS 2101
+#define IDC_SH3_LAN_CODE 2102

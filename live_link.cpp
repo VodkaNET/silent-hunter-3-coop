@@ -70,7 +70,13 @@ LiveLink::LiveLink(const std::filesystem::path& directory, LinkRole role, MapCom
       ownFile_(directory / (role == LinkRole::host ? L"host-v3.state" : L"guest-v3.state")),
       peerFile_(directory / (role == LinkRole::host ? L"guest-v3.state" : L"host-v3.state")),
       temporaryFile_(ownFile_.wstring() + L".new"),
-      slot_(lockRole(directory / (role == LinkRole::host ? L"host.state.lock" : L"guest.state.lock"))) {
+      slot_(std::in_place, lockRole(directory / (role == LinkRole::host ? L"host.state.lock" : L"guest.state.lock"))) {
+    own_.sender = instanceId();
+}
+
+LiveLink::LiveLink(const LanSettings& settings, MapCommand mapCommand, ForegroundCheck foregroundCheck)
+    : role_(settings.host() ? LinkRole::host : LinkRole::guest), mapCommand_(mapCommand),
+      foregroundCheck_(foregroundCheck), lan_(std::in_place, settings) {
     own_.sender = instanceId();
 }
 
@@ -83,7 +89,7 @@ std::int64_t LiveLink::tickMilliseconds(Clock::time_point now) {
     return std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
 }
 
-std::optional<LiveLink::Frame> LiveLink::readPeerFile() const {
+std::optional<std::string> LiveLink::readPeerFile() const {
     const HANDLE input = CreateFileW(peerFile_.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
                                      nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (input == INVALID_HANDLE_VALUE) {
@@ -95,7 +101,11 @@ std::optional<LiveLink::Frame> LiveLink::readPeerFile() const {
     if (!ReadFile(file.get(), buffer, sizeof(buffer), &size, nullptr) || size == sizeof(buffer)) {
         return {};
     }
-    std::istringstream inputFrame(std::string(buffer, size));
+    return std::string(buffer, size);
+}
+
+std::optional<LiveLink::Frame> LiveLink::parseFrame(const std::string& data) {
+    std::istringstream inputFrame(data);
     std::string version;
     Frame frame;
     int phase = 0;
@@ -112,8 +122,8 @@ std::optional<LiveLink::Frame> LiveLink::readPeerFile() const {
     return frame;
 }
 
-std::optional<LiveLink::Frame> LiveLink::readPeer() {
-    if (const auto frame = readPeerFile()) {
+void LiveLink::observeFrame(const std::string& data) {
+    if (const auto frame = parseFrame(data)) {
         if (!lastPeerFrame_ || lastPeerFrame_->sender != frame->sender) {
             lastPeerFrame_ = frame;
             lastPeerUpdate_ = {};
@@ -121,6 +131,16 @@ std::optional<LiveLink::Frame> LiveLink::readPeer() {
             lastPeerFrame_ = frame;
             lastPeerUpdate_ = Clock::now();
         }
+    }
+}
+
+std::optional<LiveLink::Frame> LiveLink::readPeer() {
+    if (lan_) {
+        for (const auto& data : lan_->receive()) {
+            observeFrame(data);
+        }
+    } else if (const auto data = readPeerFile()) {
+        observeFrame(*data);
     }
     // A snapshot must advance locally before it can establish or renew liveness.
     const auto lifetime = highScale(own_.target) && own_.phase >= offered ? fastHeartbeatLifetime : heartbeatLifetime;
@@ -133,7 +153,7 @@ std::optional<LiveLink::Frame> LiveLink::readPeer() {
 void LiveLink::publish() {
     const auto steady = Clock::now();
     const auto interval = highScale(own_.target) ? 90ms : 180ms;
-    if (!dirty_ && steady - lastSent_ < interval) {
+    if ((!dirty_ && steady - lastSent_ < interval) || (lan_ && !lan_->canSend())) {
         return;
     }
     const auto lead = own_.phase == offered || own_.phase == committed
@@ -145,26 +165,28 @@ void LiveLink::publish() {
          << own_.start << ' ' << static_cast<int>(own_.phase) << ' ' << tickMilliseconds(steady) << ' '
          << own_.offerEcho << ' ' << lead.count() << ' ' << own_.target << '\n';
     const auto bytes = data.str();
+    writeFailed_ = !(lan_ ? lan_->send(bytes) : writePeerFile(bytes));
+    if (!writeFailed_) {
+        dirty_ = false;
+        lastSent_ = steady;
+    }
+}
+
+bool LiveLink::writePeerFile(const std::string& bytes) const {
     const HANDLE output = CreateFileW(temporaryFile_.c_str(), GENERIC_WRITE, 0, nullptr,
                                       CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    writeFailed_ = true;
     if (output == INVALID_HANDLE_VALUE) {
-        return;
+        return false;
     }
     DWORD written = 0;
     {
         const Handle file(output);
         if (!WriteFile(file.get(), bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr) ||
             written != bytes.size()) {
-            return;
+            return false;
         }
     }
-    if (!MoveFileExW(temporaryFile_.c_str(), ownFile_.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-        return;
-    }
-    writeFailed_ = false;
-    dirty_ = false;
-    lastSent_ = steady;
+    return MoveFileExW(temporaryFile_.c_str(), ownFile_.c_str(), MOVEFILE_REPLACE_EXISTING) != FALSE;
 }
 
 void LiveLink::setPhase(Phase phase) {
@@ -411,7 +433,7 @@ void LiveLink::updateView(const LiveState& local, const std::optional<Frame>& pe
                      peer && peer->phase == ready && !writeFailed_;
     const bool guest = role_ == LinkRole::guest;
     if (writeFailed_) {
-        view_.message = L"Общая папка недоступна для записи.";
+        view_.message = lan_ ? L"Не удаётся отправить состояние по LAN." : L"Общая папка недоступна для записи.";
     } else if (own_.phase == running) {
         view_.message = peer && peer->phase == running ? L"Обе панели отправили ×" + std::to_wstring(own_.target) + L"." :
                         L"Ожидание запуска второго клиента…";
@@ -421,7 +443,11 @@ void LiveLink::updateView(const LiveState& local, const std::optional<Frame>& pe
     } else if (view_.inProgress) {
         view_.message = L"Согласование общего старта…";
     } else if (!peer) {
-        view_.message = guest ? L"Ожидание панели хоста…" : L"Ожидание панели гостя…";
+        if (lan_) {
+            view_.message = guest ? L"Ожидание ответа по LAN. Сверь IPv4 и код." : L"Ожидание гостя по LAN…";
+        } else {
+            view_.message = guest ? L"Ожидание панели хоста…" : L"Ожидание панели гостя…";
+        }
     } else if (!local.canEnable || peer->phase != ready) {
         view_.message = guest ? L"Обе игры должны быть в миссии на ×1." :
                         L"Гость подключён. Ожидание ×1 в обеих играх.";
@@ -434,7 +460,7 @@ void LiveLink::tick(LiveSession& session) {
     const auto peer = readPeer();
     const auto now = Clock::now();
     if (writeFailed_ && own_.phase >= preparingMap && now - lastSent_ >= 650ms) {
-        reset(session, "sync_shared_folder_unavailable");
+        reset(session, lan_ ? "sync_network_unavailable" : "sync_shared_folder_unavailable");
     } else {
         advance(session, peer, now);
     }

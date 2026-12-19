@@ -1,6 +1,7 @@
 #pragma once
 
 #include "live_session.h"
+#include "lan_transport.h"
 
 #include <chrono>
 #include <cstdint>
@@ -29,6 +30,8 @@ public:
     using ForegroundCheck = bool (*)(DWORD);
     LiveLink(const std::filesystem::path& directory, LinkRole role, MapCommand mapCommand = requestNavigationMap,
              ForegroundCheck foregroundCheck = isGameForeground);
+    explicit LiveLink(const LanSettings& settings, MapCommand mapCommand = requestNavigationMap,
+                      ForegroundCheck foregroundCheck = isGameForeground);
     const LinkView& view() const { return view_; }
     void tick(LiveSession& session);
     void toggle(LiveSession& session, int scale = static_cast<int>(trialScale));
@@ -51,7 +54,10 @@ private:
 
     static std::int64_t utcMilliseconds();
     static std::int64_t tickMilliseconds(Clock::time_point now);
-    std::optional<Frame> readPeerFile() const;
+    static std::optional<Frame> parseFrame(const std::string& data);
+    std::optional<std::string> readPeerFile() const;
+    bool writePeerFile(const std::string& bytes) const;
+    void observeFrame(const std::string& data);
     std::optional<Frame> readPeer();
     void publish();
     void setPhase(Phase phase);
@@ -69,7 +75,8 @@ private:
     std::filesystem::path ownFile_;
     std::filesystem::path peerFile_;
     std::filesystem::path temporaryFile_;
-    Handle slot_;
+    std::optional<Handle> slot_;
+    std::optional<LanTransport> lan_;
     Frame own_;
     std::uint64_t lastMapSender_ = 0;
     std::int64_t lastMapStart_ = 0;

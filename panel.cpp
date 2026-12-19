@@ -7,6 +7,7 @@
 #pragma comment(linker, "/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 
 #include "live_link.h"
+#include "lan_dialog.h"
 
 #include <algorithm>
 #include <chrono>
@@ -43,6 +44,7 @@ struct PanelSettings {
     std::filesystem::path logs;
     std::filesystem::path shared;
     sh3::LinkRole role = sh3::LinkRole::host;
+    std::optional<sh3::LanSettings> lan;
 };
 
 struct Command {
@@ -63,7 +65,9 @@ class Controller {
 public:
     explicit Controller(const PanelSettings& settings)
         : session_(settings.logs, settings.role == sh3::LinkRole::guest) {
-        if (!settings.shared.empty()) {
+        if (settings.lan) {
+            link_.emplace(*settings.lan);
+        } else if (!settings.shared.empty()) {
             link_.emplace(settings.shared, settings.role);
         }
         thread_ = std::thread([this] { run(); });
@@ -180,22 +184,54 @@ private:
     std::thread thread_;
 };
 
-std::filesystem::path executableFolder() {
+std::filesystem::path executablePath() {
     wchar_t file[32768]{};
     const DWORD length = GetModuleFileNameW(nullptr, file, static_cast<DWORD>(std::size(file)));
     if (!length || length >= std::size(file)) {
         throw std::runtime_error("Could not locate the panel executable.");
     }
-    return std::filesystem::path(file).parent_path();
+    return std::filesystem::path(file);
 }
 
-PanelSettings panelSettings() {
+INT_PTR CALLBACK connectionDialog(HWND dialog, UINT message, WPARAM wParam, LPARAM lParam) {
+    if (message == WM_INITDIALOG) {
+        SetWindowLongPtrW(dialog, DWLP_USER, lParam);
+        SendDlgItemMessageW(dialog, IDC_SH3_LAN_ADDRESS, EM_SETLIMITTEXT, 15, 0);
+        SendDlgItemMessageW(dialog, IDC_SH3_LAN_CODE, EM_SETLIMITTEXT, 24, 0);
+        return TRUE;
+    }
+    if (message == WM_COMMAND && LOWORD(wParam) == IDCANCEL) {
+        EndDialog(dialog, IDCANCEL);
+        return TRUE;
+    }
+    if (message != WM_COMMAND || LOWORD(wParam) != IDOK) {
+        return FALSE;
+    }
+    wchar_t address[16]{};
+    wchar_t code[25]{};
+    GetDlgItemTextW(dialog, IDC_SH3_LAN_ADDRESS, address, static_cast<int>(std::size(address)));
+    GetDlgItemTextW(dialog, IDC_SH3_LAN_CODE, code, static_cast<int>(std::size(code)));
+    const auto parsedCode = sh3::parseRoomCode(code);
+    if (!sh3::validIpv4Address(address) || parsedCode.empty()) {
+        MessageBoxW(dialog, L"Введи IPv4 хоста и 12 символов кода из его панели.", L"Подключение по LAN",
+                    MB_OK | MB_ICONINFORMATION);
+        return TRUE;
+    }
+    auto* settings = reinterpret_cast<sh3::LanSettings*>(GetWindowLongPtrW(dialog, DWLP_USER));
+    settings->address = address;
+    settings->roomCode = parsedCode;
+    EndDialog(dialog, IDOK);
+    return TRUE;
+}
+
+std::optional<PanelSettings> panelSettings(HINSTANCE instance) {
+    const auto executable = executablePath();
     int count = 0;
     auto* arguments = CommandLineToArgvW(GetCommandLineW(), &count);
     if (!arguments) {
         throw std::runtime_error("Could not read the panel arguments.");
     }
-    PanelSettings result{executableFolder() / L"logs", {}, sh3::LinkRole::host};
+    PanelSettings result{executable.parent_path() / L"logs", {}, sh3::LinkRole::host, {}};
     if (count == 3 && (std::wcscmp(arguments[1], L"--host") == 0 ||
                        std::wcscmp(arguments[1], L"--guest") == 0) && arguments[2][0]) {
         result.role = std::wcscmp(arguments[1], L"--guest") == 0
@@ -207,10 +243,46 @@ PanelSettings panelSettings() {
         throw std::runtime_error("Usage: sh3_sync_panel_v3 [--host SHARED_FOLDER | --guest SHARED_FOLDER]");
     }
     LocalFree(arguments);
+    if (count == 1 && _wcsicmp(executable.filename().c_str(), L"SH3-LAN-Host.exe") == 0) {
+        result.lan.emplace();
+        result.lan->roomCode = sh3::newRoomCode();
+    } else if (count == 1 && _wcsicmp(executable.filename().c_str(), L"SH3-LAN-Guest.exe") == 0) {
+        result.role = sh3::LinkRole::guest;
+        result.lan.emplace();
+        const auto answer = DialogBoxParamW(instance, MAKEINTRESOURCEW(IDD_SH3_LAN_GUEST), nullptr,
+                                            connectionDialog, reinterpret_cast<LPARAM>(&*result.lan));
+        if (answer == -1) {
+            throw std::runtime_error("Could not open the LAN connection dialog.");
+        }
+        if (answer != IDOK) {
+            return {};
+        }
+    }
     if (!result.shared.empty()) {
         std::filesystem::create_directories(result.shared);
     }
     return result;
+}
+
+std::wstring lanSummary(const std::optional<sh3::LanSettings>& settings) {
+    if (!settings) {
+        return {};
+    }
+    if (!settings->host()) {
+        return L"Хост: " + settings->address + L":" + std::to_wstring(settings->port) + L" (UDP)";
+    }
+    const auto addresses = sh3::localIpv4Addresses();
+    std::wstring summary = L"Код: " + std::wstring(settings->roomCode.begin(), settings->roomCode.end()) +
+                           L"  |  UDP " + std::to_wstring(settings->port) + L"  |  IPv4: ";
+    std::wstring separator;
+    for (const auto& address : addresses) {
+        summary += separator + address;
+        separator = L", ";
+    }
+    if (addresses.empty()) {
+        summary += L"Подключи ПК к локальной сети";
+    }
+    return summary;
 }
 
 std::wstring scaleText(float scale) {
@@ -239,8 +311,9 @@ HFONT createFont(int size, int weight, UINT dpi) {
 class Panel {
 public:
     explicit Panel(const PanelSettings& settings)
-        : directory_(settings.logs), paired_(!settings.shared.empty()),
-          guest_(settings.role == sh3::LinkRole::guest), controller_(settings) {}
+        : directory_(settings.logs), paired_(settings.lan || !settings.shared.empty()),
+          guest_(settings.role == sh3::LinkRole::guest), lanSummary_(lanSummary(settings.lan)),
+          controller_(settings) {}
 
     ~Panel() {
         for (auto font : {normalFont_, titleFont_, valueFont_}) {
@@ -306,6 +379,10 @@ public:
                            550, 405, 166, 32);
         journal_ = make(L"STATIC", L"", SS_PATHELLIPSIS, 0, 24, 460, 492, 23);
         folder_ = make(L"BUTTON", L"Папка журналов", WS_TABSTOP, folderId, 550, 451, 166, 32);
+        if (!lanSummary_.empty()) {
+            make(L"EDIT", lanSummary_.c_str(), WS_BORDER | WS_TABSTOP | ES_READONLY | ES_AUTOHSCROLL,
+                 0, 24, 495, 692, 29);
+        }
 
         refresh();
         update();
@@ -509,6 +586,7 @@ private:
 
     std::filesystem::path directory_;
     bool paired_, guest_;
+    std::wstring lanSummary_;
     Controller controller_;
     HWND window_ = nullptr;
     HWND processes_ = nullptr, attach_ = nullptr, toggle_ = nullptr, shortcut_ = nullptr;
@@ -556,8 +634,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE);
         INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_STANDARD_CLASSES};
         InitCommonControlsEx(&controls);
-        const auto settings = panelSettings();
-        Panel panel(settings);
+        const auto settings = panelSettings(instance);
+        if (!settings) {
+            return 0;
+        }
+        Panel panel(*settings);
         const wchar_t* name = L"Sh3CoopTimePanel";
         WNDCLASSW definition{};
         definition.lpfnWndProc = windowProc;
@@ -571,10 +652,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
 
         const UINT dpi = GetDpiForSystem();
         constexpr DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-        RECT size{0, 0, MulDiv(clientWidth, dpi, 96), MulDiv(clientHeight, dpi, 96)};
+        const int height = clientHeight + (settings->lan ? 45 : 0);
+        RECT size{0, 0, MulDiv(clientWidth, dpi, 96), MulDiv(height, dpi, 96)};
         AdjustWindowRectExForDpi(&size, style, FALSE, WS_EX_CONTROLPARENT, dpi);
-        const auto title = settings.role == sh3::LinkRole::guest ? L"Silent Hunter III — панель гостя" :
-                           settings.shared.empty() ? L"Silent Hunter III — панель хоста" :
+        const auto title = settings->role == sh3::LinkRole::guest ? L"Silent Hunter III — панель гостя" :
+                           settings->shared.empty() && !settings->lan ? L"Silent Hunter III — панель хоста" :
                            L"Silent Hunter III — синхронная панель хоста";
         HWND window = CreateWindowExW(WS_EX_CONTROLPARENT, name, title,
                                      style, CW_USEDEFAULT, CW_USEDEFAULT, size.right - size.left,

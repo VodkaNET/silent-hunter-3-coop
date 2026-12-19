@@ -1,0 +1,18 @@
+#include <windows.h>
+#include "lan_dialog.h"
+
+#pragma code_page(65001)
+
+IDD_SH3_LAN_GUEST DIALOGEX 0, 0, 255, 115
+STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Silent Hunter III — подключение по LAN"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT           "IPv4 хоста", -1, 13, 17, 77, 12
+    EDITTEXT        IDC_SH3_LAN_ADDRESS, 96, 14, 146, 15, ES_AUTOHSCROLL
+    LTEXT           "Код комнаты", -1, 13, 44, 77, 12
+    EDITTEXT        IDC_SH3_LAN_CODE, 96, 41, 146, 15, ES_AUTOHSCROLL
+    LTEXT           "Адрес и код указаны в окне хоста.", -1, 13, 68, 229, 13
+    DEFPUSHBUTTON   "Подключить", IDOK, 106, 90, 72, 15
+    PUSHBUTTON      "Отмена", IDCANCEL, 184, 90, 58, 15
+END
