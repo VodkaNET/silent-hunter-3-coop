@@ -1,0 +1,3 @@
+#include "panel_assets.h"
+
+IDR_SH3_LOGO RCDATA "assets/silent-hunter-iii.png"

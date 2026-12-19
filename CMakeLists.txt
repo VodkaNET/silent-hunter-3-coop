@@ -13,14 +13,28 @@ target_compile_features(sh3_time PUBLIC cxx_std_17)
 add_executable(sh3_probe probe.cpp)
 target_link_libraries(sh3_probe PRIVATE sh3_time)
 
-add_executable(sh3_panel WIN32 panel.cpp live_session.cpp live_link.cpp lan_transport.cpp lan_dialog.rc game_input.cpp)
-set_target_properties(sh3_panel PROPERTIES OUTPUT_NAME sh3_sync_panel_v5)
+set(imgui_dir third_party/imgui)
+add_library(sh3_imgui STATIC
+    ${imgui_dir}/imgui.cpp
+    ${imgui_dir}/imgui_draw.cpp
+    ${imgui_dir}/imgui_tables.cpp
+    ${imgui_dir}/imgui_widgets.cpp
+    ${imgui_dir}/backends/imgui_impl_win32.cpp
+    ${imgui_dir}/backends/imgui_impl_dx11.cpp)
+target_include_directories(sh3_imgui PUBLIC ${imgui_dir} ${imgui_dir}/backends)
+target_link_libraries(sh3_imgui PUBLIC d3d11 dxgi d3dcompiler dwmapi)
+
+add_executable(sh3_panel WIN32 panel.cpp panel_graphics.cpp panel_assets.rc
+    live_session.cpp live_link.cpp lan_transport.cpp game_input.cpp)
+set_target_properties(sh3_panel PROPERTIES OUTPUT_NAME sh3_sync_panel_v6)
 target_compile_definitions(sh3_panel PRIVATE UNICODE _UNICODE)
-target_link_libraries(sh3_panel PRIVATE sh3_time shell32 comctl32 ws2_32 iphlpapi bcrypt)
+target_include_directories(sh3_panel PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+set_property(SOURCE panel_assets.rc APPEND PROPERTY OBJECT_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/assets/silent-hunter-iii.png")
+target_link_libraries(sh3_panel PRIVATE sh3_time sh3_imgui shell32 ws2_32 iphlpapi bcrypt windowscodecs ole32)
 
 if(MSVC)
     foreach(target sh3_time sh3_probe sh3_panel)
         target_compile_options(${target} PRIVATE /W4 /permissive- /utf-8)
     endforeach()
 endif()
-

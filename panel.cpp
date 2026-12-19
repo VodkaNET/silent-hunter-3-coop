@@ -2,12 +2,17 @@
 #define NOMINMAX
 #include <windows.h>
 #include <shellapi.h>
-#include <commctrl.h>
+#include <dwmapi.h>
+#include <array>
+#include <cstdio>
+#include <memory>
 
-#pragma comment(linker, "/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 
 #include "live_link.h"
-#include "lan_dialog.h"
+#include "panel_graphics.h"
+#include "imgui.h"
+#include "imgui_impl_win32.h"
+#include "imgui_impl_dx11.h"
 #include "game_input.h"
 
 #include <algorithm>
@@ -31,13 +36,6 @@ constexpr UINT timerId = 1;
 constexpr int toggleHotkey = 1;
 constexpr UINT gameStepMessage = WM_APP + 12;
 constexpr UINT gameMapStopMessage = WM_APP + 13;
-constexpr int clientWidth = 740;
-constexpr int clientHeight = 498;
-constexpr COLORREF background = RGB(246, 248, 251);
-constexpr COLORREF card = RGB(255, 255, 255);
-constexpr COLORREF foreground = RGB(19, 34, 57);
-constexpr COLORREF secondary = RGB(71, 87, 107);
-constexpr COLORREF accent = RGB(11, 89, 169);
 
 enum class Action { attach, toggle, mark, close };
 
@@ -46,6 +44,9 @@ struct PanelSettings {
     std::filesystem::path shared;
     sh3::LinkRole role = sh3::LinkRole::host;
     std::optional<sh3::LanSettings> lan;
+    std::filesystem::path profile;
+    sh3::HostOptions hostOptions;
+    bool lanGuest = false;
 };
 
 struct Command {
@@ -69,6 +70,9 @@ public:
             link_.emplace(*settings.lan);
         } else if (!settings.shared.empty()) {
             link_.emplace(settings.shared, settings.role);
+        }
+        if (link_ && settings.role == sh3::LinkRole::host) {
+            link_->setHostOptions(settings.hostOptions);
         }
         thread_ = std::thread([this] { run(); });
     }
@@ -117,6 +121,14 @@ public:
         changed_.notify_one();
     }
 
+    void submitOptions(sh3::HostOptions options) {
+        {
+            std::lock_guard lock(mutex_);
+            options_ = options;
+        }
+        changed_.notify_one();
+    }
+
     View view() const {
         std::lock_guard lock(mutex_);
         return view_;
@@ -134,25 +146,30 @@ private:
         auto nextSample = std::chrono::steady_clock::now();
         for (;;) {
             std::optional<Command> command;
+            std::optional<sh3::HostOptions> options;
             std::vector<std::pair<int, bool>> steps;
             bool mapStop = false;
             {
                 std::unique_lock lock(mutex_);
                 const bool fast = link_ && sh3::highScale(link_->view().target);
                 changed_.wait_for(lock, fast ? 16ms : link_ ? 45ms : 250ms,
-                                  [this] { return command_.has_value() || !steps_.empty() || mapStop_ || shutdown_; });
+                                  [this] { return command_.has_value() || !steps_.empty() || mapStop_ || options_.has_value() || shutdown_; });
                 if (shutdown_) {
                     lock.unlock();
                     try { disconnect(); } catch (const std::exception&) {}
                     return;
                 }
                 command.swap(command_);
+                options.swap(options_);
                 steps.swap(steps_);
                 mapStop = std::exchange(mapStop_, false);
             }
 
             bool stopped = false;
             try {
+                if (options && link_) {
+                    link_->setHostOptions(*options);
+                }
                 if (command) {
                     switch (command->action) {
                     case Action::attach:
@@ -213,6 +230,7 @@ private:
     std::condition_variable changed_;
     View view_;
     std::optional<Command> command_;
+    std::optional<sh3::HostOptions> options_;
     std::vector<std::pair<int, bool>> steps_;
     bool mapStop_ = false;
     bool shutdown_ = false;
@@ -228,212 +246,216 @@ std::filesystem::path executablePath() {
     return std::filesystem::path(file);
 }
 
-INT_PTR CALLBACK connectionDialog(HWND dialog, UINT message, WPARAM wParam, LPARAM lParam) {
-    if (message == WM_INITDIALOG) {
-        SetWindowLongPtrW(dialog, DWLP_USER, lParam);
-        SendDlgItemMessageW(dialog, IDC_SH3_LAN_ADDRESS, EM_SETLIMITTEXT, 15, 0);
-        SendDlgItemMessageW(dialog, IDC_SH3_LAN_CODE, EM_SETLIMITTEXT, 24, 0);
-        return TRUE;
-    }
-    if (message == WM_COMMAND && LOWORD(wParam) == IDCANCEL) {
-        EndDialog(dialog, IDCANCEL);
-        return TRUE;
-    }
-    if (message != WM_COMMAND || LOWORD(wParam) != IDOK) {
-        return FALSE;
-    }
-    wchar_t address[16]{};
-    wchar_t code[25]{};
-    GetDlgItemTextW(dialog, IDC_SH3_LAN_ADDRESS, address, static_cast<int>(std::size(address)));
-    GetDlgItemTextW(dialog, IDC_SH3_LAN_CODE, code, static_cast<int>(std::size(code)));
-    const auto parsedCode = sh3::parseRoomCode(code);
-    if (!sh3::validIpv4Address(address) || parsedCode.empty()) {
-        MessageBoxW(dialog, L"Введи IPv4 хоста и 12 символов кода из его панели.", L"Подключение по LAN",
-                    MB_OK | MB_ICONINFORMATION);
-        return TRUE;
-    }
-    auto* settings = reinterpret_cast<sh3::LanSettings*>(GetWindowLongPtrW(dialog, DWLP_USER));
-    settings->address = address;
-    settings->roomCode = parsedCode;
-    EndDialog(dialog, IDOK);
-    return TRUE;
+
+constexpr wchar_t panelClass[] = L"SH3CoopPanelV6";
+constexpr wchar_t noticeClass[] = L"SH3CoopNoticeV6";
+constexpr wchar_t title[] = L"Silent Hunter 3 CO-OP";
+constexpr ImVec4 muted{0.62f, 0.71f, 0.76f, 1};
+constexpr ImVec4 teal{0.42f, 0.81f, 0.77f, 1};
+constexpr ImVec4 warning{1.0f, 0.71f, 0.45f, 1};
+
+std::string utf8(std::wstring_view value) {
+    if (value.empty()) return {};
+    const auto length = static_cast<int>(value.size());
+    const int size = WideCharToMultiByte(CP_UTF8, 0, value.data(), length, nullptr, 0, nullptr, nullptr);
+    std::string result(size, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, value.data(), length, result.data(), size, nullptr, nullptr);
+    return result;
 }
 
-std::optional<PanelSettings> panelSettings(HINSTANCE instance) {
+std::wstring wide(std::string_view value) {
+    if (value.empty()) return {};
+    const auto length = static_cast<int>(value.size());
+    const int size = MultiByteToWideChar(CP_UTF8, 0, value.data(), length, nullptr, 0);
+    std::wstring result(size, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, value.data(), length, result.data(), size);
+    return result;
+}
+
+PanelSettings readSettings() {
     const auto executable = executablePath();
     int count = 0;
-    auto* arguments = CommandLineToArgvW(GetCommandLineW(), &count);
-    if (!arguments) {
-        throw std::runtime_error("Could not read the panel arguments.");
-    }
-    PanelSettings result{executable.parent_path() / L"logs", {}, sh3::LinkRole::host, {}};
-    if (count == 3 && (std::wcscmp(arguments[1], L"--host") == 0 ||
-                       std::wcscmp(arguments[1], L"--guest") == 0) && arguments[2][0]) {
-        result.role = std::wcscmp(arguments[1], L"--guest") == 0
-                    ? sh3::LinkRole::guest : sh3::LinkRole::host;
-        result.shared = arguments[2];
+    const auto freeArgs = [](wchar_t** argv) { LocalFree(argv); };
+    const std::unique_ptr<wchar_t*, decltype(freeArgs)> args(
+        CommandLineToArgvW(GetCommandLineW(), &count), freeArgs);
+    auto** argv = args.get();
+    if (!argv) throw std::runtime_error("Could not read the panel arguments.");
+
+    PanelSettings result;
+    result.logs = executable.parent_path() / L"logs";
+    result.profile = executable.parent_path() / L"sh3-coop.ini";
+    if (count == 3 && (std::wcscmp(argv[1], L"--host") == 0 || std::wcscmp(argv[1], L"--guest") == 0) &&
+        argv[2][0]) {
+        if (std::wcscmp(argv[1], L"--guest") == 0) result.role = sh3::LinkRole::guest;
+        result.shared = argv[2];
         result.logs = result.shared / L"logs";
+        std::filesystem::create_directories(result.shared);
     } else if (count != 1) {
-        LocalFree(arguments);
-        throw std::runtime_error("Usage: sh3_sync_panel_v5 [--host SHARED_FOLDER | --guest SHARED_FOLDER]");
-    }
-    LocalFree(arguments);
-    if (count == 1 && _wcsicmp(executable.filename().c_str(), L"SH3-LAN-Host.exe") == 0) {
+        throw std::runtime_error("Usage: sh3_sync_panel_v6 [--host SHARED_FOLDER | --guest SHARED_FOLDER]");
+    } else if (_wcsicmp(executable.filename().c_str(), L"SH3-LAN-Host.exe") == 0) {
         result.lan.emplace();
         result.lan->roomCode = sh3::newRoomCode();
-    } else if (count == 1 && _wcsicmp(executable.filename().c_str(), L"SH3-LAN-Guest.exe") == 0) {
+    } else if (_wcsicmp(executable.filename().c_str(), L"SH3-LAN-Guest.exe") == 0) {
         result.role = sh3::LinkRole::guest;
-        result.lan.emplace();
-        const auto answer = DialogBoxParamW(instance, MAKEINTRESOURCEW(IDD_SH3_LAN_GUEST), nullptr,
-                                            connectionDialog, reinterpret_cast<LPARAM>(&*result.lan));
-        if (answer == -1) {
-            throw std::runtime_error("Could not open the LAN connection dialog.");
-        }
-        if (answer != IDOK) {
-            return {};
-        }
+        result.lanGuest = true;
     }
-    if (!result.shared.empty()) {
-        std::filesystem::create_directories(result.shared);
+
+    if (result.role == sh3::LinkRole::host) {
+        const auto* path = result.profile.c_str();
+        result.hostOptions.allowFastMap = GetPrivateProfileIntW(L"Host", L"AllowFastMap", 0, path) == 1;
+        const auto delay = GetPrivateProfileIntW(L"Host", L"SelectionDelayMs", 2000, path);
+        if (delay == 500 || delay == 1000) result.hostOptions.stepDelayMs = static_cast<int>(delay);
     }
     return result;
 }
 
-std::wstring lanSummary(const std::optional<sh3::LanSettings>& settings) {
-    if (!settings) {
-        return {};
-    }
-    if (!settings->host()) {
-        return L"Хост: " + settings->address + L":" + std::to_wstring(settings->port) + L" (UDP)";
-    }
-    const auto addresses = sh3::localIpv4Addresses();
-    std::wstring summary = L"Код: " + std::wstring(settings->roomCode.begin(), settings->roomCode.end()) +
-                           L"  |  UDP " + std::to_wstring(settings->port) + L"  |  IPv4: ";
-    std::wstring separator;
-    for (const auto& address : addresses) {
-        summary += separator + address;
-        separator = L", ";
-    }
-    if (addresses.empty()) {
-        summary += L"Подключи ПК к локальной сети";
-    }
-    return summary;
-}
-
-std::wstring scaleText(float scale) {
-    wchar_t value[32]{};
-    std::swprintf(value, std::size(value), L"×%.3g", static_cast<double>(scale));
+std::string scaleText(float scale) {
+    char value[32]{};
+    std::snprintf(value, sizeof(value), "×%.3g", static_cast<double>(scale));
     return value;
 }
 
-void setText(HWND child, const std::wstring& value) {
-    if (GetWindowTextLengthW(child) == static_cast<int>(value.size())) {
-        std::vector<wchar_t> previous(value.size() + 1);
-        GetWindowTextW(child, previous.data(), static_cast<int>(previous.size()));
-        if (value == previous.data()) {
-            return;
-        }
+void setupStyle(float scale) {
+    ImGui::StyleColorsDark();
+    auto& style = ImGui::GetStyle();
+    style.WindowPadding = {22, 19};
+    style.ChildRounding = 7;
+    style.ChildBorderSize = 1;
+    style.FramePadding = {10, 7};
+    style.FrameRounding = 4;
+    style.ItemSpacing = {10, 8};
+    style.CellPadding = {8, 3};
+    auto* colors = style.Colors;
+    colors[ImGuiCol_WindowBg] = {0.05f, 0.075f, 0.094f, 1};
+    colors[ImGuiCol_ChildBg] = {0.085f, 0.123f, 0.149f, 1};
+    colors[ImGuiCol_PopupBg] = colors[ImGuiCol_ChildBg];
+    colors[ImGuiCol_Border] = {0.19f, 0.25f, 0.28f, 1};
+    colors[ImGuiCol_Text] = {0.90f, 0.94f, 0.95f, 1};
+    colors[ImGuiCol_TextDisabled] = muted;
+    colors[ImGuiCol_FrameBg] = {0.12f, 0.17f, 0.20f, 1};
+    colors[ImGuiCol_FrameBgHovered] = {0.17f, 0.24f, 0.27f, 1};
+    colors[ImGuiCol_FrameBgActive] = colors[ImGuiCol_FrameBgHovered];
+    colors[ImGuiCol_Button] = {0.15f, 0.26f, 0.29f, 1};
+    colors[ImGuiCol_ButtonHovered] = {0.20f, 0.36f, 0.38f, 1};
+    colors[ImGuiCol_ButtonActive] = {0.23f, 0.43f, 0.43f, 1};
+    colors[ImGuiCol_Header] = colors[ImGuiCol_Button];
+    colors[ImGuiCol_HeaderHovered] = colors[ImGuiCol_ButtonHovered];
+    colors[ImGuiCol_HeaderActive] = colors[ImGuiCol_ButtonActive];
+    colors[ImGuiCol_CheckMark] = teal;
+    colors[ImGuiCol_NavCursor] = teal;
+    style.ScaleAllSizes(scale);
+
+    wchar_t windows[MAX_PATH]{};
+    if (!GetWindowsDirectoryW(windows, MAX_PATH)) throw std::runtime_error("Windows directory unavailable.");
+    const auto font = std::filesystem::path(windows) / L"Fonts" / L"segoeui.ttf";
+    auto& io = ImGui::GetIO();
+
+    static ImVector<ImWchar> glyphs;
+    ImFontGlyphRangesBuilder builder;
+    builder.AddRanges(io.Fonts->GetGlyphRangesCyrillic());
+    builder.AddText("—…−");
+    builder.BuildRanges(&glyphs);
+
+    if (!io.Fonts->AddFontFromFileTTF(utf8(font.wstring()).c_str(), 16.0f * scale, nullptr,
+                                      glyphs.Data)) {
+        throw std::runtime_error("Could not load Segoe UI.");
     }
-    SetWindowTextW(child, value.c_str());
 }
 
-HFONT createFont(int size, int weight, UINT dpi) {
-    return CreateFontW(-MulDiv(size, dpi, 96), 0, 0, 0, weight, FALSE, FALSE, FALSE,
-                       DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                       DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+LRESULT CALLBACK noticeProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
+    if (message == WM_NCHITTEST) return HTTRANSPARENT;
+    if (message == WM_ERASEBKGND) return 1;
+    if (message != WM_PAINT) return DefWindowProcW(window, message, wParam, lParam);
+    PAINTSTRUCT paint{};
+    const auto dc = BeginPaint(window, &paint);
+    RECT bounds{};
+    GetClientRect(window, &bounds);
+    SetDCBrushColor(dc, RGB(18, 30, 37));
+    const auto brush = static_cast<HBRUSH>(GetStockObject(DC_BRUSH));
+    FillRect(dc, &bounds, brush);
+    SetDCBrushColor(dc, RGB(80, 146, 142));
+    FrameRect(dc, &bounds, brush);
+    const int dpi = static_cast<int>(GetDpiForWindow(window));
+    const auto px = [dpi](int value) { return MulDiv(value, dpi, 96); };
+    RECT heading{px(10), px(5), bounds.right - px(10), px(23)};
+    RECT action{px(10), px(23), bounds.right - px(10), bounds.bottom - px(4)};
+    wchar_t label[128]{};
+    GetWindowTextW(window, label, static_cast<int>(std::size(label)));
+    SetBkMode(dc, TRANSPARENT);
+    const auto font = CreateFontW(-px(14), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                                   OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                                   DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+    const auto previous = SelectObject(dc, font);
+    SetTextColor(dc, RGB(152, 211, 205));
+    DrawTextW(dc, title, -1, &heading, DT_SINGLELINE | DT_NOPREFIX);
+    SetTextColor(dc, RGB(237, 244, 246));
+    DrawTextW(dc, label, -1, &action, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    SelectObject(dc, previous);
+    DeleteObject(font);
+    EndPaint(window, &paint);
+    return 0;
+}
+
+void beginCard(const char* id, const char* heading) {
+    ImGui::BeginChild(id, {0, 0}, ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+    ImGui::TextColored(teal, "%s", heading);
+}
+
+void copyRow(const char* label, const std::string& value) {
+    ImGui::TableNextRow();
+    ImGui::TableNextColumn();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(muted, "%s", label);
+    ImGui::TableNextColumn();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(value.c_str());
+    ImGui::TableNextColumn();
+    ImGui::PushID(value.c_str());
+    if (ImGui::SmallButton("Копировать")) ImGui::SetClipboardText(value.c_str());
+    ImGui::PopID();
 }
 
 class Panel {
 public:
-    explicit Panel(const PanelSettings& settings)
-        : directory_(settings.logs), paired_(settings.lan || !settings.shared.empty()),
-          guest_(settings.role == sh3::LinkRole::guest), lanSummary_(lanSummary(settings.lan)),
-          controller_(settings) {}
+    explicit Panel(PanelSettings settings)
+        : settings_(std::move(settings)), guest_(settings_.role == sh3::LinkRole::guest),
+          paired_(settings_.lanGuest || settings_.lan || !settings_.shared.empty()) {
+        if (!settings_.lanGuest) controller_ = std::make_unique<Controller>(settings_);
+        if (settings_.lan && !guest_) addresses_ = sh3::localIpv4Addresses();
+    }
 
     ~Panel() {
-        for (auto font : {normalFont_, titleFont_, valueFont_}) {
-            if (font) { DeleteObject(font); }
-        }
-        for (auto brush : {backgroundBrush_, cardBrush_}) {
-            if (brush) { DeleteObject(brush); }
-        }
-    }
-
-    void create(HWND window) {
-        window_ = window;
-        dpi_ = GetDpiForWindow(window_);
-        backgroundBrush_ = CreateSolidBrush(background);
-        cardBrush_ = CreateSolidBrush(card);
-        normalFont_ = createFont(15, FW_NORMAL, dpi_);
-        titleFont_ = createFont(29, FW_SEMIBOLD, dpi_);
-        valueFont_ = createFont(25, FW_SEMIBOLD, dpi_);
-        make(L"STATIC", L"Управление временем SH3", 0, 0, 24, 19, 690, 41, titleFont_);
-        make(L"STATIC", guest_ ? L"Процесс гостя" : L"Процесс хоста", 0, 0, 24, 78, 118, 22);
-        processes_ = make(L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
-                          0, 145, 75, 235, 190);
-        make(L"BUTTON", L"Обновить список", WS_TABSTOP, refreshId, 395, 73, 145, 30);
-        attach_ = make(L"BUTTON", L"Подключить", WS_TABSTOP, attachId, 556, 73, 160, 30);
-
-        make(L"STATIC", L"Применено", 0, 0, 38, 133, 188, 21, nullptr, true);
-        applied_ = make(L"STATIC", L"—", 0, 0, 38, 155, 188, 34, valueFont_, true);
-        selected_ = make(L"STATIC", L"", 0, 0, 38, 192, 188, 21, nullptr, true);
-        make(L"STATIC", L"Игровые часы GMT", 0, 0, 267, 133, 227, 21, nullptr, true);
-        clock_ = make(L"STATIC", L"—", 0, 0, 267, 155, 227, 34, valueFont_, true);
-        date_ = make(L"STATIC", L"", 0, 0, 267, 192, 227, 21, nullptr, true);
-        make(L"STATIC", L"Предел менеджера", 0, 0, 535, 133, 166, 21, nullptr, true);
-        limit_ = make(L"STATIC", L"—", 0, 0, 535, 155, 166, 34, valueFont_, true);
-
-        if (!guest_) {
-            toggle_ = make(L"BUTTON", L"Включить ×2", WS_TABSTOP,
-                           toggleId, 24, 246, 204, 42);
-            shortcut_ = make(L"STATIC", L"", 0, 0, 250, 250, 462, 46);
-            if (!paired_) {
-                constexpr UINT modifiers = MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT;
-                const bool base = RegisterHotKey(window_, toggleHotkey, modifiers, VK_F8) != FALSE;
-                setText(shortcut_, base ? L"Ctrl + Shift + F8  ·  ×2 / стоп" : L"Клавиша ×2 / стоп занята");
-            }
-        }
-        if (paired_) {
-            keyboardReady_ = input_.start(window_, gameStepMessage, gameMapStopMessage, !guest_);
-            linkStatus_ = make(L"STATIC", L"", 0, 0, 24, guest_ ? 258 : 300, 692, 23);
-            trialStatus_ = make(L"STATIC", L"", 0, 0, 24, 326, 692, 23);
-            gameNotice_ = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
-                                           L"STATIC", L"", WS_POPUP | WS_BORDER | SS_CENTER | SS_CENTERIMAGE,
-                                           0, 0, 0, 0, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
-            if (gameNotice_) {
-                SetLayeredWindowAttributes(gameNotice_, 0, 230, LWA_ALPHA);
-                SendMessageW(gameNotice_, WM_SETFONT, reinterpret_cast<WPARAM>(normalFont_), TRUE);
-            }
-        }
-        status_ = make(L"STATIC", L"", 0, 0, 24, 357, 692, 35);
-
-        make(L"STATIC", L"Пометка", 0, 0, 24, 411, 80, 22);
-        note_ = make(L"EDIT", L"", WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL,
-                     noteId, 107, 406, 428, 31);
-        SendMessageW(note_, EM_SETLIMITTEXT, 240, 0);
-        SendMessageW(note_, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(L"Например, момент выстрела"));
-        noteButton_ = make(L"BUTTON", L"Записать пометку", WS_TABSTOP, markId,
-                           550, 405, 166, 32);
-        journal_ = make(L"STATIC", L"", SS_PATHELLIPSIS, 0, 24, 460, 492, 23);
-        folder_ = make(L"BUTTON", L"Папка журналов", WS_TABSTOP, folderId, 550, 451, 166, 32);
-        if (!lanSummary_.empty()) {
-            make(L"EDIT", lanSummary_.c_str(), WS_BORDER | WS_TABSTOP | ES_READONLY | ES_AUTOHSCROLL,
-                 0, 24, 495, 692, 29);
-        }
-
-        refresh();
-        update();
-        SetTimer(window_, timerId, 150, nullptr);
-    }
-
-    void destroy() {
-        KillTimer(window_, timerId);
-        UnregisterHotKey(window_, toggleHotkey);
         input_.stop();
-        if (gameNotice_) {
-            DestroyWindow(gameNotice_);
-            gameNotice_ = nullptr;
+        if (notice_) DestroyWindow(notice_);
+        if (renderReady_) ImGui_ImplDX11_Shutdown();
+        if (platformReady_) ImGui_ImplWin32_Shutdown();
+        if (ImGui::GetCurrentContext()) ImGui::DestroyContext();
+    }
+
+    void initialize(HWND window, HINSTANCE instance) {
+        window_ = window;
+        scale_ = static_cast<float>(GetDpiForWindow(window)) / 96.0f;
+        if (!graphics_.initialize(window)) throw std::runtime_error("Could not initialize Direct3D 11.");
+        if (!graphics_.loadLogo()) throw std::runtime_error("Could not load the embedded Silent Hunter III logo.");
+
+        IMGUI_CHECKVERSION();
+        ImGui::CreateContext();
+        ImGui::GetIO().IniFilename = nullptr;
+        ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+        setupStyle(scale_);
+        platformReady_ = ImGui_ImplWin32_Init(window);
+        renderReady_ = platformReady_ && ImGui_ImplDX11_Init(graphics_.device(), graphics_.context());
+        if (!renderReady_) throw std::runtime_error("Could not initialize Dear ImGui.");
+
+        if (paired_) {
+            keyboardReady_ = input_.start(window, gameStepMessage, gameMapStopMessage, !guest_);
+            notice_ = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                        noticeClass, L"", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, instance, nullptr);
+            if (notice_) SetLayeredWindowAttributes(notice_, 0, 247, LWA_ALPHA);
+        } else {
+            hotkeyReady_ = RegisterHotKey(window_, toggleHotkey, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_F8) != FALSE;
         }
+        SetTimer(window_, timerId, 100, nullptr);
     }
 
     void close() {
@@ -441,322 +463,437 @@ public:
         update();
     }
 
-    void refresh() {
-        refreshAt_ = std::chrono::steady_clock::now() + 1s;
-        std::vector<DWORD> detected;
-        try {
-            detected = sh3::gameProcesses();
-        } catch (const std::exception&) {}
-        if (detected == ids_) {
-            return;
-        }
-        ids_ = std::move(detected);
-        const auto old = selectedPid();
-        SendMessageW(processes_, CB_RESETCONTENT, 0, 0);
-        int selected = -1;
-        for (const DWORD id : ids_) {
-            const auto text = L"sh3.exe  ·  PID " + std::to_wstring(id);
-            const auto index = SendMessageW(processes_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text.c_str()));
-            if (index != CB_ERR && index != CB_ERRSPACE) {
-                SendMessageW(processes_, CB_SETITEMDATA, index, static_cast<LPARAM>(id));
-                if (id == old || selected == -1) {
-                    selected = static_cast<int>(index);
-                }
-            }
-        }
-        SendMessageW(processes_, CB_SETCURSEL, selected, 0);
-    }
-
-    void shortcut() {
-        const auto view = controller_.view();
-        if (!guest_ && !closing_ && !view.pending && canToggle(view)) {
-            controller_.submit({Action::toggle, 0, {}});
-            update();
+    void resize(WPARAM showState, LPARAM dimensions) {
+        minimized_ = showState == SIZE_MINIMIZED;
+        if (!minimized_) {
+            width_ = LOWORD(dimensions);
+            height_ = HIWORD(dimensions);
         }
     }
 
-    void gameStep(int direction, bool fromHud) {
-        if (paired_ && !guest_ && !closing_) {
-            controller_.submitStep(direction, fromHud);
-        }
-    }
-
-    void gameMapStop() {
-        if (paired_ && !closing_) {
-            controller_.submitMapStop();
-        }
-    }
-
-    void command(int id) {
-        switch (id) {
-        case refreshId: refresh(); break;
-        case attachId:
-            if (const DWORD pid = selectedPid()) {
-                autoPid_ = pid;
-                controller_.submit({Action::attach, pid, {}});
-            }
-            break;
-        case toggleId: shortcut(); return;
-        case markId: {
-            wchar_t text[241]{};
-            GetWindowTextW(note_, text, static_cast<int>(std::size(text)));
-            if (text[0] && controller_.submit({Action::mark, 0, text})) {
-                SetWindowTextW(note_, L"");
-            }
-            break;
-        }
-        case folderId:
-            ShellExecuteW(window_, L"open", directory_.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-            break;
-        }
-        update();
-    }
+    bool minimized() const { return minimized_; }
+    bool joining() const { return !controller_; }
 
     void update() {
-        const auto view = controller_.view();
-        if (view.stopped) {
+        if (!controller_) {
+            if (closing_) DestroyWindow(window_);
+            return;
+        }
+        view_ = controller_->view();
+        if (view_.stopped) {
             DestroyWindow(window_);
             return;
         }
-        if (closing_) {
-            if (!closePosted_) {
-                closePosted_ = controller_.submit({Action::close, 0, {}});
-            } else if (!view.pending) {
-                closing_ = false;
-                closePosted_ = false;
-            }
+        if (closing_ && (!closePosted_ || !view_.pending)) {
+            closePosted_ = controller_->submit({Action::close, 0, {}});
         }
-        if (!closing_ && std::chrono::steady_clock::now() >= refreshAt_ && !view.pending) {
-            refresh();
-        }
-        if (!closing_ && !view.pending && !view.live.pid) {
+        if (!closing_ && !view_.pending && std::chrono::steady_clock::now() >= refreshAt_) refresh();
+        if (!closing_ && !view_.pending && !view_.live.pid) {
             if (ids_.empty()) {
                 autoPid_ = 0;
             } else if (ids_.size() == 1 && autoPid_ != ids_.front()) {
                 autoPid_ = ids_.front();
-                controller_.submit({Action::attach, autoPid_, {}});
+                controller_->submit({Action::attach, autoPid_, {}});
             }
         }
-
-        const auto& live = view.live;
-        const bool available = !closing_ && !view.pending;
         if (paired_) {
-            input_.setGame(live.pid, !guest_ && available && canToggle(view), view.link.mapBlocked);
-            updateGameNotice(view);
+            input_.setGame(view_.live.pid, available() && !guest_ && canToggle(), view_.link.mapBlocked);
+            updateNotice();
         }
-        if (paired_ && !guest_) {
-            std::wstring keys = keyboardReady_ ? L"Numpad + / Numpad − во время игры" :
-                                                L"Перехват Numpad недоступен";
-            if (input_.hasHud()) {
-                keys += L"\r\nМожно нажимать + / − на панели SH3.";
+    }
+
+    void frame() {
+        if (width_ && height_) {
+            if (!graphics_.resize(std::exchange(width_, 0), std::exchange(height_, 0))) {
+                throw std::runtime_error("Could not resize the Direct3D window.");
             }
-            setText(shortcut_, keys);
         }
-        EnableWindow(attach_, available && selectedPid() != 0 && selectedPid() != live.pid);
-        if (toggle_) {
-            EnableWindow(toggle_, available && canToggle(view));
-            setText(toggle_, live.accelerated ? L"Вернуть ×1" :
-                    view.link.inProgress ? L"Отменить старт" :
-                    paired_ ? L"Включить ×2 синхронно" : L"Включить ×2");
+        ImGui_ImplDX11_NewFrame();
+        ImGui_ImplWin32_NewFrame();
+        ImGui::NewFrame();
+        const auto* viewport = ImGui::GetMainViewport();
+        ImGui::SetNextWindowPos(viewport->WorkPos);
+        ImGui::SetNextWindowSize(viewport->WorkSize);
+        ImGui::Begin("##panel", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                     ImGuiWindowFlags_NoSavedSettings);
+        graphics_.drawLogo(std::min(228.0f * scale_, ImGui::GetContentRegionAvail().x));
+        ImGui::TextColored(muted, "%s", !paired_ ? "Диагностика SH3" :
+                                    guest_ ? "CO-OP   /   Гость" : "CO-OP   /   Хост");
+        ImGui::Spacing();
+        if (!controller_) {
+            drawJoin();
+        } else {
+            if (settings_.lan) drawConnection();
+            if (paired_ && !guest_) drawHostOptions();
+            drawGame();
+            drawJournal();
         }
-        EnableWindow(noteButton_, available && live.recording);
-        EnableWindow(note_, available && live.recording);
-        EnableWindow(folder_, !live.journal.empty());
-        if (linkStatus_) {
-            setText(linkStatus_, view.link.message);
-            setText(trialStatus_, view.link.lastTrial);
-        }
-        setText(applied_, live.scale ? scaleText(live.scale->appliedScale) : L"—");
-        setText(limit_, live.scale ? scaleText(live.scale->previousLimit) : L"—");
-        setText(selected_, live.scale ? L"Запрошено " + scaleText(live.scale->selectedScale) : L"");
-        const std::wstring calendar(live.missionTime.begin(), live.missionTime.end());
-        setText(clock_, calendar.size() >= 19 ? calendar.substr(11, 8) : L"—");
-        setText(date_, calendar.size() >= 19 ? calendar.substr(0, 10) : L"");
-        setText(status_, closing_ ? L"Сохраняю журнал и возвращаю ×1…" :
-                 view.pending ? L"Обрабатываю команду…" : live.message);
-        setText(journal_, live.journal.empty() ? L"Журнал появится после подключения." :
-                (live.recording ? L"●  " : L"Сохранён  ") + live.journal.filename().wstring());
+        ImGui::End();
+        ImGui::Render();
+        if (!graphics_.render(ImGui::GetDrawData())) throw std::runtime_error("The Direct3D device was lost.");
     }
 
-    LRESULT colorStatic(HDC dc, HWND child) const {
-        SetBkMode(dc, TRANSPARENT);
-        const bool isCard = std::find(cardControls_.begin(), cardControls_.end(), child) != cardControls_.end();
-        SetTextColor(dc, child == applied_ ? accent : child == status_ || child == clock_ || child == limit_
-            ? foreground : secondary);
-        return reinterpret_cast<LRESULT>(isCard ? cardBrush_ : backgroundBrush_);
+    void shortcut() {
+        if (controller_ && !guest_ && available() && canToggle()) {
+            controller_->submit({Action::toggle, 0, {}});
+        }
     }
 
-    void paint() const {
-        PAINTSTRUCT paint{};
-        HDC dc = BeginPaint(window_, &paint);
-        FillRect(dc, &paint.rcPaint, backgroundBrush_);
-        drawCard(dc, 24, 117, 215, 106);
-        drawCard(dc, 253, 117, 254, 106);
-        drawCard(dc, 521, 117, 195, 106);
-        EndPaint(window_, &paint);
+    void gameStep(int direction, bool fromHud) {
+        if (controller_ && paired_ && !guest_ && !closing_) controller_->submitStep(direction, fromHud);
+    }
+
+    void gameMapStop() {
+        if (controller_ && paired_ && !closing_) controller_->submitMapStop();
     }
 
 private:
-    enum { refreshId = 100, attachId, toggleId, noteId, markId, folderId };
+    bool available() const { return !closing_ && !view_.pending; }
 
-    int px(int logical) const { return MulDiv(logical, dpi_, 96); }
-
-    bool canToggle(const View& view) const {
-        return paired_ ? !view.link.mapStopPending && (view.link.inProgress || view.link.canStart)
-                       : view.live.accelerated || view.live.canEnable;
+    bool canToggle() const {
+        return paired_ ? !view_.link.mapStopPending && (view_.link.inProgress || view_.link.canStart)
+                       : view_.live.accelerated || view_.live.canEnable;
     }
 
-    void updateGameNotice(const View& view) {
-        if (!gameNotice_) {
-            return;
+    void refresh() {
+        refreshAt_ = std::chrono::steady_clock::now() + 1s;
+        try { ids_ = sh3::gameProcesses(); } catch (const std::exception&) { return; }
+        if (std::find(ids_.begin(), ids_.end(), selectedPid_) == ids_.end()) {
+            selectedPid_ = ids_.empty() ? 0 : ids_.front();
         }
+    }
+
+
+    void expandJoinedWindow() {
+        RECT bounds{};
+        MONITORINFO display{sizeof(MONITORINFO)};
+        if (IsZoomed(window_) || !GetWindowRect(window_, &bounds) ||
+            !GetMonitorInfoW(MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST), &display)) return;
+        const auto dpi = GetDpiForWindow(window_);
+        const auto& area = display.rcWork;
+        const auto height = std::min<LONG>(MulDiv(820, dpi, 96), area.bottom - area.top);
+        if (bounds.bottom - bounds.top >= height) return;
+        const auto top = std::clamp(bounds.top, area.top, area.bottom - height);
+        SetWindowPos(window_, nullptr, bounds.left, top, bounds.right - bounds.left, height,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+
+    void drawJoin() {
+        beginCard("join", "Подключение по LAN");
+        ImGui::SetNextItemWidth(-1);
+        const bool enterAddress = ImGui::InputTextWithHint("##ip", "IPv4 хоста",
+            address_.data(), address_.size(), ImGuiInputTextFlags_EnterReturnsTrue);
+        ImGui::SetNextItemWidth(-1);
+        const bool enterCode = ImGui::InputTextWithHint("##code", "Код комнаты",
+            roomCode_.data(), roomCode_.size(), ImGuiInputTextFlags_EnterReturnsTrue);
+        if (ImGui::Button("Подключиться") || enterCode || (enterAddress && roomCode_[0])) {
+            auto address = wide(address_.data());
+            const auto code = sh3::parseRoomCode(wide(roomCode_.data()));
+            if (!sh3::validIpv4Address(address) || code.empty()) {
+                joinError_ = "Введи IPv4 хоста и 12 символов кода из его панели.";
+            } else {
+                settings_.lan = sh3::LanSettings{std::move(address), code};
+                controller_ = std::make_unique<Controller>(settings_);
+                expandJoinedWindow();
+                refreshAt_ = {};
+                update();
+            }
+        }
+        if (!joinError_.empty()) ImGui::TextColored(warning, "%s", joinError_.c_str());
+        ImGui::EndChild();
+    }
+
+    void drawConnection() {
+        beginCard("connection", guest_ ? "Подключение к хосту" : "Комната LAN");
+        const auto& lan = *settings_.lan;
+        if (ImGui::BeginTable("addresses", 3, ImGuiTableFlags_SizingFixedFit)) {
+            ImGui::TableSetupColumn("Поле", ImGuiTableColumnFlags_WidthFixed, 122 * scale_);
+            ImGui::TableSetupColumn("Значение", ImGuiTableColumnFlags_WidthStretch);
+            ImGui::TableSetupColumn("Действие", ImGuiTableColumnFlags_WidthFixed);
+            copyRow("Код комнаты", lan.roomCode);
+            if (guest_) {
+                copyRow("IPv4 хоста", utf8(lan.address));
+            } else {
+                for (const auto& address : addresses_) copyRow("IPv4 хоста", utf8(address));
+            }
+            ImGui::EndTable();
+        }
+        if (!guest_ && addresses_.empty()) ImGui::TextColored(muted, "Подключи ПК к локальной сети.");
+        ImGui::TextColored(muted, "UDP %u", static_cast<unsigned>(lan.port));
+        ImGui::EndChild();
+    }
+
+    void drawHostOptions() {
+        beginCard("options", "Настройки хоста");
+        auto& options = settings_.hostOptions;
+        bool changed = ImGui::Checkbox("Разрешить управлять картой при большом ускорении времени",
+                                        &options.allowFastMap);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("Время для накопления нажатий");
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(116 * scale_);
+        constexpr std::array delays{500, 1000, 2000};
+        constexpr const char* labels[]{"0,5 с", "1 с", "2 с"};
+        int selected = options.stepDelayMs == 500 ? 0 : options.stepDelayMs == 1000 ? 1 : 2;
+        if (ImGui::Combo("##accumulation", &selected, labels, static_cast<int>(std::size(labels)))) {
+            options.stepDelayMs = delays[selected];
+            changed = true;
+        }
+        if (changed) {
+            controller_->submitOptions(options);
+            const auto* path = settings_.profile.c_str();
+            const auto delay = std::to_wstring(options.stepDelayMs);
+            const bool savedMap = WritePrivateProfileStringW(L"Host", L"AllowFastMap",
+                                                             options.allowFastMap ? L"1" : L"0", path) != FALSE;
+            const bool savedDelay = WritePrivateProfileStringW(L"Host", L"SelectionDelayMs", delay.c_str(), path) != FALSE;
+            saveFailed_ = !savedMap || !savedDelay;
+        }
+        if (saveFailed_) ImGui::TextColored(warning, "Настройки действуют до закрытия панели.");
+        ImGui::EndChild();
+    }
+
+    void drawGame() {
+        beginCard("game", "Игра");
+        ImGui::BeginDisabled(!available());
+        const auto selected = selectedPid_ ? "sh3.exe  ·  PID " + std::to_string(selectedPid_) : "Ожидаю sh3.exe";
+        ImGui::SetNextItemWidth(230 * scale_);
+        if (ImGui::BeginCombo("##process", selected.c_str())) {
+            for (const auto pid : ids_) {
+                const auto label = "sh3.exe  ·  PID " + std::to_string(pid);
+                if (ImGui::Selectable(label.c_str(), selectedPid_ == pid)) selectedPid_ = pid;
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!selectedPid_ || selectedPid_ == view_.live.pid);
+        if (ImGui::Button("Подключить")) {
+            autoPid_ = selectedPid_;
+            controller_->submit({Action::attach, selectedPid_, {}});
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (ImGui::Button("Обновить")) refresh();
+        ImGui::EndDisabled();
+
+        const auto& live = view_.live;
+        if (ImGui::BeginTable("metrics", 3, ImGuiTableFlags_SizingStretchSame)) {
+            auto metric = [](const char* label, const std::string& value) {
+                ImGui::TableNextColumn();
+                ImGui::TextColored(muted, "%s", label);
+                ImGui::TextUnformatted(value.c_str());
+            };
+            metric("Применено", live.scale ? scaleText(live.scale->appliedScale) : "—");
+            metric("Выбрано / предел", view_.link.preview ?
+                   scaleText(static_cast<float>(view_.link.preview)) :
+                   live.scale ? scaleText(live.scale->selectedScale) + " / " + scaleText(live.scale->previousLimit) : "—");
+            metric("Игровое время GMT", live.missionTime.empty() ? "—" : live.missionTime);
+            ImGui::EndTable();
+        }
+
+        const auto status = closing_ ? std::string("Сохраняю журнал и возвращаю ×1…") :
+                            view_.pending ? std::string("Обрабатываю команду…") : utf8(live.message);
+        ImGui::TextWrapped("%s", status.c_str());
+        if (!view_.link.message.empty()) ImGui::TextWrapped("%s", utf8(view_.link.message).c_str());
+        if (!view_.link.lastTrial.empty()) ImGui::TextColored(muted, "%s", utf8(view_.link.lastTrial).c_str());
+
+        if (!guest_) {
+            ImGui::BeginDisabled(!available() || !canToggle());
+            const char* action = live.accelerated ? "Вернуть ×1" : view_.link.inProgress ? "Отменить старт" :
+                                 paired_ ? "Включить ×2 синхронно" : "Включить ×2";
+            if (ImGui::Button(action)) shortcut();
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            ImGui::AlignTextToFramePadding();
+            if (paired_) {
+                const char* keys = !keyboardReady_ ? "Перехват Numpad недоступен" :
+                                   input_.hasHud() ? "Numpad + / − или кнопки в SH3" : "Numpad + / − в игре";
+                ImGui::TextColored(muted, "%s", keys);
+            } else if (hotkeyReady_) {
+                ImGui::TextColored(muted, "Ctrl + Shift + F8");
+            }
+        }
+        ImGui::EndChild();
+    }
+
+    void drawJournal() {
+        beginCard("journal", "Журнал");
+        const auto& live = view_.live;
+        ImGui::TextColored(muted, "%s", live.journal.empty() ? "Запись начнётся после подключения." :
+                           utf8(live.journal.filename().wstring()).c_str());
+        ImGui::BeginDisabled(!available() || !live.recording);
+        const float button = ImGui::CalcTextSize("Записать").x + 2 * ImGui::GetStyle().FramePadding.x;
+        ImGui::SetNextItemWidth(-(button + ImGui::GetStyle().ItemSpacing.x));
+        const auto enter = ImGui::InputTextWithHint("##note", "Пометка в журнал",
+            note_.data(), note_.size(), ImGuiInputTextFlags_EnterReturnsTrue);
+        ImGui::SameLine();
+        if ((ImGui::Button("Записать") || enter) && note_[0]) {
+            auto value = wide(note_.data());
+            if (value.size() > 240) {
+                value.resize(240);
+                if (value.back() >= 0xD800 && value.back() <= 0xDBFF) value.pop_back();
+            }
+            if (controller_->submit({Action::mark, 0, std::move(value)})) note_[0] = '\0';
+        }
+        ImGui::EndDisabled();
+        ImGui::BeginDisabled(live.journal.empty());
+        if (ImGui::SmallButton("Папка журналов")) {
+            ShellExecuteW(window_, L"open", settings_.logs.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        }
+        ImGui::EndDisabled();
+        ImGui::EndChild();
+    }
+
+    void updateNotice() {
+        if (!notice_) return;
         std::wstring text;
-        if (view.link.mapStopPending) {
+        if (view_.link.mapStopPending) {
             text = L"Карта · обе игры переходят к ×1";
-        } else if (view.link.mapReadyToEdit) {
+        } else if (view_.link.mapReadyToEdit) {
             text = L"Карта · ×1, повтори действие";
-        } else if (view.link.preview) {
-            text = L"Выбрано ×" + std::to_wstring(view.link.preview);
+        } else if (view_.link.preview) {
+            text = L"Выбрано ×" + std::to_wstring(view_.link.preview);
         }
         const auto game = GetForegroundWindow();
         DWORD owner = 0;
         GetWindowThreadProcessId(game, &owner);
-        POINT corner{0, 0};
-        if (!owner || owner != view.live.pid || text.empty() || !ClientToScreen(game, &corner)) {
-            if (IsWindowVisible(gameNotice_)) {
-                ShowWindow(gameNotice_, SW_HIDE);
-            }
+        POINT corner{};
+        if (closing_ || !owner || owner != view_.live.pid || text.empty() || !ClientToScreen(game, &corner)) {
+            if (IsWindowVisible(notice_)) ShowWindow(notice_, SW_HIDE);
             return;
         }
-        setText(gameNotice_, text);
-        SetWindowPos(gameNotice_, HWND_TOPMOST, corner.x + px(22), corner.y + px(54), px(278), px(32),
+        if (noticeText_ != text) {
+            noticeText_ = std::move(text);
+            SetWindowTextW(notice_, noticeText_.c_str());
+            InvalidateRect(notice_, nullptr, FALSE);
+        }
+        const int dpi = static_cast<int>(GetDpiForWindow(game));
+        const auto px = [dpi](int value) { return MulDiv(value, dpi, 96); };
+        SetWindowPos(notice_, HWND_TOPMOST, corner.x + px(22), corner.y + px(54), px(269), px(46),
                      SWP_NOACTIVATE | SWP_SHOWWINDOW);
     }
 
-    HWND make(const wchar_t* type, const wchar_t* label, DWORD style, int id,
-              int x, int y, int width, int height, HFONT font = nullptr, bool useCard = false) {
-        HWND child = CreateWindowExW(0, type, label, WS_CHILD | WS_VISIBLE | style,
-                                    px(x), px(y), px(width), px(height), window_,
-                                    reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
-                                    GetModuleHandleW(nullptr), nullptr);
-        SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(font ? font : normalFont_), TRUE);
-        if (useCard) {
-            cardControls_.push_back(child);
-        }
-        return child;
-    }
-
-    void drawCard(HDC dc, int x, int y, int width, int height) const {
-        RECT bounds{px(x), px(y), px(x + width), px(y + height)};
-        FillRect(dc, &bounds, cardBrush_);
-        FrameRect(dc, &bounds, GetSysColorBrush(COLOR_3DLIGHT));
-    }
-
-    DWORD selectedPid() const {
-        const auto index = SendMessageW(processes_, CB_GETCURSEL, 0, 0);
-        if (index == CB_ERR) {
-            return 0;
-        }
-        return static_cast<DWORD>(SendMessageW(processes_, CB_GETITEMDATA, index, 0));
-    }
-
-    std::filesystem::path directory_;
-    bool paired_, guest_;
-    std::wstring lanSummary_;
-    Controller controller_;
+    PanelSettings settings_;
+    bool guest_;
+    bool paired_;
+    std::unique_ptr<Controller> controller_;
+    PanelGraphics graphics_;
     sh3::GameInput input_;
-    HWND window_ = nullptr;
-    HWND gameNotice_ = nullptr;
-    HWND processes_ = nullptr, attach_ = nullptr, toggle_ = nullptr, shortcut_ = nullptr;
-    HWND applied_ = nullptr, selected_ = nullptr, clock_ = nullptr, date_ = nullptr, limit_ = nullptr;
-    HWND status_ = nullptr, linkStatus_ = nullptr, trialStatus_ = nullptr, note_ = nullptr, noteButton_ = nullptr;
-    HWND journal_ = nullptr, folder_ = nullptr;
-    UINT dpi_ = 96;
-    HFONT normalFont_ = nullptr, titleFont_ = nullptr, valueFont_ = nullptr;
-    HBRUSH backgroundBrush_ = nullptr, cardBrush_ = nullptr;
-    std::vector<HWND> cardControls_;
-    std::vector<DWORD> ids_;
+    HWND window_ = nullptr, notice_ = nullptr;
+    float scale_ = 1;
+    UINT width_ = 0, height_ = 0;
+    bool platformReady_ = false, renderReady_ = false, minimized_ = false;
+    bool closing_ = false, closePosted_ = false, saveFailed_ = false;
+    bool keyboardReady_ = false, hotkeyReady_ = false;
+    DWORD selectedPid_ = 0, autoPid_ = 0;
     std::chrono::steady_clock::time_point refreshAt_{};
-    DWORD autoPid_ = 0;
-    bool keyboardReady_ = false;
-    bool closing_ = false, closePosted_ = false;
+    std::vector<DWORD> ids_;
+    std::vector<std::wstring> addresses_;
+    std::wstring noticeText_;
+    std::string joinError_;
+    std::array<char, 16> address_{};
+    std::array<char, 32> roomCode_{};
+    std::array<char, 961> note_{};
+    View view_;
 };
 
-LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
+} // namespace
+
+extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
+
+namespace {
+
+LRESULT CALLBACK panelProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
+    if (ImGui_ImplWin32_WndProcHandler(window, message, wParam, lParam)) return TRUE;
     if (message == WM_NCCREATE) {
-        auto* create = reinterpret_cast<CREATESTRUCTW*>(lParam);
+        const auto* create = reinterpret_cast<const CREATESTRUCTW*>(lParam);
         SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(create->lpCreateParams));
     }
-    auto* panel = reinterpret_cast<Panel*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+    const auto panel = reinterpret_cast<Panel*>(GetWindowLongPtrW(window, GWLP_USERDATA));
     if (panel) {
         switch (message) {
-        case WM_CREATE: panel->create(window); return 0;
-        case WM_PAINT: panel->paint(); return 0;
-        case WM_CTLCOLORSTATIC:
-            return panel->colorStatic(reinterpret_cast<HDC>(wParam), reinterpret_cast<HWND>(lParam));
-        case WM_COMMAND:
-            if (HIWORD(wParam) == BN_CLICKED) { panel->command(LOWORD(wParam)); }
+        case WM_GETMINMAXINFO: {
+            auto* limits = reinterpret_cast<MINMAXINFO*>(lParam);
+            const auto dpi = GetDpiForSystem();
+            limits->ptMinTrackSize = {MulDiv(640, dpi, 96), MulDiv(410, dpi, 96)};
             return 0;
-        case WM_HOTKEY: panel->shortcut(); return 0;
+        }
+        case WM_SIZE: panel->resize(wParam, lParam); return 0;
+        case WM_TIMER: if (wParam == timerId) panel->update(); return 0;
+        case WM_CLOSE: panel->close(); return 0;
+        case WM_HOTKEY: if (wParam == toggleHotkey) panel->shortcut(); return 0;
         case gameStepMessage: panel->gameStep(wParam ? 1 : -1, lParam != 0); return 0;
         case gameMapStopMessage: panel->gameMapStop(); return 0;
-        case WM_TIMER: panel->update(); return 0;
-        case WM_CLOSE: panel->close(); return 0;
-        case WM_DESTROY: panel->destroy(); PostQuitMessage(0); return 0;
+        case WM_DESTROY:
+            KillTimer(window, timerId);
+            UnregisterHotKey(window, toggleHotkey);
+            PostQuitMessage(0);
+            return 0;
         }
     }
     return DefWindowProcW(window, message, wParam, lParam);
 }
 
-} // namespace
+bool registerWindowClass(HINSTANCE instance, const wchar_t* name, WNDPROC proc) {
+    WNDCLASSEXW type{sizeof(WNDCLASSEXW)};
+    type.hInstance = instance;
+    type.lpfnWndProc = proc;
+    type.lpszClassName = name;
+    type.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    type.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    return RegisterClassExW(&type) != 0;
+}
 
-int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
+int runPanel(HINSTANCE instance, int show) {
+    if (!registerWindowClass(instance, panelClass, panelProc) ||
+        !registerWindowClass(instance, noticeClass, noticeProc)) {
+        throw std::runtime_error("Could not register the panel windows.");
+    }
+    Panel panel(readSettings());
+    const auto dpi = GetDpiForSystem();
+    RECT usable{};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &usable, 0);
+    const auto height = std::min<LONG>(MulDiv(panel.joining() ? 425 : 820, dpi, 96), usable.bottom - usable.top - 24);
+    const auto window = CreateWindowExW(0, panelClass, title, WS_OVERLAPPEDWINDOW,
+        CW_USEDEFAULT, CW_USEDEFAULT, MulDiv(780, dpi, 96), height, nullptr, nullptr, instance, &panel);
+    if (!window) throw std::runtime_error("Could not open the panel window.");
+
     try {
-        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE);
-        INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_STANDARD_CLASSES};
-        InitCommonControlsEx(&controls);
-        const auto settings = panelSettings(instance);
-        if (!settings) {
-            return 0;
-        }
-        Panel panel(*settings);
-        const wchar_t* name = L"Sh3CoopTimePanel";
-        WNDCLASSW definition{};
-        definition.lpfnWndProc = windowProc;
-        definition.hInstance = instance;
-        definition.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-        definition.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
-        definition.lpszClassName = name;
-        if (!RegisterClassW(&definition)) {
-            throw std::runtime_error("Could not register the panel window.");
-        }
-
-        const UINT dpi = GetDpiForSystem();
-        constexpr DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-        const int height = clientHeight + (settings->lan ? 45 : 0);
-        RECT size{0, 0, MulDiv(clientWidth, dpi, 96), MulDiv(height, dpi, 96)};
-        AdjustWindowRectExForDpi(&size, style, FALSE, WS_EX_CONTROLPARENT, dpi);
-        const auto title = settings->role == sh3::LinkRole::guest ? L"Silent Hunter III — панель гостя" :
-                           settings->shared.empty() && !settings->lan ? L"Silent Hunter III — панель хоста" :
-                           L"Silent Hunter III — синхронная панель хоста";
-        HWND window = CreateWindowExW(WS_EX_CONTROLPARENT, name, title,
-                                     style, CW_USEDEFAULT, CW_USEDEFAULT, size.right - size.left,
-                                     size.bottom - size.top, nullptr, nullptr, instance, &panel);
-        if (!window) {
-            throw std::runtime_error("Could not create the panel window.");
-        }
+        const BOOL dark = TRUE;
+        DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
+        panel.initialize(window, instance);
         ShowWindow(window, show);
         MSG message{};
-        while (GetMessageW(&message, nullptr, 0, 0) > 0) {
-            if (!IsDialogMessageW(window, &message)) {
+        for (;;) {
+            while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+                if (message.message == WM_QUIT) return static_cast<int>(message.wParam);
                 TranslateMessage(&message);
                 DispatchMessageW(&message);
             }
+            if (panel.minimized()) {
+                WaitMessage();
+            } else {
+                panel.frame();
+                MsgWaitForMultipleObjectsEx(0, nullptr, 16, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            }
         }
-        return static_cast<int>(message.wParam);
-    } catch (const std::exception& error) {
-        MessageBoxA(nullptr, error.what(), "Silent Hunter III", MB_OK | MB_ICONERROR);
-        return 1;
+    } catch (...) {
+        DestroyWindow(window);
+        throw;
     }
+}
+
+} // namespace
+
+int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE);
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    int status = 1;
+    try {
+        status = runPanel(instance, show);
+    } catch (const std::exception& error) {
+        MessageBoxW(nullptr, wide(error.what()).c_str(), title, MB_OK | MB_ICONERROR);
+    }
+    if (SUCCEEDED(com)) CoUninitialize();
+    return status;
 }
 
