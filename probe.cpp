@@ -81,7 +81,7 @@ void usage() {
               << "  sh3_probe observe SECONDS HOST_PID [CLIENT_PID]\n"
               << "  sh3_probe pulse SECONDS PID  (1-30 seconds at 2x)\n"
               << "  sh3_probe pulse-sync SECONDS PID START_FILE\n"
-              << "  sh3_probe reset PID [2|512|1024]\n";
+              << "  sh3_probe reset PID [SCALE]\n";
 }
 
 void writeHeader(bool detailed) {
@@ -316,7 +316,7 @@ int main(int argc, char* argv[]) {
             const DWORD pid = parseNumber(argv[2], "target PID");
             const DWORD requested = argc == 4 ? parseNumber(argv[3], "target scale") : static_cast<DWORD>(trialScale);
             if (requested > maxScale || !supportedScale(static_cast<int>(requested))) {
-                throw std::runtime_error("Recovery scale must be 2, 512 or 1024.");
+                throw std::runtime_error("Recovery scale must be a power of two from 2 through 1024.");
             }
             const auto scale = static_cast<float>(requested);
             requireGame(pid, gameProcesses());

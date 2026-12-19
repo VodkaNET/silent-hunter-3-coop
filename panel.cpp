@@ -8,6 +8,7 @@
 
 #include "live_link.h"
 #include "lan_dialog.h"
+#include "game_input.h"
 
 #include <algorithm>
 #include <chrono>
@@ -28,8 +29,7 @@ namespace {
 using namespace std::chrono_literals;
 constexpr UINT timerId = 1;
 constexpr int toggleHotkey = 1;
-constexpr int fastHotkey = 2;
-constexpr int maxHotkey = 3;
+constexpr UINT gameStepMessage = WM_APP + 12;
 constexpr int clientWidth = 740;
 constexpr int clientHeight = 498;
 constexpr COLORREF background = RGB(246, 248, 251);
@@ -51,7 +51,6 @@ struct Command {
     Action action;
     DWORD pid = 0;
     std::wstring note;
-    int scale = static_cast<int>(sh3::trialScale);
 };
 
 struct View {
@@ -95,6 +94,17 @@ public:
         return true;
     }
 
+    void submitStep(int direction, bool fromHud) {
+        {
+            std::lock_guard lock(mutex_);
+            if (shutdown_ || view_.stopped || steps_.size() >= 16) {
+                return;
+            }
+            steps_.emplace_back(direction, fromHud);
+        }
+        changed_.notify_one();
+    }
+
     View view() const {
         std::lock_guard lock(mutex_);
         return view_;
@@ -112,17 +122,19 @@ private:
         auto nextSample = std::chrono::steady_clock::now();
         for (;;) {
             std::optional<Command> command;
+            std::vector<std::pair<int, bool>> steps;
             {
                 std::unique_lock lock(mutex_);
                 const bool fast = link_ && sh3::highScale(link_->view().target);
                 changed_.wait_for(lock, fast ? 16ms : link_ ? 45ms : 250ms,
-                                  [this] { return command_.has_value() || shutdown_; });
+                                  [this] { return command_.has_value() || !steps_.empty() || shutdown_; });
                 if (shutdown_) {
                     lock.unlock();
                     try { disconnect(); } catch (const std::exception&) {}
                     return;
                 }
                 command.swap(command_);
+                steps.swap(steps_);
             }
 
             bool stopped = false;
@@ -135,9 +147,9 @@ private:
                         break;
                     case Action::toggle:
                         if (link_) {
-                            link_->toggle(session_, command->scale);
+                            link_->toggle(session_);
                         } else {
-                            session_.setAcceleration(session_.state().accelerated ? 1 : command->scale);
+                            session_.setAcceleration(session_.state().accelerated ? 1 : static_cast<int>(sh3::trialScale));
                         }
                         break;
                     case Action::mark: session_.mark(command->note); break;
@@ -150,6 +162,9 @@ private:
                     nextSample = now + 250ms;
                 }
                 if (!stopped && link_) {
+                    for (const auto& [direction, fromHud] : steps) {
+                        link_->step(session_, direction, fromHud);
+                    }
                     link_->tick(session_);
                 }
             } catch (const std::exception& error) {
@@ -180,6 +195,7 @@ private:
     std::condition_variable changed_;
     View view_;
     std::optional<Command> command_;
+    std::vector<std::pair<int, bool>> steps_;
     bool shutdown_ = false;
     std::thread thread_;
 };
@@ -240,7 +256,7 @@ std::optional<PanelSettings> panelSettings(HINSTANCE instance) {
         result.logs = result.shared / L"logs";
     } else if (count != 1) {
         LocalFree(arguments);
-        throw std::runtime_error("Usage: sh3_sync_panel_v3 [--host SHARED_FOLDER | --guest SHARED_FOLDER]");
+        throw std::runtime_error("Usage: sh3_sync_panel_v4 [--host SHARED_FOLDER | --guest SHARED_FOLDER]");
     }
     LocalFree(arguments);
     if (count == 1 && _wcsicmp(executable.filename().c_str(), L"SH3-LAN-Host.exe") == 0) {
@@ -352,17 +368,13 @@ public:
             toggle_ = make(L"BUTTON", L"Включить ×2", WS_TABSTOP,
                            toggleId, 24, 246, 204, 42);
             shortcut_ = make(L"STATIC", L"", 0, 0, 250, 250, 462, 46);
-            constexpr UINT modifiers = MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT;
-            const bool base = RegisterHotKey(window_, toggleHotkey, modifiers, VK_F8) != FALSE;
-            std::wstring keys = base ? L"Ctrl + Shift + F8  ·  ×2 / стоп" : L"Клавиша ×2 / стоп занята";
             if (paired_) {
-                const bool fast = RegisterHotKey(window_, fastHotkey, modifiers, VK_F9) != FALSE;
-                const bool maximum = RegisterHotKey(window_, maxHotkey, modifiers, VK_F10) != FALSE;
-                keys += L"\r\n";
-                keys += fast ? L"Ctrl + Shift + F9  ·  ×512" : L"Клавиша ×512 занята";
-                keys += maximum ? L"     F10  ·  ×1024" : L"     Клавиша ×1024 занята";
+                keyboardReady_ = input_.start(window_, gameStepMessage);
+            } else {
+                constexpr UINT modifiers = MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT;
+                const bool base = RegisterHotKey(window_, toggleHotkey, modifiers, VK_F8) != FALSE;
+                setText(shortcut_, base ? L"Ctrl + Shift + F8  ·  ×2 / стоп" : L"Клавиша ×2 / стоп занята");
             }
-            setText(shortcut_, keys);
         }
         if (paired_) {
             linkStatus_ = make(L"STATIC", L"", 0, 0, 24, guest_ ? 258 : 300, 692, 23);
@@ -392,8 +404,7 @@ public:
     void destroy() {
         KillTimer(window_, timerId);
         UnregisterHotKey(window_, toggleHotkey);
-        UnregisterHotKey(window_, fastHotkey);
-        UnregisterHotKey(window_, maxHotkey);
+        input_.stop();
     }
 
     void close() {
@@ -427,26 +438,17 @@ public:
         SendMessageW(processes_, CB_SETCURSEL, selected, 0);
     }
 
-    void shortcut(int scale = static_cast<int>(sh3::trialScale), bool inGame = false) {
+    void shortcut() {
         const auto view = controller_.view();
-        if (inGame && !view.link.inProgress && !view.live.accelerated) {
-            DWORD foregroundPid = 0;
-            GetWindowThreadProcessId(GetForegroundWindow(), &foregroundPid);
-            if (!view.live.pid || foregroundPid != view.live.pid) {
-                return;
-            }
-        }
         if (!guest_ && !closing_ && !view.pending && canToggle(view)) {
-            controller_.submit({Action::toggle, 0, {}, scale});
+            controller_.submit({Action::toggle, 0, {}});
             update();
         }
     }
 
-    void hotkey(int id) {
-        switch (id) {
-        case toggleHotkey: shortcut(static_cast<int>(sh3::trialScale), true); break;
-        case fastHotkey: shortcut(sh3::fastScale, true); break;
-        case maxHotkey: shortcut(sh3::maxScale, true); break;
+    void gameStep(int direction, bool fromHud) {
+        if (paired_ && !guest_ && !closing_) {
+            controller_.submitStep(direction, fromHud);
         }
     }
 
@@ -503,6 +505,15 @@ public:
 
         const auto& live = view.live;
         const bool available = !closing_ && !view.pending;
+        if (paired_ && !guest_) {
+            input_.setGame(live.pid, available && canToggle(view));
+            std::wstring keys = keyboardReady_ ? L"Numpad + / Numpad − во время игры" :
+                                                L"Перехват Numpad недоступен";
+            if (input_.hasHud()) {
+                keys += L"\r\nМожно нажимать + / − на панели SH3.";
+            }
+            setText(shortcut_, keys);
+        }
         EnableWindow(attach_, available && selectedPid() != 0 && selectedPid() != live.pid);
         if (toggle_) {
             EnableWindow(toggle_, available && canToggle(view));
@@ -588,6 +599,7 @@ private:
     bool paired_, guest_;
     std::wstring lanSummary_;
     Controller controller_;
+    sh3::GameInput input_;
     HWND window_ = nullptr;
     HWND processes_ = nullptr, attach_ = nullptr, toggle_ = nullptr, shortcut_ = nullptr;
     HWND applied_ = nullptr, selected_ = nullptr, clock_ = nullptr, date_ = nullptr, limit_ = nullptr;
@@ -600,6 +612,7 @@ private:
     std::vector<DWORD> ids_;
     std::chrono::steady_clock::time_point refreshAt_{};
     DWORD autoPid_ = 0;
+    bool keyboardReady_ = false;
     bool closing_ = false, closePosted_ = false;
 };
 
@@ -618,7 +631,8 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         case WM_COMMAND:
             if (HIWORD(wParam) == BN_CLICKED) { panel->command(LOWORD(wParam)); }
             return 0;
-        case WM_HOTKEY: panel->hotkey(static_cast<int>(wParam)); return 0;
+        case WM_HOTKEY: panel->shortcut(); return 0;
+        case gameStepMessage: panel->gameStep(wParam ? 1 : -1, lParam != 0); return 0;
         case WM_TIMER: panel->update(); return 0;
         case WM_CLOSE: panel->close(); return 0;
         case WM_DESTROY: panel->destroy(); PostQuitMessage(0); return 0;

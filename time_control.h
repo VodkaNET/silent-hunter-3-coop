@@ -14,8 +14,11 @@ inline constexpr float normalScale = 1.0f;
 inline constexpr float trialScale = 2.0f;
 inline constexpr int fastScale = 512;
 inline constexpr int maxScale = 1024;
-constexpr bool supportedScale(int scale) { return scale == trialScale || scale == fastScale || scale == maxScale; }
-constexpr bool highScale(int scale) { return scale == fastScale || scale == maxScale; }
+inline constexpr int viewScaleLimit = 32;
+constexpr bool supportedScale(int scale) {
+    return scale >= 2 && scale <= maxScale && (scale & (scale - 1)) == 0;
+}
+constexpr bool highScale(int scale) { return scale > viewScaleLimit; }
 inline constexpr DWORD writeAccess = PROCESS_VM_WRITE | PROCESS_VM_OPERATION;
 
 class Handle {

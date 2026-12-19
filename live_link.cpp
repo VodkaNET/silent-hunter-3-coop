@@ -5,6 +5,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
+#include <utility>
 
 namespace sh3 {
 namespace {
@@ -19,6 +20,8 @@ constexpr auto maxRoundTrip = 500ms;
 constexpr auto mapPrepareTimeout = 8s;
 constexpr auto mapStability = 400ms;
 constexpr auto fastHeartbeatLifetime = 480ms;
+constexpr auto stepDelay = 160ms;
+constexpr auto stepLifetime = 3s;
 
 std::uint64_t instanceId() {
     FILETIME time{};
@@ -67,8 +70,8 @@ bool requestNavigationMap(DWORD pid) {
 LiveLink::LiveLink(const std::filesystem::path& directory, LinkRole role, MapCommand mapCommand,
                    ForegroundCheck foregroundCheck)
     : role_(role), mapCommand_(mapCommand), foregroundCheck_(foregroundCheck),
-      ownFile_(directory / (role == LinkRole::host ? L"host-v3.state" : L"guest-v3.state")),
-      peerFile_(directory / (role == LinkRole::host ? L"guest-v3.state" : L"host-v3.state")),
+      ownFile_(directory / (role == LinkRole::host ? L"host-v4.state" : L"guest-v4.state")),
+      peerFile_(directory / (role == LinkRole::host ? L"guest-v4.state" : L"host-v4.state")),
       temporaryFile_(ownFile_.wstring() + L".new"),
       slot_(std::in_place, lockRole(directory / (role == LinkRole::host ? L"host.state.lock" : L"guest.state.lock"))) {
     own_.sender = instanceId();
@@ -111,7 +114,7 @@ std::optional<LiveLink::Frame> LiveLink::parseFrame(const std::string& data) {
     int phase = 0;
     if (!(inputFrame >> version >> frame.sender >> frame.recipient >> frame.sequence >> frame.start >>
           phase >> frame.sent >> frame.offerEcho >> frame.lead >> frame.target) ||
-        version != "sh3-live-3" || !frame.sender || !frame.sequence || phase < waiting || phase > running ||
+        version != lanFrameType || !frame.sender || !frame.sequence || phase < waiting || phase > running ||
         frame.sent < 0 || frame.offerEcho < 0 || frame.lead > startLead.count() ||
         (phase >= preparingMap && (!frame.recipient || frame.start <= 0 || !supportedScale(frame.target))) ||
         (phase < preparingMap && (frame.recipient || frame.start || frame.target)) ||
@@ -161,7 +164,7 @@ void LiveLink::publish() {
                       estimatedPathDelay_
                     : 0ms;
     std::ostringstream data;
-    data << "sh3-live-3 " << own_.sender << ' ' << own_.recipient << ' ' << ++own_.sequence << ' '
+    data << lanFrameType << ' ' << own_.sender << ' ' << own_.recipient << ' ' << ++own_.sequence << ' '
          << own_.start << ' ' << static_cast<int>(own_.phase) << ' ' << tickMilliseconds(steady) << ' '
          << own_.offerEcho << ' ' << lead.count() << ' ' << own_.target << '\n';
     const auto bytes = data.str();
@@ -233,6 +236,11 @@ void LiveLink::reset(LiveSession& session, const char* eventName) {
 void LiveLink::begin(LiveSession& session, int scale) {
     const auto peer = readPeer();
     if (supportedScale(scale) && session.state().canEnable && peer && peer->phase == ready && !writeFailed_) {
+        if (!highScale(scale) && !session.scaleAllowed(scale)) {
+            session.recordEvent("sync_step_limited", "target=" + std::to_string(scale));
+            view_.lastTrial = L"Штатный предел в этой игре не разрешил ×" + std::to_wstring(scale) + L".";
+            return;
+        }
         own_.recipient = peer->sender;
         own_.start = utcMilliseconds() + startLead.count();
         own_.target = scale;
@@ -253,7 +261,9 @@ void LiveLink::toggle(LiveSession& session, int scale) {
     if (role_ != LinkRole::host) {
         return;
     }
-    if (own_.phase >= preparingMap || session.state().accelerated) {
+    const bool queued = queuedScale_ != 0;
+    queuedScale_ = 0;
+    if (queued || own_.phase >= preparingMap || session.state().accelerated) {
         reset(session, "sync_stopped_by_host");
         publish();
     } else {
@@ -261,7 +271,33 @@ void LiveLink::toggle(LiveSession& session, int scale) {
     }
 }
 
+void LiveLink::step(LiveSession& session, int direction, bool fromHud) {
+    if (role_ != LinkRole::host || !session.state().pid || (direction != 1 && direction != -1)) {
+        return;
+    }
+    const int current = queuedScale_ ? queuedScale_ : own_.target ? own_.target : 1;
+    const int scale = direction > 0 ? (current < maxScale ? current * 2 : maxScale) :
+                      (current > 1 ? current / 2 : 1);
+    if (scale == current) {
+        return;
+    }
+    session.recordEvent(fromHud ? "game_hud_step" : "game_key_step", "target=" + std::to_string(scale));
+    if (scale > current && !highScale(scale) && !session.scaleAllowed(scale)) {
+        session.recordEvent("sync_step_limited", "target=" + std::to_string(scale));
+        view_.lastTrial = L"Штатный предел в этой игре не разрешил ×" + std::to_wstring(scale) + L".";
+        return;
+    }
+    if (own_.phase >= preparingMap || session.state().accelerated) {
+        reset(session, "sync_changed_by_host");
+        publish();
+    }
+    queuedScale_ = scale > 1 ? scale : 0;
+    stepAt_ = Clock::now() + stepDelay;
+    stepExpires_ = stepAt_ + stepLifetime;
+}
+
 void LiveLink::disconnect(LiveSession& session) {
+    queuedScale_ = 0;
     reset(session, "sync_panel_closed");
     publish();
 }
@@ -300,8 +336,8 @@ void LiveLink::advance(LiveSession& session, const std::optional<Frame>& peer, C
         setPhase(local.canEnable ? ready : waiting);
         if (role_ == LinkRole::guest && own_.phase == ready && peer && peer->recipient == own_.sender &&
             ((peer->phase == preparingMap && (peer->start != lastMapStart_ || peer->sender != lastMapSender_)) ||
-             (peer->phase == offered && peer->target == trialScale &&
-             peer->lead > handshakeMargin.count()))) {
+             (peer->phase == offered && !highScale(peer->target) &&
+             peer->lead > handshakeMargin.count() && session.scaleAllowed(peer->target)))) {
             own_.recipient = peer->sender;
             own_.start = peer->start;
             own_.target = peer->target;
@@ -349,8 +385,8 @@ void LiveLink::advance(LiveSession& session, const std::optional<Frame>& peer, C
         }
         return;
     }
-    if (fast && !session.scaleAllowed(own_.target)) {
-        reset(session, "sync_map_limit_changed");
+    if ((fast || own_.phase != running) && !session.scaleAllowed(own_.target)) {
+        reset(session, fast ? "sync_map_limit_changed" : "sync_local_limit_changed");
         return;
     }
     const bool applied = local.scale && local.scale->appliedScale == own_.target;
@@ -427,13 +463,15 @@ void LiveLink::advance(LiveSession& session, const std::optional<Frame>& peer, C
 }
 
 void LiveLink::updateView(const LiveState& local, const std::optional<Frame>& peer) {
-    view_.inProgress = own_.phase >= preparingMap || local.accelerated;
-    view_.target = own_.target;
+    view_.inProgress = queuedScale_ || own_.phase >= preparingMap || local.accelerated;
+    view_.target = queuedScale_ ? queuedScale_ : own_.target;
     view_.canStart = role_ == LinkRole::host && !view_.inProgress && local.canEnable &&
                      peer && peer->phase == ready && !writeFailed_;
     const bool guest = role_ == LinkRole::guest;
     if (writeFailed_) {
         view_.message = lan_ ? L"Не удаётся отправить состояние по LAN." : L"Общая папка недоступна для записи.";
+    } else if (queuedScale_) {
+        view_.message = L"Запрошена ступень ×" + std::to_wstring(queuedScale_) + L". Ожидание обеих игр.";
     } else if (own_.phase == running) {
         view_.message = peer && peer->phase == running ? L"Обе панели отправили ×" + std::to_wstring(own_.target) + L"." :
                         L"Ожидание запуска второго клиента…";
@@ -463,6 +501,15 @@ void LiveLink::tick(LiveSession& session) {
         reset(session, lan_ ? "sync_network_unavailable" : "sync_shared_folder_unavailable");
     } else {
         advance(session, peer, now);
+    }
+    if (queuedScale_) {
+        if (now >= stepExpires_ || !foregroundCheck_(session.state().pid)) {
+            session.recordEvent("sync_step_cancelled", "target=" + std::to_string(queuedScale_));
+            queuedScale_ = 0;
+        } else if (now >= stepAt_ && own_.phase == ready && peer && peer->phase == ready && !writeFailed_) {
+            const int scale = std::exchange(queuedScale_, 0);
+            begin(session, scale);
+        }
     }
     publish();
     updateView(session.state(), peer);

@@ -190,14 +190,17 @@ std::vector<std::string> LanTransport::receive() {
             break;
         }
         const std::string_view packet(buffer, size);
-        if (packet.substr(0, socket.prefix.size()) != socket.prefix ||
-            packet.substr(socket.prefix.size(), 11) != "sh3-live-3 " ||
+        const auto bodyOffset = socket.prefix.size();
+        if (packet.size() <= bodyOffset + lanFrameType.size() ||
+            packet.substr(0, bodyOffset) != socket.prefix ||
+            packet.substr(bodyOffset, lanFrameType.size()) != lanFrameType ||
+            packet[bodyOffset + lanFrameType.size()] != ' ' ||
             (socket.peer && !sameEndpoint(source, *socket.peer))) {
             continue;
         }
         socket.peer = source;
         socket.lastPacket = now;
-        frames.emplace_back(packet.substr(socket.prefix.size()));
+        frames.emplace_back(packet.substr(bodyOffset));
     }
     return frames;
 }

@@ -35,6 +35,7 @@ public:
     const LinkView& view() const { return view_; }
     void tick(LiveSession& session);
     void toggle(LiveSession& session, int scale = static_cast<int>(trialScale));
+    void step(LiveSession& session, int direction, bool fromHud);
     void disconnect(LiveSession& session);
 
 private:
@@ -88,10 +89,13 @@ private:
     Clock::time_point mapDeadline_{};
     Clock::time_point mapKeySent_{};
     Clock::time_point allowedSince_{};
+    Clock::time_point stepAt_{};
+    Clock::time_point stepExpires_{};
     std::chrono::milliseconds estimatedPathDelay_{};
     bool appliedDuringTrial_ = false;
     bool dirty_ = true;
     bool writeFailed_ = false;
+    int queuedScale_ = 0;
 };
 
 } // namespace sh3
