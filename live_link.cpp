@@ -20,7 +20,6 @@ constexpr auto maxRoundTrip = 500ms;
 constexpr auto mapPrepareTimeout = 8s;
 constexpr auto mapStability = 400ms;
 constexpr auto fastHeartbeatLifetime = 480ms;
-constexpr auto stepDelay = 2s;
 constexpr auto stepLifetime = 3s;
 
 std::uint64_t instanceId() {
@@ -71,8 +70,8 @@ bool requestNavigationMap(DWORD pid) {
 LiveLink::LiveLink(const std::filesystem::path& directory, LinkRole role, MapCommand mapCommand,
                    ForegroundCheck foregroundCheck)
     : role_(role), mapCommand_(mapCommand), foregroundCheck_(foregroundCheck),
-      ownFile_(directory / (role == LinkRole::host ? L"host-v5.state" : L"guest-v5.state")),
-      peerFile_(directory / (role == LinkRole::host ? L"guest-v5.state" : L"host-v5.state")),
+      ownFile_(directory / (role == LinkRole::host ? L"host-v6.state" : L"guest-v6.state")),
+      peerFile_(directory / (role == LinkRole::host ? L"guest-v6.state" : L"host-v6.state")),
       temporaryFile_(ownFile_.wstring() + L".new"),
       slot_(std::in_place, lockRole(directory / (role == LinkRole::host ? L"host.state.lock" : L"guest.state.lock"))) {
     own_.sender = instanceId();
@@ -114,10 +113,11 @@ std::optional<LiveLink::Frame> LiveLink::parseFrame(const std::string& data) {
     Frame frame;
     int phase = 0;
     if (!(inputFrame >> version >> frame.sender >> frame.recipient >> frame.sequence >> frame.start >>
-          phase >> frame.sent >> frame.offerEcho >> frame.lead >> frame.target >> frame.base >> frame.normal) ||
+          phase >> frame.sent >> frame.offerEcho >> frame.lead >> frame.target >> frame.base >> frame.normal >> frame.fastMap) ||
         version != lanFrameType || !frame.sender || !frame.sequence || phase < waiting || phase > running ||
         frame.sent < 0 || frame.offerEcho < 0 || frame.lead > startLead.count() ||
         (frame.normal != 0 && frame.normal != 1) ||
+        (frame.fastMap != 0 && frame.fastMap != 1) ||
         (phase >= preparingMap && (!frame.recipient || frame.start <= 0 || frame.target == frame.base ||
          (frame.target != 1 && !supportedScale(frame.target)) || (frame.base != 1 && !supportedScale(frame.base)))) ||
         (phase < preparingMap && (frame.recipient || frame.start || frame.target || frame.base)) ||
@@ -171,7 +171,8 @@ void LiveLink::publish() {
     std::ostringstream data;
     data << lanFrameType << ' ' << own_.sender << ' ' << own_.recipient << ' ' << ++own_.sequence << ' '
          << own_.start << ' ' << static_cast<int>(own_.phase) << ' ' << tickMilliseconds(steady) << ' '
-         << own_.offerEcho << ' ' << lead.count() << ' ' << own_.target << ' ' << own_.base << ' ' << own_.normal << '\n';
+         << own_.offerEcho << ' ' << lead.count() << ' ' << own_.target << ' ' << own_.base << ' ' << own_.normal
+         << ' ' << (role_ == LinkRole::host && hostOptions_.allowFastMap ? 1 : 0) << '\n';
     const auto bytes = data.str();
     writeFailed_ = !(lan_ ? lan_->send(bytes) : writePeerFile(bytes));
     if (!writeFailed_) {
@@ -334,10 +335,8 @@ void LiveLink::step(LiveSession& session, int direction, bool fromHud) {
     const int current = queuedScale_ ? queuedScale_ : own_.target ? own_.target : session.state().target;
     const int scale = direction > 0 ? (current < maxScale ? current * 2 : maxScale) :
                       (current > 1 ? current / 2 : 1);
-    if (queuedScale_) {
-        stepAt_ = Clock::now() + stepDelay;
-        stepExpires_ = stepAt_ + stepLifetime;
-    }
+    lastStepAt_ = Clock::now();
+    updateStepDeadline();
     if (scale == current) {
         return;
     }
@@ -352,8 +351,23 @@ void LiveLink::step(LiveSession& session, int direction, bool fromHud) {
         publish();
     }
     queuedScale_ = scale == session.state().target ? 0 : scale;
-    stepAt_ = Clock::now() + stepDelay;
+}
+
+void LiveLink::updateStepDeadline() {
+    stepAt_ = lastStepAt_ + std::chrono::milliseconds(hostOptions_.stepDelayMs);
     stepExpires_ = stepAt_ + stepLifetime;
+}
+
+void LiveLink::setHostOptions(HostOptions options) {
+    if (role_ != LinkRole::host) {
+        return;
+    }
+    if (options.stepDelayMs != 500 && options.stepDelayMs != 1000 && options.stepDelayMs != 2000) {
+        options.stepDelayMs = 2000;
+    }
+    dirty_ = dirty_ || hostOptions_.allowFastMap != options.allowFastMap;
+    hostOptions_ = options;
+    updateStepDeadline();
 }
 
 void LiveLink::stopForMap(LiveSession& session) {
@@ -583,10 +597,12 @@ void LiveLink::updateView(const LiveState& local, const std::optional<Frame>& pe
                   ? view_.target : 0;
     view_.mapStopPending = mapStopPending_;
     view_.mapReadyToEdit = Clock::now() < mapNoticeUntil_;
-    view_.mapBlocked = mapStopPending_ || highScale(local.target) || highScale(own_.target) ||
+    const bool allowMap = role_ == LinkRole::host ? hostOptions_.allowFastMap : peer && peer->fastMap;
+    const bool fastMap = highScale(local.target) || highScale(own_.target) ||
                        (own_.phase < running && highScale(own_.base)) ||
                        (peer && peer->phase >= preparingMap && (highScale(peer->target) ||
                        (peer->phase < running && highScale(peer->base))));
+    view_.mapBlocked = mapStopPending_ || (!allowMap && fastMap);
     view_.canStart = role_ == LinkRole::host && !view_.inProgress && !mapStopPending_ && local.canEnable &&
                      peer && peer->phase == ready && !writeFailed_;
     const bool guest = role_ == LinkRole::guest;
@@ -597,7 +613,7 @@ void LiveLink::updateView(const LiveState& local, const std::optional<Frame>& pe
     } else if (view_.mapReadyToEdit) {
         view_.message = L"Карта: ×1. Повторите действие.";
     } else if (queuedScale_) {
-        view_.message = L"Выбрано ×" + std::to_wstring(queuedScale_) + L". Старт после двух секунд без нажатий.";
+        view_.message = L"Выбрано ×" + std::to_wstring(queuedScale_) + L". Ожидание конца ввода.";
     } else if (own_.phase == running) {
         view_.message = peer && peer->phase == running ? L"Обе панели отправили ×" + std::to_wstring(own_.target) + L"." :
                         L"Ожидание запуска второго клиента…";

@@ -13,6 +13,11 @@ namespace sh3 {
 
 enum class LinkRole { host, guest };
 
+struct HostOptions {
+    bool allowFastMap = false;
+    int stepDelayMs = 2000;
+};
+
 struct LinkView {
     bool canStart = false;
     bool inProgress = false;
@@ -41,6 +46,7 @@ public:
     void toggle(LiveSession& session, int scale = static_cast<int>(trialScale));
     void step(LiveSession& session, int direction, bool fromHud);
     void stopForMap(LiveSession& session);
+    void setHostOptions(HostOptions options);
     void disconnect(LiveSession& session);
 
 private:
@@ -58,6 +64,7 @@ private:
         int target = 0;
         int base = 0;
         int normal = 0;
+        int fastMap = 0;
     };
 
     static std::int64_t utcMilliseconds();
@@ -80,6 +87,7 @@ private:
     void reset(LiveSession& session, const char* event);
     void event(LiveSession& session, const char* name) const;
     void updateView(const LiveState& local, const std::optional<Frame>& peer);
+    void updateStepDeadline();
 
     LinkRole role_;
     MapCommand mapCommand_;
@@ -102,6 +110,7 @@ private:
     Clock::time_point mapKeySent_{};
     Clock::time_point allowedSince_{};
     Clock::time_point stepAt_{};
+    Clock::time_point lastStepAt_{};
     Clock::time_point stepExpires_{};
     Clock::time_point mapNoticeUntil_{};
     std::chrono::milliseconds estimatedPathDelay_{};
@@ -110,6 +119,7 @@ private:
     bool writeFailed_ = false;
     bool mapStopPending_ = false;
     int queuedScale_ = 0;
+    HostOptions hostOptions_{};
 };
 
 } // namespace sh3
