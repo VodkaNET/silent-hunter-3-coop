@@ -1,0 +1,53 @@
+#pragma once
+
+#include "time_control.h"
+
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <optional>
+#include <string>
+
+namespace sh3 {
+
+struct LiveState {
+    DWORD pid = 0;
+    bool accelerated = false;
+    bool recording = false;
+    bool canEnable = false;
+    std::optional<ScaleFields> scale;
+    std::string missionTime;
+    std::wstring message = L"Запусти SH3 и открой миссию.";
+    std::filesystem::path journal;
+};
+
+class LiveSession {
+public:
+    explicit LiveSession(std::filesystem::path journalDirectory);
+
+    const LiveState& state() const { return state_; }
+    void connect(DWORD pid);
+    void disconnect();
+    void tick();
+    void toggle();
+    void mark(const std::wstring& text);
+    void reportFailure(const std::string& message);
+
+private:
+    void stopAcceleration();
+    void sample(bool allowClockSearch = true);
+    void updateAvailability();
+    void record(const char* event, const std::string& detail = {});
+
+    std::filesystem::path directory_;
+    LiveState state_;
+    std::optional<TimeClient> client_;
+    std::optional<WriteSlot> writeSlot_;
+    std::optional<ScaleOverride> override_;
+    std::ofstream journal_;
+    std::chrono::steady_clock::time_point started_;
+    bool appliedLogged_ = false;
+};
+
+} // namespace sh3
+

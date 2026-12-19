@@ -1,0 +1,249 @@
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include "live_session.h"
+
+#include <stdexcept>
+#include <thread>
+#include <utility>
+
+namespace sh3 {
+namespace {
+
+std::string toUtf8(const std::wstring& text) {
+    if (text.empty()) {
+        return {};
+    }
+    const auto length = static_cast<int>(text.size());
+    const int size = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text.data(), length,
+                                         nullptr, 0, nullptr, nullptr);
+    if (!size) {
+        throw std::runtime_error("Could not encode the journal note.");
+    }
+    std::string result(size, '\0');
+    WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text.data(), length,
+                        result.data(), size, nullptr, nullptr);
+    return result;
+}
+
+void csvText(std::ostream& out, const std::string& text) {
+    out << '"';
+    for (const char character : text) {
+        if (character == '"') {
+            out << '"';
+        }
+        out << character;
+    }
+    out << '"';
+}
+
+std::filesystem::path journalPath(const std::filesystem::path& directory, DWORD pid) {
+    using namespace std::chrono;
+    const auto millisecondsUtc = duration_cast<milliseconds>(system_clock::now().time_since_epoch());
+    const auto file = L"host-" + std::to_wstring(millisecondsUtc.count()) + L"-" +
+                      std::to_wstring(pid) + L"-" + std::to_wstring(GetCurrentProcessId()) + L".csv";
+    return directory / file;
+}
+
+} // namespace
+
+LiveSession::LiveSession(std::filesystem::path journalDirectory)
+    : directory_(std::move(journalDirectory)) {}
+
+void LiveSession::connect(DWORD pid) {
+    if (client_ && client_->pid == pid && state_.recording) {
+        return;
+    }
+    disconnect();
+    requireGame(pid, gameProcesses());
+    client_.emplace(pid, writeAccess, true);
+    std::filesystem::create_directories(directory_);
+    state_.journal = journalPath(directory_, pid);
+    journal_.clear();
+    journal_.open(state_.journal, std::ios::out | std::ios::binary);
+    if (!journal_) {
+        throw std::runtime_error("Could not open the CSV journal.");
+    }
+    journal_ << "\xEF\xBB\xBF"
+             << "wall_utc_ms,elapsed_ms,role,pid,selected_scale,applied_scale,scale_limit,"
+                "game_time_gmt,event,detail\r\n";
+    started_ = std::chrono::steady_clock::now();
+    state_.pid = pid;
+    state_.recording = true;
+    sample();
+    state_.message = L"Хост подключён. Журнал записывается.";
+    record("connected");
+}
+
+void LiveSession::disconnect() {
+    const bool closingAtTwo = override_.has_value();
+    stopAcceleration();
+    if (journal_.is_open()) {
+        if (state_.recording) {
+            if (closingAtTwo) {
+                // Let the game commit the requested normal speed before logging it.
+                std::this_thread::sleep_for(std::chrono::milliseconds(125));
+                sample(false);
+                record("disabled_on_close");
+            }
+            record("disconnected");
+        }
+        journal_.close();
+    }
+    client_.reset();
+    state_.pid = 0;
+    state_.recording = false;
+    state_.canEnable = false;
+    state_.scale.reset();
+    state_.missionTime.clear();
+    state_.message = L"Хост отключён.";
+}
+
+void LiveSession::sample(bool allowClockSearch) {
+    ScaleFields fields{};
+    if (client_ && client_->readScale(fields)) {
+        state_.scale = fields;
+        state_.missionTime = client_->readMissionTime(allowClockSearch && !override_);
+    } else {
+        state_.scale.reset();
+        state_.missionTime.clear();
+    }
+    updateAvailability();
+}
+
+void LiveSession::updateAvailability() {
+    state_.canEnable = state_.recording && !state_.missionTime.empty() && state_.scale &&
+                       state_.scale->selectedScale == normalScale &&
+                       state_.scale->appliedScale == normalScale &&
+                       state_.scale->scaleLimit >= trialScale;
+}
+
+void LiveSession::tick() {
+    if (!client_ || !state_.recording) {
+        return;
+    }
+    if (client_->exited()) {
+        state_.scale.reset();
+        state_.missionTime.clear();
+        stopAcceleration();
+        record("process_exited");
+        disconnect();
+        state_.message = L"SH3 закрыта. Журнал сохранён.";
+        return;
+    }
+
+    // Read the time manager first so a game-imposed limit can stop the override
+    // even while a new scene is still getting its calendar controller.
+    ScaleFields current{};
+    const bool readable = client_->readScale(current);
+    if (override_ && (!readable || current.selectedScale != trialScale ||
+                      current.scaleLimit < trialScale)) {
+        stopAcceleration();
+        sample();
+        state_.message = L"Игра изменила множитель или ограничила ускорение.";
+        record("game_changed_scale");
+    } else {
+        sample();
+        if (override_ && !appliedLogged_ && state_.scale && state_.scale->appliedScale == trialScale) {
+            appliedLogged_ = true;
+            state_.message = L"Хост применил ×2. Запись продолжается.";
+            record("applied_2x");
+        }
+    }
+    record("sample");
+}
+
+void LiveSession::toggle() {
+    if (override_) {
+        stopAcceleration();
+        sample();
+        state_.message = L"Запрошен возврат к ×1. Запись продолжается.";
+        record("disabled_2x");
+        return;
+    }
+    if (!state_.canEnable || !client_) {
+        return;
+    }
+    ScaleFields verified{};
+    requireStableNormal(*client_, verified);
+    state_.scale = verified;
+    writeSlot_.emplace(client_->pid);
+    override_.emplace(*client_);
+    record("enable_requested");
+    override_->apply();
+    state_.accelerated = true;
+    appliedLogged_ = false;
+    state_.message = L"Отправлено ×2. Ожидание применения.";
+    sample(false);
+    record("enabled_2x");
+}
+
+void LiveSession::stopAcceleration() {
+    if (override_ && !override_->restore()) {
+        throw std::runtime_error("Could not restore 1x. Retry the button or use sh3_probe reset PID.");
+    }
+    override_.reset();
+    writeSlot_.reset();
+    state_.accelerated = false;
+    appliedLogged_ = false;
+}
+
+void LiveSession::mark(const std::wstring& text) {
+    if (state_.recording && !text.empty()) {
+        record("note", toUtf8(text));
+    }
+}
+
+void LiveSession::reportFailure(const std::string& message) {
+    try {
+        stopAcceleration();
+    } catch (const std::exception&) {
+        state_.message = L"Возврат к ×1 не подтверждён. Нажми «Вернуть ×1».";
+        state_.accelerated = override_.has_value();
+        return;
+    }
+
+    state_.message = L"Ошибка диагностики. ";
+    state_.message.append(message.begin(), message.end());
+    if (!journal_) {
+        state_.recording = false;
+    }
+    if (state_.recording) {
+        try {
+            sample(false);
+            record("error", message);
+        } catch (const std::exception&) {
+            state_.recording = false;
+        }
+    }
+    if (!state_.recording) {
+        client_.reset();
+        state_.pid = 0;
+        state_.scale.reset();
+        state_.missionTime.clear();
+    }
+    updateAvailability();
+}
+
+void LiveSession::record(const char* event, const std::string& detail) {
+    using namespace std::chrono;
+    const auto wall = duration_cast<milliseconds>(system_clock::now().time_since_epoch());
+    const auto elapsed = duration_cast<milliseconds>(steady_clock::now() - started_);
+    journal_ << wall.count() << ',' << elapsed.count() << ",host," << state_.pid << ',';
+    if (state_.scale) {
+        journal_ << state_.scale->selectedScale << ',' << state_.scale->appliedScale << ','
+                 << state_.scale->scaleLimit;
+    } else {
+        journal_ << ",,";
+    }
+    journal_ << ',' << state_.missionTime << ',' << event << ',';
+    csvText(journal_, detail);
+    journal_ << "\r\n" << std::flush;
+    if (!journal_) {
+        state_.recording = false;
+        state_.canEnable = false;
+        throw std::runtime_error("The CSV journal is no longer writable.");
+    }
+}
+
+} // namespace sh3
+
