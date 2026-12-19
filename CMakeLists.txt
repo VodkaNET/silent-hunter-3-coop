@@ -1,0 +1,18 @@
+cmake_minimum_required(VERSION 3.21)
+project(SilentHunter3Coop LANGUAGES CXX)
+
+if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
+    message(FATAL_ERROR "Configure the project for Windows x86 (use -A Win32 in VS2022).")
+endif()
+
+add_library(sh3_time STATIC time_control.cpp mission_clock.cpp)
+target_compile_features(sh3_time PUBLIC cxx_std_17)
+
+add_executable(sh3_probe probe.cpp)
+target_link_libraries(sh3_probe PRIVATE sh3_time)
+
+if(MSVC)
+    foreach(target sh3_time sh3_probe)
+        target_compile_options(${target} PRIVATE /W4 /permissive- /utf-8)
+    endforeach()
+endif()
