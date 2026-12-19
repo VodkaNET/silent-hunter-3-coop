@@ -5,6 +5,7 @@
 #include "career.h"
 #include "realism.h"
 #include "live_link.h"
+#include "native_patrol.h"
 
 #include <chrono>
 #include <filesystem>
@@ -17,6 +18,7 @@ namespace {
 namespace fs = std::filesystem;
 using namespace std::chrono_literals;
 namespace career = sh3::career;
+namespace patrol = sh3::patrol;
 
 void check(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
@@ -169,7 +171,124 @@ void lan(const fs::path& root) {
     guest.setCareerFrame({});
     check(wait([&] { return host.careerFrame().empty() && guest.careerFrame() == state; }),
           "Outdated guest readiness did not expire while time packets kept flowing");
+    patrol::Exchange launch{campaign.next.id, campaign.next.revision, campaign.next.date, campaign.next.grid,
+                            true, true, {"U-45", "SSTypeVIIB", {}}};
+    auto reply = launch;
+    reply.boat = {"U-6", "SSTypeIIA", {}};
+    reply.installed = false;
+    host.setCareerFrame(patrol::encode(launch));
+    guest.setCareerFrame(patrol::encode(reply));
+    check(wait([&] {
+        const auto seenByHost = patrol::decode(host.careerFrame());
+        const auto seenByGuest = patrol::decode(guest.careerFrame());
+        return seenByHost && seenByHost->boat == reply.boat && seenByHost->armed &&
+            seenByGuest && seenByGuest->boat == launch.boat && seenByGuest->installed &&
+            seenByGuest->date == launch.date;
+    }), "The native departure profiles did not travel over the LAN link");
 }
+std::string read(const fs::path& path) {
+    std::ifstream input(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(input), {}};
+}
+
+void nativeDeparture(const fs::path& root) {
+    const auto hostSave = root / "source/123.psc";
+    const auto guestSave = root / "source/guest.psc";
+    write(guestSave, "[PLAYER_SUBMARINE]\nClassName=SSTypeIIA\nUnitName=U-6\n"
+          "Z01=data/objects/Turm2a_1_hd\nH01=GHG_2\nCrtYear=1939\nCrtMonth=9\nCrtDay=1\n"
+          "CrtHour=10\nCrtMin=44\nPatrolArea=AF87\nDeparturePointLong=973140.0\n"
+          "DeparturePointLat=6420918.0\nDeparturePointHeading=160.709961\n");
+    const auto hostBoat = patrol::readBoat(hostSave);
+    const auto guest = patrol::readBoat(guestSave);
+    auto mission = career::importSave(hostSave, "AAAA11BBBB22").next;
+    const auto guestMission = career::importSave(guestSave, mission.id).next;
+    const patrol::Exchange launch{mission.id, 1, mission.date, mission.grid, true, true, hostBoat};
+    const auto payload = patrol::encode(launch);
+    const auto decoded = patrol::decode(payload);
+    check(decoded && decoded->boat == hostBoat && decoded->date == mission.date && decoded->armed,
+          "The host profile could not round-trip");
+    auto reply = launch;
+    reply.boat = guest;
+    const auto guestPayload = patrol::encode(reply);
+    const auto decodedGuest = patrol::decode(guestPayload);
+    check(guestPayload.size() < 650 && decodedGuest && decodedGuest->boat == guest &&
+          !patrol::decode(guestPayload + " trailing"), "Malformed profile or packet size");
+    reply.boat.equipment[0] = "data/objects/../../../test";
+    check(patrol::encode(reply).empty(), "An out-of-tree asset path was accepted");
+
+    const auto game = root / "game";
+    write(game / "data/Submarine/NSS_Uboat2A/NSS_Uboat2A.cfg",
+          "[Unit]\nClassName=SSTypeIIA\nUnitType=200\nHumanPlayable=YES\n");
+    career::installMission(mission, game, "English", &guestMission);
+    const auto name = career::missionName(mission);
+    const auto content = read(game / "data/MultiMissions/English" / name / (name + ".mis"));
+    check(content.find("Name=U-45\r\nClass=SSTypeVIIB") != std::string::npos &&
+          content.find("Name=U-6\r\nClass=SSTypeIIA") != std::string::npos &&
+          content.find("Hour=10\r\nMinute=40") != std::string::npos,
+          "Host mission time and both intended boats must be emitted");
+
+    const std::string config = "[PLAYER_SUBMARINE]\r\nClassName=SSTypeIIA\r\nUnitName=Coop Guest\r\n"
+                               "Z01=data/objects/Original\r\nH01=Other\r\nCrtMin=44\r\n"
+                               "TemporaryFlag=keep\r\n\r\n[Other]\r\nValue=Keep\r\n";
+    const auto installed = patrol::applyBoat(config, guest, mission.date, mission.grid);
+    check(installed.find("UnitName=U-6") != std::string::npos &&
+          installed.find("CrtMin=40") != std::string::npos && installed.find("CrtMin=44") == std::string::npos &&
+          installed.find("PatrolArea=AL36") != std::string::npos &&
+          installed.find("Z01=data/objects/Turm2a_1_hd") != std::string::npos &&
+          installed.find("H01=GHG_2") != std::string::npos &&
+          installed.find("TemporaryFlag=keep") != std::string::npos &&
+          installed.find("[Other]\r\nValue=Keep") != std::string::npos &&
+          installed.find("DeparturePoint") == std::string::npos,
+          "Only the prepared boat and the shared calendar should be applied");
+    rejects([&] { patrol::applyBoat(config, hostBoat, mission.date, mission.grid); },
+            "A different class from the lobby was written");
+
+    // Exercise the file substitution and restoration with a disposable process named sh3.exe.
+    wchar_t image[32768]{};
+    check(GetModuleFileNameW(nullptr, image, static_cast<DWORD>(std::size(image))) != 0, "Test executable path");
+    const auto fixture = root / "fixture" / "sh3.exe";
+    fs::create_directories(fixture.parent_path());
+    fs::copy_file(image, fixture);
+    const auto cfg = root / "native-cfg";
+    const auto localCfg = cfg / "PlayerSettings.cfg";
+    const auto hostCfg = cfg / "PlayerSettings0.cfg";
+    const auto guestCfg = cfg / "PlayerSettings1.cfg";
+    write(localCfg, "original local");
+    write(hostCfg, "original host");
+    write(guestCfg, "original guest");
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION process{};
+    std::wstring command = L"sh3.exe --profile-fixture";
+    check(CreateProcessW(fixture.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+                         nullptr, nullptr, &startup, &process) != FALSE, "Could not launch startup fixture");
+    sh3::Handle gameHandle(process.hProcess), thread(process.hThread);
+    patrol::Startup watcher;
+    watcher.arm(process.dwProcessId, cfg, root / "launch-logs", launch, guest, true);
+    std::this_thread::sleep_for(30ms);
+    const char* stockHost = "[PLAYER_SUBMARINE]\r\nClassName=SSTypeVIIB\r\nUnitName=OldHost\r\n"
+                            "Z01=data/objects/Stock7b\r\nH01=GHG\r\n";
+    write(localCfg, config.c_str());
+    write(guestCfg, config.c_str());
+    write(hostCfg, stockHost);
+    const auto end = std::chrono::steady_clock::now() + 2100ms;
+    while (watcher.status().state == patrol::State::waiting && std::chrono::steady_clock::now() < end) {
+        std::this_thread::sleep_for(20ms);
+    }
+    const auto result = watcher.status();
+    if (result.state != patrol::State::applied) throw std::runtime_error("Startup fixture: " + result.detail);
+    check(read(localCfg) == installed && read(guestCfg) == installed &&
+          read(hostCfg).find("ClassName=SSTypeVIIB") != std::string::npos &&
+          read(hostCfg).find("CrtMin=40") != std::string::npos, "Both numbered profiles and local alias must agree");
+    check(WaitForSingleObject(gameHandle.get(), 6000) == WAIT_OBJECT_0, "Fixture did not exit");
+    const auto restore = std::chrono::steady_clock::now() + 2s;
+    while (watcher.status().state == patrol::State::applied && std::chrono::steady_clock::now() < restore) {
+        std::this_thread::sleep_for(20ms);
+    }
+    check(watcher.status().state == patrol::State::finished && read(localCfg) == "original local" &&
+          read(hostCfg) == "original host" && read(guestCfg) == "original guest", "Restoration must keep original profiles");
+}
+
 void legacyAndRealism(const fs::path& root) {
     auto legacy = root / "legacy" / "campaign.state";
     write(legacy, "SH3COOP-PORT-1\n001122ABCDEF 2 193909032025 \"U-45\" SSTypeVIIB AL36 1218729 6521451 50.251987\n"
@@ -191,12 +310,17 @@ void legacyAndRealism(const fs::path& root) {
 }
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--profile-fixture") {
+        Sleep(3100);
+        return 0;
+    }
     try {
         Workspace workspace;
         cycle(workspace.directory());
         lan(workspace.directory());
         legacyAndRealism(workspace.directory());
+        nativeDeparture(workspace.directory());
         std::cout << "Career import, two persisted patrols, awards, missions and LAN synchronization passed\n";
         return 0;
     } catch (const std::exception& error) {

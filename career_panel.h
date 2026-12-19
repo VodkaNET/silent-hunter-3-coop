@@ -3,6 +3,7 @@
 #include <windows.h>
 #include "career.h"
 #include "live_session.h"
+#include "native_patrol.h"
 
 #include <array>
 #include <chrono>
@@ -28,6 +29,8 @@ private:
         std::optional<sh3::career::Result> read(bool requireRenown) const;
     };
 
+    void drawNative(HWND window);
+    std::optional<sh3::patrol::Exchange> nativeExchange() const;
     void drawHost(HWND window, const PanelGraphics& graphics);
     void drawGuest(HWND window);
     void drawSetup(HWND window, const PanelGraphics& graphics);
@@ -63,4 +66,13 @@ private:
     std::chrono::steady_clock::time_point nextLocalRead_{};
     std::string localClass_;
     std::optional<int> localRealism_;
+    DWORD nativePid_ = 0;
+    std::optional<sh3::career::Manifest> nativeMission_;
+    std::optional<sh3::patrol::Boat> nativeBoat_, installedGuest_;
+    std::optional<sh3::patrol::Exchange> nativePeer_;
+    std::string nativeMessage_, lastNativeClock_;
+    std::filesystem::path nativeJournal_;
+    bool nativeEnabled_ = false;
+    bool nativeNeedsNewRevision_ = false;
+    sh3::patrol::Startup nativeStartup_;
 };

@@ -1,0 +1,60 @@
+#pragma once
+
+#include <windows.h>
+#include "career.h"
+
+#include <array>
+#include <atomic>
+#include <mutex>
+#include <thread>
+
+namespace sh3::patrol {
+
+struct Boat {
+    std::string name;
+    std::string type;
+    std::array<std::string, 19> equipment;
+    bool operator==(const Boat& other) const;
+};
+
+struct Exchange {
+    std::string id;
+    int revision = 1;
+    std::string date;
+    std::string grid;
+    bool installed = false;
+    bool armed = false;
+    Boat boat;
+};
+
+Boat readBoat(const std::filesystem::path& path);
+std::string encode(const Exchange& exchange);
+std::optional<Exchange> decode(std::string_view text);
+std::string applyBoat(std::string_view generated, const Boat& boat, std::string_view date,
+                      std::string_view grid);
+
+enum class State { idle, waiting, applied, finished, failed };
+struct Status {
+    State state = State::idle;
+    std::string detail;
+    std::filesystem::path journal;
+};
+
+class Startup {
+public:
+    ~Startup();
+    void arm(DWORD pid, const std::filesystem::path& config, const std::filesystem::path& log,
+             const Exchange& host, const Boat& guest, bool guestSide);
+    void cancel();
+    Status status() const;
+
+private:
+    void publish(State state, std::string detail);
+
+    mutable std::mutex mutex_;
+    Status status_;
+    std::atomic<bool> stop_{false};
+    std::thread worker_;
+};
+
+} // namespace sh3::patrol

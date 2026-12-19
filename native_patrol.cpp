@@ -1,0 +1,395 @@
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include "native_patrol.h"
+#include "time_control.h"
+
+#include <algorithm>
+#include <fstream>
+#include <iomanip>
+#include <map>
+#include <sstream>
+#include <stdexcept>
+#include <system_error>
+
+namespace sh3::patrol {
+namespace {
+
+using Path = std::filesystem::path;
+using Fields = std::map<std::string, std::string>;
+using Clock = std::chrono::steady_clock;
+using namespace std::chrono_literals;
+
+constexpr const char* keys[]{"Z01","M01","A01","A02","S01","S02","S03","E01","E02","SNK",
+                             "SNK_MASK","H01","H02","N01","R01","C01","BLD","ALB","TAR"};
+constexpr std::string_view header = "[PLAYER_SUBMARINE]";
+
+bool safe(std::string_view value, std::string_view extra = {}) {
+    return !value.empty() && std::all_of(value.begin(), value.end(), [&](char c) {
+        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+               extra.find(c) != std::string_view::npos;
+    });
+}
+
+bool validBoat(const Boat& boat) {
+    if (boat.name.size() > 32 || !safe(boat.name, " ._-") || !safe(boat.name.substr(0, 1)) ||
+        boat.type.size() > 32 || boat.type.size() <= 6 || boat.type.rfind("SSType", 0) != 0 ||
+        !safe(boat.type)) return false;
+    for (size_t i = 0; i < boat.equipment.size(); ++i) {
+        const auto& value = boat.equipment[i];
+        if (value.empty()) continue;
+        if (value.size() > 80 || value.find("..") != std::string::npos) return false;
+        if (i == 0 && value.rfind("data/objects/", 0) == 0) {
+            if (!safe(value.substr(13), "_-.")) return false;
+        } else if (!safe(value, "_-.")) return false;
+    }
+    return true;
+}
+
+bool validGrid(std::string_view grid) {
+    return grid.size() == 4 && grid[0] >= 'A' && grid[0] <= 'Z' &&
+           grid[1] >= 'A' && grid[1] <= 'Z' && grid[2] >= '0' && grid[2] <= '9' &&
+           grid[3] >= '0' && grid[3] <= '9';
+}
+
+bool validExchange(const Exchange& data) {
+    return data.id.size() == 12 && std::all_of(data.id.begin(), data.id.end(), [](char c) {
+        return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F');
+    }) && data.revision > 0 && data.revision <= 10000 &&
+        career::validDate(data.date) && validGrid(data.grid) && validBoat(data.boat);
+}
+
+std::string_view trimmed(std::string_view line) {
+    const auto start = line.find_first_not_of(" \t\r");
+    if (start == line.npos) return {};
+    return line.substr(start, line.find_last_not_of(" \t\r") - start + 1);
+}
+
+std::optional<std::string> bytes(const Path& file) {
+    std::ifstream input(file, std::ios::binary);
+    if (!input) return {};
+    std::array<char, 8192> data{};
+    input.read(data.data(), data.size());
+    if (input.bad() || !input.eof()) return {};
+    return std::string(data.data(), static_cast<size_t>(input.gcount()));
+}
+
+struct ProfileSection {
+    size_t start;
+    size_t end;
+    Fields fields;
+};
+
+ProfileSection readSection(std::string_view text) {
+    ProfileSection result{text.npos, text.size(), {}};
+    for (size_t at = 0; at < text.size();) {
+        const auto eol = text.find('\n', at);
+        const auto end = eol == text.npos ? text.size() : eol;
+        const auto line = trimmed(text.substr(at, end - at));
+        const auto next = eol == text.npos ? end : end + 1;
+        if (line == header && result.start == text.npos) {
+            result.start = at;
+        } else if (result.start != text.npos && !line.empty()) {
+            if (line.front() == '[') {
+                result.end = at;
+                break;
+            }
+            const auto eq = line.find('=');
+            if (eq != text.npos && line.front() != ';' && line.front() != '#') {
+                const auto key = std::string(trimmed(line.substr(0, eq)));
+                const auto value = std::string(trimmed(line.substr(eq + 1)));
+                if (!result.fields.emplace(key, value).second) {
+                    throw std::runtime_error("В профиле SH3 повторяется поле " + key + ".");
+                }
+            }
+        }
+        at = next;
+    }
+    if (result.start == text.npos) throw std::runtime_error("В файле отсутствует профиль лодки SH3.");
+    return result;
+}
+
+void write(const Path& path, const std::string& value) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.exceptions(std::ios::failbit | std::ios::badbit);
+    out.write(value.data(), static_cast<std::streamsize>(value.size()));
+    out.close();
+}
+
+void log(const Path& file, const std::string& line) {
+    SYSTEMTIME time{};
+    GetSystemTime(&time);
+    std::ofstream out(file, std::ios::app);
+    out << std::setfill('0') << std::setw(2) << time.wHour << ':' << std::setw(2) << time.wMinute << ':'
+        << std::setw(2) << time.wSecond << '.' << std::setw(3) << time.wMilliseconds << "Z " << line << '\n';
+}
+
+struct Target {
+    Path file, temporary, rollback;
+    FILETIME baseline{};
+    std::string expected;
+    std::optional<std::string> original;
+    std::string generated, installed;
+    bool changed = false;
+};
+
+FILETIME stamp(const Path& path) {
+    WIN32_FILE_ATTRIBUTE_DATA attrs{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &attrs)) return {};
+    return attrs.ftLastWriteTime;
+}
+
+std::string generatedClass(Target& target) {
+    const auto updated = stamp(target.file);
+    if (CompareFileTime(&target.baseline, &updated) == 0) return {};
+    const auto data = bytes(target.file);
+    if (!data) return {};
+    try {
+        const auto fields = readSection(*data).fields;
+        if (const auto type = fields.find("ClassName"); type != fields.end() &&
+            fields.count("Z01") && fields.count("H01")) {
+            target.generated = *data;
+            return type->second;
+        }
+    } catch (const std::runtime_error&) {
+        // The game can still be writing this file.
+    }
+    return {};
+}
+
+void replace(const Path& source, const Path& target, const Path* backup = nullptr) {
+    if (!ReplaceFileW(target.c_str(), source.c_str(), backup ? backup->c_str() : nullptr, 0, nullptr, nullptr)) {
+        throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), "Запись профиля SH3");
+    }
+}
+
+} // namespace
+
+bool Boat::operator==(const Boat& other) const {
+    return name == other.name && type == other.type && equipment == other.equipment;
+}
+
+Boat readBoat(const Path& path) {
+    if (_wcsicmp(path.extension().c_str(), L".psc") != 0) throw std::runtime_error("Выбери файл .psc из карьеры SH3.");
+    const auto file = bytes(path);
+    if (!file) throw std::runtime_error("Не удалось прочитать .psc.");
+    auto fields = readSection(*file).fields;
+    Boat boat{fields["UnitName"], fields["ClassName"], {}};
+    for (size_t i = 0; i < boat.equipment.size(); ++i) boat.equipment[i] = fields[keys[i]];
+    if (!validBoat(boat)) throw std::runtime_error("Имя, класс или комплектация лодки не поддерживаются.");
+    return boat;
+}
+
+std::string encode(const Exchange& data) {
+    if (!validExchange(data)) return {};
+    std::ostringstream out;
+    out << "P9 " << data.id << ' ' << data.revision << ' ' << data.date << ' ' << data.grid << ' '
+        << data.installed << ' ' << data.armed << ' ' << std::quoted(data.boat.name) << ' ' << data.boat.type;
+    for (const auto& value : data.boat.equipment) out << ' ' << (value.empty() ? "~" : value);
+    return out.str();
+}
+
+std::optional<Exchange> decode(std::string_view text) {
+    if (text.size() > 650 || text.rfind("P9 ", 0) != 0) return {};
+    std::istringstream in{std::string(text.substr(3))};
+    Exchange exchange;
+    int installed = -1, armed = -1;
+    if (!(in >> exchange.id >> exchange.revision >> exchange.date >> exchange.grid >> installed >> armed
+          >> std::quoted(exchange.boat.name) >> exchange.boat.type) ||
+        (installed != 0 && installed != 1) || (armed != 0 && armed != 1)) return {};
+    exchange.installed = installed == 1;
+    exchange.armed = armed == 1;
+    for (auto& value : exchange.boat.equipment) {
+        if (!(in >> value)) return {};
+        if (value == "~") value.clear();
+    }
+    return (in >> std::ws).eof() && validExchange(exchange) ? std::optional{exchange} : std::nullopt;
+}
+
+std::string applyBoat(std::string_view generated, const Boat& boat, std::string_view date, std::string_view grid) {
+    if (!validBoat(boat) || !career::validDate(date) || !validGrid(grid)) {
+        throw std::runtime_error("Проверь данные лодки, дату и квадрат хоста.");
+    }
+    const auto section = readSection(generated);
+    if (const auto type = section.fields.find("ClassName"); type == section.fields.end() || type->second != boat.type) throw std::runtime_error("Класс лодки в лобби отличается от профиля.");
+    Fields revisions{{"UnitName", boat.name}};
+    for (size_t i = 0; i < boat.equipment.size(); ++i) {
+        if (!boat.equipment[i].empty()) revisions[keys[i]] = boat.equipment[i];
+    }
+    const auto field = [&](size_t offset, size_t width) {
+        return std::to_string(std::stoi(std::string(date.substr(offset, width))));
+    };
+    revisions["CrtYear"] = field(0, 4);
+    revisions["CrtMonth"] = field(4, 2);
+    revisions["CrtDay"] = field(6, 2);
+    revisions["CrtHour"] = field(8, 2);
+    revisions["CrtMin"] = field(10, 2);
+    revisions["PatrolArea"] = grid;
+    std::string output(generated.substr(0, section.start));
+    for (auto at = section.start; at < section.end;) {
+        const auto newline = generated.find('\n', at);
+        const auto next = newline == generated.npos ? section.end : newline + 1;
+        const auto raw = generated.substr(at, next - at);
+        const auto line = trimmed(raw.substr(0, raw.find('\n')));
+        const auto equal = line.find('=');
+        const auto key = std::string(trimmed(line.substr(0, equal)));
+        const auto entry = revisions.find(key);
+        if (equal != line.npos && entry != revisions.end()) {
+            output += key + '=' + entry->second + "\r\n";
+            revisions.erase(entry);
+        } else {
+            output += raw;
+        }
+        at = next;
+    }
+    if (!output.empty() && output.back() != '\n') output += "\r\n";
+    for (const auto& [key, value] : revisions) output += key + '=' + value + "\r\n";
+    output += "\r\n";
+    output += generated.substr(section.end);
+    return output;
+}
+
+Startup::~Startup() { cancel(); }
+
+Status Startup::status() const {
+    const std::lock_guard lock(mutex_);
+    return status_;
+}
+
+void Startup::publish(State state, std::string detail) {
+    const std::lock_guard lock(mutex_);
+    status_.state = state;
+    status_.detail = std::move(detail);
+}
+
+void Startup::cancel() {
+    stop_ = true;
+    if (worker_.joinable()) worker_.join();
+}
+
+void Startup::arm(DWORD pid, const Path& config, const Path& logFolder, const Exchange& host,
+                  const Boat& guest, bool guestSide) {
+    if (status().state == State::waiting || status().state == State::applied) {
+        throw std::runtime_error("Подстановка для этой игры уже запущена.");
+    }
+    requireGame(pid, gameProcesses());
+    if (!validExchange(host) || !validBoat(guest) || !std::filesystem::is_directory(config)) {
+        throw std::runtime_error("Проверь профили лодок и папку документов SH3.");
+    }
+    cancel();
+    stop_ = false;
+    std::filesystem::create_directories(logFolder);
+    const auto suffix = L".coop-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64());
+    const auto tag = (guestSide ? "guest-" : "host-") + host.id + "-" + std::to_string(host.revision) +
+        "-" + std::to_string(GetTickCount64());
+    const auto evidence = logFolder / tag;
+    std::filesystem::create_directory(evidence);
+    const auto journal = evidence / "launch.log";
+    const std::array boats{guestSide ? guest : host.boat, host.boat, guest};
+    const std::array names{L"PlayerSettings.cfg", L"PlayerSettings0.cfg", L"PlayerSettings1.cfg"};
+    std::vector<Target> targets;
+    for (size_t i = 0; i < names.size(); ++i) {
+        Target target;
+        target.file = config / names[i];
+        target.temporary = target.file.wstring() + suffix + L".tmp";
+        target.rollback = target.file.wstring() + suffix + L".bak";
+        target.baseline = stamp(target.file);
+        target.expected = boats[i].type;
+        target.original = bytes(target.file);
+        if (GetFileAttributesW(target.file.c_str()) != INVALID_FILE_ATTRIBUTES && !target.original) {
+            throw std::runtime_error("Файл профиля SH3 занят или имеет неожиданный размер.");
+        }
+        if (target.original) write(evidence / (std::wstring(names[i]) + L".original"), *target.original);
+        targets.push_back(std::move(target));
+    }
+    {
+        const std::lock_guard lock(mutex_);
+        status_ = {State::waiting, "Ожидаю запись трёх профилей при старте LAN.", journal};
+    }
+    worker_ = std::thread([this, pid, host, boats, targets = std::move(targets), evidence, journal]() mutable {
+        try {
+            Handle game(OpenProcess(SYNCHRONIZE, FALSE, pid));
+            if (!game.get()) throw std::runtime_error("SH3 закрыта или недоступна.");
+            const auto gameOpen = [&] { return WaitForSingleObject(game.get(), 0) == WAIT_TIMEOUT; };
+            log(journal, "armed pid=" + std::to_string(pid) + " date=" + host.date + " grid=" + host.grid);
+            const auto deadline = Clock::now() + 10min;
+            bool matched = false;
+            while (!stop_ && gameOpen() && Clock::now() < deadline) {
+                std::array<std::string, 3> written;
+                for (size_t i = 0; i < targets.size(); ++i) written[i] = generatedClass(targets[i]);
+                if (std::all_of(written.begin(), written.end(), [](const auto& type) { return !type.empty(); })) {
+                    for (size_t i = 0; i < targets.size(); ++i) {
+                        if (written[i] != targets[i].expected) {
+                            throw std::runtime_error("Класс в " + targets[i].file.filename().string() +
+                                ": " + written[i] + ". Для этого места выбери " + targets[i].expected + ".");
+                        }
+                    }
+                    matched = true;
+                    break;
+                }
+                std::this_thread::sleep_for(20ms);
+            }
+            if (!matched) {
+                if (stop_) {
+                    publish(State::finished, "Подстановка отменена.");
+                    log(journal, "cancelled");
+                    return;
+                }
+                throw std::runtime_error("Старт с ожидаемыми классами в трёх файлах не обнаружен.");
+            }
+            for (size_t i = 0; i < targets.size(); ++i) {
+                auto& target = targets[i];
+                target.installed = applyBoat(target.generated, boats[i], host.date, host.grid);
+                write(target.temporary, target.installed);
+            }
+            for (auto& target : targets) {
+                if (bytes(target.file) != std::optional{target.generated}) {
+                    throw std::runtime_error("Профиль SH3 снова изменился до применения.");
+                }
+            }
+            if (stop_) throw std::runtime_error("Подстановка отменена.");
+            for (auto& target : targets) {
+                replace(target.temporary, target.file, &target.rollback);
+                target.changed = true;
+            }
+            publish(State::applied, "Профили записаны. Проверь лодки и время в запущенной миссии.");
+            for (size_t i = 0; i < targets.size(); ++i) {
+                const auto& target = targets[i];
+                log(journal, "installed " + target.file.filename().string() + " " + boats[i].type + " " + boats[i].name);
+                write(evidence / (target.file.filename().wstring() + L".generated"), target.generated);
+                write(evidence / (target.file.filename().wstring() + L".applied"), target.installed);
+            }
+            while (!stop_ && gameOpen()) std::this_thread::sleep_for(150ms);
+            if (!gameOpen()) {
+                for (auto& target : targets) {
+                    if (bytes(target.file) != std::optional{target.installed}) continue;
+                    if (target.original) {
+                        write(target.temporary, *target.original);
+                        replace(target.temporary, target.file);
+                    } else if (!DeleteFileW(target.file.c_str())) {
+                        throw std::runtime_error("Не удалось убрать временный профиль SH3.");
+                    }
+                    log(journal, "restored " + target.file.filename().string());
+                }
+            } else {
+                log(journal, "panel closed while game was running; originals retained in log folder");
+            }
+            publish(State::finished, "Проверка завершена. Журнал сохранён.");
+        } catch (const std::exception& e) {
+            for (const auto& target : targets) {
+                if (target.changed && bytes(target.file) == std::optional{target.installed}) {
+                    if (!MoveFileExW(target.rollback.c_str(), target.file.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+                        log(journal, "rollback failed for " + target.file.filename().string());
+                    }
+                }
+            }
+            log(journal, std::string("failed ") + e.what());
+            publish(State::failed, e.what());
+        }
+        for (const auto& target : targets) {
+            DeleteFileW(target.temporary.c_str());
+            if (!target.changed || bytes(target.file) != std::optional{target.installed}) DeleteFileW(target.rollback.c_str());
+        }
+    });
+}
+
+} // namespace sh3::patrol

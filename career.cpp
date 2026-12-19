@@ -341,14 +341,15 @@ std::string boatDisplayName(const Manifest& m, const std::filesystem::path& game
     return m.boatClass;
 }
 
-void installMission(const Manifest& m, const std::filesystem::path& game, std::string_view language) {
-    if (!valid(m) || (language != "English" && language != "German") ||
+void installMission(const Manifest& m, const std::filesystem::path& game, std::string_view language,
+                    const Manifest* guest) {
+    if (!valid(m) || (guest && !valid(*guest)) || (language != "English" && language != "German") ||
         !std::filesystem::is_regular_file(game / L"sh3.exe")) {
         throw std::runtime_error("Select the correct SH3 installation.");
     }
     const auto missions = game / "data" / "MultiMissions" / std::string(language);
     if (!std::filesystem::is_directory(missions)) throw std::runtime_error("The SH3 multiplayer folder is missing.");
-    bool boatFound = false;
+    bool boatFound = false, guestFound = !guest;
     for (const auto& entry : std::filesystem::recursive_directory_iterator(game / "data" / "Submarine")) {
         const auto name = entry.path().filename().wstring();
         if (!entry.is_regular_file() || name.rfind(L"NSS_Uboat", 0) != 0 || entry.path().extension() != L".cfg") continue;
@@ -357,12 +358,12 @@ void installMission(const Manifest& m, const std::filesystem::path& game, std::s
             const auto field = unit.find(key);
             return field != unit.end() && field->second == value;
         };
-        if (has("ClassName", m.boatClass) && has("HumanPlayable", "YES") && has("UnitType", "200")) {
-            boatFound = true;
-            break;
-        }
+        if (!has("HumanPlayable", "YES") || !has("UnitType", "200")) continue;
+        boatFound = boatFound || has("ClassName", m.boatClass);
+        guestFound = guestFound || (guest && has("ClassName", guest->boatClass));
+        if (boatFound && guestFound) break;
     }
-    if (!boatFound) throw std::runtime_error("This boat class is unavailable in the selected SH3 installation.");
+    if (!boatFound || !guestFound) throw std::runtime_error("This boat class is unavailable in the selected SH3 installation.");
     auto out = writer();
     out << "\r\n[Mission]\r\nTitle=" << missionName(m) << "\r\nMissionType=1\r\nMissionDataType=0\r\n"
         << "Year=" << m.date.substr(0, 4) << "\r\nMonth=" << std::stoi(m.date.substr(4, 2))
@@ -371,9 +372,11 @@ void installMission(const Manifest& m, const std::filesystem::path& game, std::s
         << "Fog=0\r\nFogRand=0\r\nClouds=1\r\nCloudsRand=0\r\nPrecip=0\r\nPrecipRand=0\r\n"
         << "WindHeading=0\r\nWindSpeed=4.000000\r\nWeatherRndInterval=5\r\nSeaType=0\r\n"
         << "Briefing=CO-OP Career||Patrol grid: " << m.grid << "|Required submarine: " << m.boatClass
+        << (guest ? "|Guest submarine: " + guest->boatClass : "")
         << "|See Orders for the objectives.\r\n\r\n";
-    const auto boat = [&](int slot, const std::string& name, double longitude, double latitude) {
-        out << "[Unit " << slot << "]\r\nName=" << name << "\r\nClass=" << m.boatClass
+    const auto boat = [&](int slot, const std::string& name, const std::string& boatClass,
+                          double longitude, double latitude) {
+        out << "[Unit " << slot << "]\r\nName=" << name << "\r\nClass=" << boatClass
             << "\r\nType=200\r\nOrigin=German\r\nSide=2\r\nCommander=1\r\nCargoExt=-1\r\nCargoInt=-1\r\n"
             << "CfgDate=" << m.date.substr(0, 8) << "\r\nDeleteOnLastWaypoint=false\r\nGameEntryDate=19380101\r\n"
             << "GameEntryTime=0\r\nGameExitDate=19451231\r\nGameExitTime=0\r\nEvolveFromEntryDate=false\r\n"
@@ -382,8 +385,9 @@ void installMission(const Manifest& m, const std::filesystem::path& game, std::s
             << "DelayMin=0\r\nReportPosMin=-1\r\nReportPosProbability=100\r\nRandStartRadius=0.000000\r\nNextWP=0\r\n\r\n";
     };
     const double heading = m.heading * 3.14159265358979323846 / 180;
-    boat(1, m.boat, m.longitude, m.latitude);
-    boat(2, m.boat == "Coop Guest" ? "Second Boat" : "Coop Guest",
+    boat(1, m.boat, m.boatClass, m.longitude, m.latitude);
+    const auto guestName = guest ? guest->boat : m.boat == "Coop Guest" ? "Second Boat" : "Coop Guest";
+    boat(2, guestName, guest ? guest->boatClass : m.boatClass,
          m.longitude + 160 * std::sin(heading), m.latitude + 160 * std::cos(heading));
     int objective = 1;
     if (m.zone) {
