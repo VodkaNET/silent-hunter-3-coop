@@ -1,0 +1,401 @@
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include "career.h"
+
+#include <algorithm>
+#include <cmath>
+#include <fstream>
+#include <iomanip>
+#include <locale>
+#include <map>
+#include <sstream>
+#include <stdexcept>
+#include <system_error>
+
+namespace sh3::career {
+namespace {
+
+constexpr int maxPatrols = 10000;
+constexpr int maxTonnage = 10000000;
+constexpr int maxRenownTenths = 10000000;
+
+bool idValid(std::string_view id) {
+    return id.size() == 12 && std::all_of(id.begin(), id.end(),
+        [](char c) { return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F'); });
+}
+
+bool digits(std::string_view text) {
+    return !text.empty() && std::all_of(text.begin(), text.end(), [](char c) { return c >= '0' && c <= '9'; });
+}
+
+bool lettersAndDigits(std::string_view text, std::string_view extra = {}) {
+    return !text.empty() && std::all_of(text.begin(), text.end(), [&](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+               (c >= '0' && c <= '9') || extra.find(c) != std::string_view::npos;
+    });
+}
+
+bool valid(const Manifest& mission) {
+    return idValid(mission.id) && mission.patrol >= 1 && mission.patrol <= maxPatrols + 1 &&
+           validDate(mission.date) && mission.boat.size() <= 32 &&
+           lettersAndDigits(mission.boat, " ._-") && lettersAndDigits(mission.boat.substr(0, 1)) &&
+           mission.boatClass.size() <= 32 && mission.boatClass.rfind("SSType", 0) == 0 &&
+           mission.boatClass.size() > 6 && lettersAndDigits(mission.boatClass) &&
+           mission.grid.size() == 4 && mission.grid[0] >= 'A' && mission.grid[0] <= 'Z' &&
+           mission.grid[1] >= 'A' && mission.grid[1] <= 'Z' && digits(mission.grid.substr(2)) &&
+           std::isfinite(mission.longitude) && std::isfinite(mission.latitude) &&
+           (mission.longitude != 0 || mission.latitude != 0) &&
+           std::abs(mission.longitude) <= 25000000 && std::abs(mission.latitude) <= 25000000 &&
+           std::isfinite(mission.heading) && mission.heading >= 0 && mission.heading < 360;
+}
+
+std::string trim(std::string text) {
+    const auto start = text.find_first_not_of(" \t\r");
+    if (start == std::string::npos) return {};
+    return text.substr(start, text.find_last_not_of(" \t\r") - start + 1);
+}
+
+std::map<std::string, std::string> ini(const std::filesystem::path& path, const std::string& section) {
+    std::ifstream input(path);
+    if (!input) throw std::runtime_error("Cannot open the selected SH3 file.");
+    std::map<std::string, std::string> fields;
+    bool reading = false;
+    for (std::string line; std::getline(input, line);) {
+        line = trim(std::move(line));
+        if (!line.empty() && line.front() == '[') {
+            if (reading) break;
+            reading = line == "[" + section + "]";
+        } else if (reading) {
+            const auto eq = line.find('=');
+            if (eq == std::string::npos) continue;
+            const auto key = trim(line.substr(0, eq));
+            if (!fields.emplace(key, trim(line.substr(eq + 1))).second) {
+                throw std::runtime_error("The SH3 file contains duplicate fields.");
+            }
+        }
+    }
+    return fields;
+}
+
+template<class T>
+T number(const std::map<std::string, std::string>& fields, const char* key) {
+    const auto value = fields.find(key);
+    if (value == fields.end()) throw std::runtime_error(std::string("Missing SH3 field: ") + key);
+    std::istringstream input(value->second);
+    input.imbue(std::locale::classic());
+    T result{};
+    if (!(input >> result) || !(input >> std::ws).eof()) {
+        throw std::runtime_error(std::string("Invalid SH3 field: ") + key);
+    }
+    return result;
+}
+
+void atomicWrite(const std::filesystem::path& file, const std::string& content, bool replace) {
+    std::filesystem::create_directories(file.parent_path());
+    const auto temporary = std::filesystem::path(file.wstring() + L"." + std::to_wstring(GetCurrentProcessId()) + L".tmp");
+    {
+        std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
+        output.exceptions(std::ios::failbit | std::ios::badbit);
+        output.write(content.data(), static_cast<std::streamsize>(content.size()));
+        output.close();
+    }
+    const DWORD flags = MOVEFILE_WRITE_THROUGH | (replace ? MOVEFILE_REPLACE_EXISTING : 0);
+    if (!MoveFileExW(temporary.c_str(), file.c_str(), flags)) {
+        const auto error = GetLastError();
+        DeleteFileW(temporary.c_str());
+        throw std::system_error(static_cast<int>(error), std::system_category(), "Saving the CO-OP file");
+    }
+}
+
+void writeManifest(std::ostream& out, const Manifest& m) {
+    out << m.id << ' ' << m.patrol << ' ' << m.date << ' ' << std::quoted(m.boat) << ' ' << m.boatClass
+        << ' ' << m.grid << ' ' << std::setprecision(17) << m.longitude << ' ' << m.latitude << ' ' << m.heading;
+}
+
+bool readManifest(std::istream& in, Manifest& m) {
+    return (in >> m.id >> m.patrol >> m.date >> std::quoted(m.boat) >> m.boatClass >> m.grid >>
+            m.longitude >> m.latitude >> m.heading) && valid(m);
+}
+
+bool readResult(std::istream& in, Result& r) {
+    return (in >> r.tonnage >> r.renownTenths) && validResult(r);
+}
+
+bool readTotals(std::istream& in, Totals& t) {
+    return (in >> t.tonnage >> t.renownTenths) && t.tonnage >= 0 && t.renownTenths >= 0 &&
+           t.tonnage <= static_cast<std::int64_t>(maxPatrols) * maxTonnage &&
+           t.renownTenths <= static_cast<std::int64_t>(maxPatrols) * maxRenownTenths;
+}
+
+bool readEntry(std::istream& in, Entry& e) {
+    return (in >> e.date) && validDate(e.date) && readResult(in, e.host) && readResult(in, e.guest);
+}
+
+void writeEntry(std::ostream& out, const Entry& e) {
+    out << e.date << ' ' << e.host.tonnage << ' ' << e.host.renownTenths << ' '
+        << e.guest.tonnage << ' ' << e.guest.renownTenths;
+}
+
+bool readFlag(std::istream& in, bool& flag) {
+    int value;
+    if (!(in >> value) || (value != 0 && value != 1)) return false;
+    flag = value == 1;
+    return true;
+}
+
+bool readOptionalId(std::istream& in, std::string& id) {
+    if (!(in >> id)) return false;
+    if (id == "-") id.clear();
+    return id.empty() || idValid(id);
+}
+
+void writeGuestId(std::ostream& out, const std::string& id) {
+    out << (id.empty() ? "-" : id);
+}
+
+std::ostringstream writer() {
+    std::ostringstream stream;
+    stream.imbue(std::locale::classic());
+    return stream;
+}
+
+std::istringstream reader(std::string_view text) {
+    std::istringstream stream{std::string(text)};
+    stream.imbue(std::locale::classic());
+    return stream;
+}
+
+} // namespace
+
+bool validDate(std::string_view date) {
+    if (date.size() != 12 || !digits(date) || date < "193901010000" || date > "194512312359") return false;
+    const auto field = [&](size_t offset, size_t width) {
+        return static_cast<WORD>(std::stoi(std::string(date.substr(offset, width))));
+    };
+    SYSTEMTIME time{field(0, 4), field(4, 2), 0, field(6, 2), field(8, 2), field(10, 2), 0, 0};
+    FILETIME converted{};
+    return SystemTimeToFileTime(&time, &converted) != FALSE;
+}
+
+bool validResult(const Result& r) {
+    return r.tonnage >= 0 && r.tonnage <= maxTonnage &&
+           r.renownTenths >= 0 && r.renownTenths <= maxRenownTenths;
+}
+
+Campaign importSave(const std::filesystem::path& file, std::string id) {
+    if (_wcsicmp(file.extension().c_str(), L".psc") != 0) throw std::runtime_error("Select a career .psc save.");
+    const auto fields = ini(file, "PLAYER_SUBMARINE");
+    std::string date;
+    auto time = writer();
+    time << std::setfill('0') << std::setw(4) << number<int>(fields, "CrtYear");
+    for (const auto* key : {"CrtMonth", "CrtDay", "CrtHour", "CrtMin"}) {
+        const auto value = number<int>(fields, key);
+        if (value < 0 || value > 99) throw std::runtime_error("Invalid career date.");
+        time << std::setw(2) << value;
+    }
+    Campaign campaign;
+    campaign.next = {std::move(id), 1, time.str(), fields.at("UnitName"), fields.at("ClassName"),
+        fields.at("PatrolArea"), number<double>(fields, "DeparturePointLong"),
+        number<double>(fields, "DeparturePointLat"), number<double>(fields, "DeparturePointHeading")};
+    if (!valid(campaign.next)) throw std::runtime_error("The career save has invalid departure data.");
+    return campaign;
+}
+
+std::optional<Campaign> load(const std::filesystem::path& file) {
+    if (!std::filesystem::exists(file)) return {};
+    std::ifstream in(file, std::ios::binary);
+    in.imbue(std::locale::classic());
+    Campaign campaign;
+    std::string version;
+    bool validFile = (in >> version) && version == "SH3COOP-PORT-1" && readManifest(in, campaign.next) &&
+                     readOptionalId(in, campaign.guestId) && readFlag(in, campaign.underway);
+    for (int patrol = 1; validFile && patrol < campaign.next.patrol; ++patrol) {
+        Entry entry;
+        validFile = readEntry(in, entry) && (campaign.history.empty() || entry.date >= campaign.history.back().date);
+        if (validFile) campaign.history.push_back(std::move(entry));
+    }
+    if (!validFile || !(in >> std::ws).eof() || (campaign.underway && campaign.next.patrol > maxPatrols) ||
+        ((campaign.underway || !campaign.history.empty()) && campaign.guestId.empty()) ||
+        (!campaign.history.empty() && campaign.history.back().date != campaign.next.date)) {
+        throw std::runtime_error("The saved CO-OP campaign is unreadable.");
+    }
+    return campaign;
+}
+
+void save(const std::filesystem::path& file, const Campaign& campaign) {
+    auto out = writer();
+    out << "SH3COOP-PORT-1\n";
+    writeManifest(out, campaign.next);
+    out << '\n';
+    writeGuestId(out, campaign.guestId);
+    out << ' ' << campaign.underway << '\n';
+    for (const auto& entry : campaign.history) {
+        writeEntry(out, entry);
+        out << '\n';
+    }
+    atomicWrite(file, out.str(), true);
+}
+
+Campaign prepare(const Campaign& campaign, const GuestUpdate& request) {
+    if (campaign.underway || campaign.next.patrol > maxPatrols || !request.ready || !idValid(request.identity) ||
+        request.campaign != campaign.next.id || request.patrol != campaign.next.patrol ||
+        (!campaign.guestId.empty() && campaign.guestId != request.identity)) {
+        throw std::runtime_error("The invited captain must be ready for this patrol.");
+    }
+    auto updated = campaign;
+    updated.underway = true;
+    updated.guestId = request.identity;
+    return updated;
+}
+
+Campaign finish(const Campaign& campaign, std::string endDate, Result host, Result guest) {
+    if (!campaign.underway || !validDate(endDate) || endDate < campaign.next.date ||
+        !validResult(host) || !validResult(guest)) {
+        throw std::runtime_error("Check the patrol date, tonnage and renown.");
+    }
+    auto updated = campaign;
+    updated.history.push_back({endDate, host, guest});
+    updated.next.date = std::move(endDate);
+    ++updated.next.patrol;
+    updated.underway = false;
+    return updated;
+}
+
+PortView view(const Campaign& campaign) {
+    PortView result;
+    result.mission = campaign.next;
+    result.guestId = campaign.guestId;
+    result.underway = campaign.underway;
+    for (const auto& e : campaign.history) {
+        result.host.tonnage += e.host.tonnage;
+        result.host.renownTenths += e.host.renownTenths;
+        result.guest.tonnage += e.guest.tonnage;
+        result.guest.renownTenths += e.guest.renownTenths;
+    }
+    if (!campaign.history.empty()) result.last = campaign.history.back();
+    return result;
+}
+
+std::string missionName(const Manifest& manifest) {
+    return "Coop_" + manifest.id + "_" + std::to_string(manifest.patrol);
+}
+
+void installMission(const Manifest& m, const std::filesystem::path& game, std::string_view language) {
+    if (!valid(m) || (language != "English" && language != "German") ||
+        !std::filesystem::is_regular_file(game / L"sh3.exe")) {
+        throw std::runtime_error("Select the correct SH3 installation.");
+    }
+    const auto missions = game / "data" / "MultiMissions" / std::string(language);
+    if (!std::filesystem::is_directory(missions)) throw std::runtime_error("The SH3 multiplayer folder is missing.");
+    bool boatFound = false;
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(game / "data" / "Submarine")) {
+        const auto name = entry.path().filename().wstring();
+        if (!entry.is_regular_file() || name.rfind(L"NSS_Uboat", 0) != 0 || entry.path().extension() != L".cfg") continue;
+        const auto unit = ini(entry.path(), "Unit");
+        auto has = [&](const char* key, const std::string& value) {
+            const auto field = unit.find(key);
+            return field != unit.end() && field->second == value;
+        };
+        if (has("ClassName", m.boatClass) && has("HumanPlayable", "YES") && has("UnitType", "200")) {
+            boatFound = true;
+            break;
+        }
+    }
+    if (!boatFound) throw std::runtime_error("This boat class is unavailable in the selected SH3 installation.");
+    auto out = writer();
+    out << "\r\n[Mission]\r\nTitle=" << missionName(m) << "\r\nMissionType=1\r\nMissionDataType=0\r\n"
+        << "Year=" << m.date.substr(0, 4) << "\r\nMonth=" << std::stoi(m.date.substr(4, 2))
+        << "\r\nDay=" << std::stoi(m.date.substr(6, 2)) << "\r\nHour=" << std::stoi(m.date.substr(8, 2))
+        << "\r\nMinute=" << std::stoi(m.date.substr(10, 2)) << "\r\n"
+        << "Fog=0\r\nFogRand=0\r\nClouds=1\r\nCloudsRand=0\r\nPrecip=0\r\nPrecipRand=0\r\n"
+        << "WindHeading=0\r\nWindSpeed=4.000000\r\nWeatherRndInterval=5\r\nSeaType=0\r\n"
+        << "Briefing=CO-OP Career||Patrol grid: " << m.grid << "\r\n\r\n";
+    const auto boat = [&](int slot, const std::string& name, double longitude, double latitude) {
+        out << "[Unit " << slot << "]\r\nName=" << name << "\r\nClass=" << m.boatClass
+            << "\r\nType=200\r\nOrigin=German\r\nSide=2\r\nCommander=1\r\nCargoExt=-1\r\nCargoInt=-1\r\n"
+            << "CfgDate=" << m.date.substr(0, 8) << "\r\nDeleteOnLastWaypoint=false\r\nGameEntryDate=19380101\r\n"
+            << "GameEntryTime=0\r\nGameExitDate=19451231\r\nGameExitTime=0\r\nEvolveFromEntryDate=false\r\n"
+            << std::fixed << std::setprecision(6) << "Long=" << longitude << "\r\nLat=" << latitude
+            << "\r\nHeight=0.000000\r\nHeading=" << m.heading << "\r\nSpeed=0.000000\r\nCrewRating=3\r\n"
+            << "DelayMin=0\r\nReportPosMin=-1\r\nReportPosProbability=100\r\nRandStartRadius=0.000000\r\nNextWP=0\r\n\r\n";
+    };
+    const double heading = m.heading * 3.14159265358979323846 / 180;
+    boat(1, m.boat, m.longitude, m.latitude);
+    boat(2, m.boat == "Coop Guest" ? "Second Boat" : "Coop Guest",
+         m.longitude + 160 * std::sin(heading), m.latitude + 160 * std::cos(heading));
+    const auto name = missionName(m);
+    const auto file = missions / name / (name + ".mis");
+    const auto content = out.str();
+    if (std::filesystem::exists(file)) {
+        std::ifstream existing(file, std::ios::binary);
+        const std::string previous{std::istreambuf_iterator<char>(existing), {}};
+        if (previous != content) throw std::runtime_error("A different mission already has this name.");
+        return;
+    }
+    atomicWrite(file, content, false);
+}
+
+std::string encode(const PortView& state) {
+    auto out = writer();
+    out << "H ";
+    writeManifest(out, state.mission);
+    out << ' ' << state.underway << ' ';
+    writeGuestId(out, state.guestId);
+    out << ' ' << state.host.tonnage << ' ' << state.host.renownTenths << ' '
+        << state.guest.tonnage << ' ' << state.guest.renownTenths << ' ' << state.last.has_value();
+    if (state.last) {
+        out << ' ';
+        writeEntry(out, *state.last);
+    }
+    return out.str();
+}
+
+std::string encode(const GuestUpdate& guest) {
+    auto out = writer();
+    out << "G " << guest.identity << ' ' << guest.campaign << ' ' << guest.patrol << ' ' << guest.ready
+        << ' ' << guest.report.has_value();
+    if (guest.report) out << ' ' << guest.report->tonnage << ' ' << guest.report->renownTenths;
+    return out.str();
+}
+
+std::optional<PortView> decodeHost(std::string_view text) {
+    auto in = reader(text);
+    PortView state;
+    char role = 0;
+    bool last = false;
+    if (!(in >> role) || role != 'H' || !readManifest(in, state.mission) || !readFlag(in, state.underway) ||
+        !readOptionalId(in, state.guestId) || !readTotals(in, state.host) || !readTotals(in, state.guest) ||
+        !readFlag(in, last) || (state.underway && state.guestId.empty()) || last != (state.mission.patrol > 1)) return {};
+    if (last && !readEntry(in, state.last.emplace())) return {};
+    if (!(in >> std::ws).eof() || (state.last && state.last->date != state.mission.date)) return {};
+    return state;
+}
+
+std::optional<GuestUpdate> decodeGuest(std::string_view text) {
+    auto in = reader(text);
+    GuestUpdate guest;
+    char role = 0;
+    bool report = false;
+    if (!(in >> role >> guest.identity >> guest.campaign >> guest.patrol) || role != 'G' ||
+        !idValid(guest.identity) || !idValid(guest.campaign) || guest.patrol < 1 || guest.patrol > maxPatrols ||
+        !readFlag(in, guest.ready) || !readFlag(in, report) ||
+        (report && !readResult(in, guest.report.emplace())) || !(in >> std::ws).eof()) return {};
+    return guest;
+}
+
+std::string guestIdentity(const std::filesystem::path& file, std::string fresh) {
+    if (std::filesystem::exists(file)) {
+        std::ifstream in(file);
+        std::string id;
+        if (!(in >> id) || !idValid(id) || !(in >> std::ws).eof()) {
+            throw std::runtime_error("The saved guest profile ID is unreadable.");
+        }
+        return id;
+    }
+    if (!idValid(fresh)) throw std::runtime_error("Invalid new guest profile ID.");
+    atomicWrite(file, fresh + "\n", false);
+    return fresh;
+}
+
+} // namespace sh3::career
