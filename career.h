@@ -9,6 +9,11 @@
 
 namespace sh3::career {
 
+struct PatrolZone {
+    double longitude = 0;
+    double latitude = 0;
+    double radiusKm = 0;
+};
 struct Manifest {
     std::string id;
     int patrol = 1;
@@ -19,11 +24,21 @@ struct Manifest {
     double longitude = 0;
     double latitude = 0;
     double heading = 0;
+    int revision = 1;
+    int tonnageGoal = 1000;
+    int realism = -1;
+    std::optional<PatrolZone> zone;
 };
 
+struct ShipCounts {
+    int merchant = 0;
+    int warship = 0;
+    int other = 0;
+};
 struct Result {
     int tonnage = 0;
     int renownTenths = 0;
+    std::optional<ShipCounts> ships;
 };
 
 struct Totals {
@@ -35,6 +50,7 @@ struct Entry {
     std::string date;
     Result host;
     Result guest;
+    std::optional<bool> completed;
 };
 
 struct Campaign {
@@ -51,6 +67,7 @@ struct PortView {
     Totals host;
     Totals guest;
     std::optional<Entry> last;
+    std::optional<Result> hostReport, guestReport;
 };
 
 struct GuestUpdate {
@@ -59,17 +76,21 @@ struct GuestUpdate {
     int patrol = 0;
     bool ready = false;
     std::optional<Result> report;
+    int revision = 1;
 };
 
 bool validDate(std::string_view date);
 bool validResult(const Result& result);
+bool validSettings(const Manifest& manifest);
 Campaign importSave(const std::filesystem::path& save, std::string id);
 std::optional<Campaign> load(const std::filesystem::path& file);
 void save(const std::filesystem::path& file, const Campaign& campaign);
 Campaign prepare(const Campaign& campaign, const GuestUpdate& request);
-Campaign finish(const Campaign& campaign, std::string endDate, Result host, Result guest);
+Campaign finish(const Campaign& campaign, std::string endDate, Result host, Result guest,
+                std::optional<bool> completed = std::nullopt);
 PortView view(const Campaign& campaign);
 std::string missionName(const Manifest& manifest);
+std::string boatDisplayName(const Manifest& manifest, const std::filesystem::path& game);
 void installMission(const Manifest& manifest, const std::filesystem::path& game, std::string_view language);
 std::string encode(const PortView& view);
 std::string encode(const GuestUpdate& guest);
