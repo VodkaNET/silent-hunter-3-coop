@@ -27,6 +27,8 @@ namespace {
 using namespace std::chrono_literals;
 constexpr UINT timerId = 1;
 constexpr int toggleHotkey = 1;
+constexpr int fastHotkey = 2;
+constexpr int maxHotkey = 3;
 constexpr int clientWidth = 740;
 constexpr int clientHeight = 498;
 constexpr COLORREF background = RGB(246, 248, 251);
@@ -47,6 +49,7 @@ struct Command {
     Action action;
     DWORD pid = 0;
     std::wstring note;
+    int scale = static_cast<int>(sh3::trialScale);
 };
 
 struct View {
@@ -107,7 +110,8 @@ private:
             std::optional<Command> command;
             {
                 std::unique_lock lock(mutex_);
-                changed_.wait_for(lock, link_ ? 45ms : 250ms,
+                const bool fast = link_ && sh3::highScale(link_->view().target);
+                changed_.wait_for(lock, fast ? 16ms : link_ ? 45ms : 250ms,
                                   [this] { return command_.has_value() || shutdown_; });
                 if (shutdown_) {
                     lock.unlock();
@@ -127,9 +131,9 @@ private:
                         break;
                     case Action::toggle:
                         if (link_) {
-                            link_->toggle(session_);
+                            link_->toggle(session_, command->scale);
                         } else {
-                            session_.setAcceleration(!session_.state().accelerated);
+                            session_.setAcceleration(session_.state().accelerated ? 1 : command->scale);
                         }
                         break;
                     case Action::mark: session_.mark(command->note); break;
@@ -137,7 +141,7 @@ private:
                     }
                 }
                 const auto now = std::chrono::steady_clock::now();
-                if (!stopped && now >= nextSample) {
+                if (!stopped && (now >= nextSample || sh3::highScale(session_.state().target))) {
                     session_.tick();
                     nextSample = now + 250ms;
                 }
@@ -200,7 +204,7 @@ PanelSettings panelSettings() {
         result.logs = result.shared / L"logs";
     } else if (count != 1) {
         LocalFree(arguments);
-        throw std::runtime_error("Usage: sh3_sync_panel_v2 [--host SHARED_FOLDER | --guest SHARED_FOLDER]");
+        throw std::runtime_error("Usage: sh3_sync_panel_v3 [--host SHARED_FOLDER | --guest SHARED_FOLDER]");
     }
     LocalFree(arguments);
     if (!result.shared.empty()) {
@@ -274,9 +278,18 @@ public:
         if (!guest_) {
             toggle_ = make(L"BUTTON", L"Включить ×2", WS_TABSTOP,
                            toggleId, 24, 246, 204, 42);
-            shortcut_ = make(L"STATIC", L"", 0, 0, 250, 258, 462, 22);
-            hotkey_ = RegisterHotKey(window_, toggleHotkey, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_F8) != FALSE;
-            setText(shortcut_, hotkey_ ? L"Ctrl + Shift + F8 во время записи" : L"Управление кнопкой");
+            shortcut_ = make(L"STATIC", L"", 0, 0, 250, 250, 462, 46);
+            constexpr UINT modifiers = MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT;
+            const bool base = RegisterHotKey(window_, toggleHotkey, modifiers, VK_F8) != FALSE;
+            std::wstring keys = base ? L"Ctrl + Shift + F8  ·  ×2 / стоп" : L"Клавиша ×2 / стоп занята";
+            if (paired_) {
+                const bool fast = RegisterHotKey(window_, fastHotkey, modifiers, VK_F9) != FALSE;
+                const bool maximum = RegisterHotKey(window_, maxHotkey, modifiers, VK_F10) != FALSE;
+                keys += L"\r\n";
+                keys += fast ? L"Ctrl + Shift + F9  ·  ×512" : L"Клавиша ×512 занята";
+                keys += maximum ? L"     F10  ·  ×1024" : L"     Клавиша ×1024 занята";
+            }
+            setText(shortcut_, keys);
         }
         if (paired_) {
             linkStatus_ = make(L"STATIC", L"", 0, 0, 24, guest_ ? 258 : 300, 692, 23);
@@ -301,9 +314,9 @@ public:
 
     void destroy() {
         KillTimer(window_, timerId);
-        if (hotkey_) {
-            UnregisterHotKey(window_, toggleHotkey);
-        }
+        UnregisterHotKey(window_, toggleHotkey);
+        UnregisterHotKey(window_, fastHotkey);
+        UnregisterHotKey(window_, maxHotkey);
     }
 
     void close() {
@@ -337,11 +350,26 @@ public:
         SendMessageW(processes_, CB_SETCURSEL, selected, 0);
     }
 
-    void shortcut() {
+    void shortcut(int scale = static_cast<int>(sh3::trialScale), bool inGame = false) {
         const auto view = controller_.view();
+        if (inGame && !view.link.inProgress && !view.live.accelerated) {
+            DWORD foregroundPid = 0;
+            GetWindowThreadProcessId(GetForegroundWindow(), &foregroundPid);
+            if (!view.live.pid || foregroundPid != view.live.pid) {
+                return;
+            }
+        }
         if (!guest_ && !closing_ && !view.pending && canToggle(view)) {
-            controller_.submit({Action::toggle, 0, {}});
+            controller_.submit({Action::toggle, 0, {}, scale});
             update();
+        }
+    }
+
+    void hotkey(int id) {
+        switch (id) {
+        case toggleHotkey: shortcut(static_cast<int>(sh3::trialScale), true); break;
+        case fastHotkey: shortcut(sh3::fastScale, true); break;
+        case maxHotkey: shortcut(sh3::maxScale, true); break;
         }
     }
 
@@ -413,7 +441,7 @@ public:
             setText(trialStatus_, view.link.lastTrial);
         }
         setText(applied_, live.scale ? scaleText(live.scale->appliedScale) : L"—");
-        setText(limit_, live.scale ? scaleText(live.scale->scaleLimit) : L"—");
+        setText(limit_, live.scale ? scaleText(live.scale->previousLimit) : L"—");
         setText(selected_, live.scale ? L"Запрошено " + scaleText(live.scale->selectedScale) : L"");
         const std::wstring calendar(live.missionTime.begin(), live.missionTime.end());
         setText(clock_, calendar.size() >= 19 ? calendar.substr(11, 8) : L"—");
@@ -494,7 +522,7 @@ private:
     std::vector<DWORD> ids_;
     std::chrono::steady_clock::time_point refreshAt_{};
     DWORD autoPid_ = 0;
-    bool hotkey_ = false, closing_ = false, closePosted_ = false;
+    bool closing_ = false, closePosted_ = false;
 };
 
 LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
@@ -512,7 +540,7 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         case WM_COMMAND:
             if (HIWORD(wParam) == BN_CLICKED) { panel->command(LOWORD(wParam)); }
             return 0;
-        case WM_HOTKEY: panel->shortcut(); return 0;
+        case WM_HOTKEY: panel->hotkey(static_cast<int>(wParam)); return 0;
         case WM_TIMER: panel->update(); return 0;
         case WM_CLOSE: panel->close(); return 0;
         case WM_DESTROY: panel->destroy(); PostQuitMessage(0); return 0;

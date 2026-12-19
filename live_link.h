@@ -17,18 +17,25 @@ struct LinkView {
     bool inProgress = false;
     std::wstring message;
     std::wstring lastTrial;
+    int target = 0;
 };
+
+bool isGameForeground(DWORD pid);
+bool requestNavigationMap(DWORD pid);
 
 class LiveLink {
 public:
-    LiveLink(const std::filesystem::path& directory, LinkRole role);
+    using MapCommand = bool (*)(DWORD);
+    using ForegroundCheck = bool (*)(DWORD);
+    LiveLink(const std::filesystem::path& directory, LinkRole role, MapCommand mapCommand = requestNavigationMap,
+             ForegroundCheck foregroundCheck = isGameForeground);
     const LinkView& view() const { return view_; }
     void tick(LiveSession& session);
-    void toggle(LiveSession& session);
+    void toggle(LiveSession& session, int scale = static_cast<int>(trialScale));
     void disconnect(LiveSession& session);
 
 private:
-    enum Phase { waiting, ready, offered, armed, committed, confirmed, running };
+    enum Phase { waiting, ready, preparingMap, mapReady, offered, armed, committed, confirmed, running };
     using Clock = std::chrono::steady_clock;
     struct Frame {
         std::uint64_t sender = 0;
@@ -39,6 +46,7 @@ private:
         std::int64_t sent = 0;
         std::int64_t offerEcho = 0;
         std::int64_t lead = 0;
+        int target = 0;
     };
 
     static std::int64_t utcMilliseconds();
@@ -48,22 +56,31 @@ private:
     void publish();
     void setPhase(Phase phase);
     void advance(LiveSession& session, const std::optional<Frame>& peer, Clock::time_point now);
-    void begin(LiveSession& session);
+    void begin(LiveSession& session, int scale);
+    void arm(LiveSession& session, const Frame& peer);
+    bool prepareMap(LiveSession& session, Clock::time_point now);
     void reset(LiveSession& session, const char* event);
     void event(LiveSession& session, const char* name) const;
     void updateView(const LiveState& local, const std::optional<Frame>& peer);
 
     LinkRole role_;
+    MapCommand mapCommand_;
+    ForegroundCheck foregroundCheck_;
     std::filesystem::path ownFile_;
     std::filesystem::path peerFile_;
     std::filesystem::path temporaryFile_;
     Handle slot_;
     Frame own_;
+    std::uint64_t lastMapSender_ = 0;
+    std::int64_t lastMapStart_ = 0;
     LinkView view_;
     std::optional<Frame> lastPeerFrame_;
     Clock::time_point lastPeerUpdate_{};
     Clock::time_point lastSent_{};
     Clock::time_point deadline_{};
+    Clock::time_point mapDeadline_{};
+    Clock::time_point mapKeySent_{};
+    Clock::time_point allowedSince_{};
     std::chrono::milliseconds estimatedPathDelay_{};
     bool appliedDuringTrial_ = false;
     bool dirty_ = true;

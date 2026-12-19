@@ -12,6 +12,10 @@ namespace sh3 {
 
 inline constexpr float normalScale = 1.0f;
 inline constexpr float trialScale = 2.0f;
+inline constexpr int fastScale = 512;
+inline constexpr int maxScale = 1024;
+constexpr bool supportedScale(int scale) { return scale == trialScale || scale == fastScale || scale == maxScale; }
+constexpr bool highScale(int scale) { return scale == fastScale || scale == maxScale; }
 inline constexpr DWORD writeAccess = PROCESS_VM_WRITE | PROCESS_VM_OPERATION;
 
 class Handle {
@@ -32,6 +36,7 @@ struct ScaleFields {
     float previousLimit;
     float scaleLimit;
 };
+bool allowsScale(const ScaleFields& fields, float scale);
 
 class TimeClient {
 public:
@@ -45,7 +50,7 @@ public:
 
 private:
     bool writeSelectedScale(float scale) const;
-    friend bool restoreNormalScale(const TimeClient&);
+    friend bool restoreNormalScale(const TimeClient&, float);
     friend class ScaleOverride;
 
     Handle process_;
@@ -64,7 +69,7 @@ private:
 
 class ScaleOverride {
 public:
-    explicit ScaleOverride(const TimeClient& client) : client_(client) {}
+    explicit ScaleOverride(const TimeClient& client, float scale = trialScale) : client_(client), scale_(scale) {}
     ~ScaleOverride();
     ScaleOverride(const ScaleOverride&) = delete;
     ScaleOverride& operator=(const ScaleOverride&) = delete;
@@ -74,12 +79,13 @@ public:
 
 private:
     const TimeClient& client_;
+    const float scale_;
     bool armed_ = false;
 };
 
 std::vector<DWORD> gameProcesses();
 void requireGame(DWORD pid, const std::vector<DWORD>& ids);
-bool restoreNormalScale(const TimeClient& client);
-void requireStableNormal(const TimeClient& client, ScaleFields& fields);
+bool restoreNormalScale(const TimeClient& client, float scale = trialScale);
+void requireStableNormal(const TimeClient& client, ScaleFields& fields, float scale = trialScale);
 
 } // namespace sh3

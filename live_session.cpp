@@ -65,7 +65,7 @@ void LiveSession::connect(DWORD pid) {
     }
     journal_ << "\xEF\xBB\xBF"
              << "wall_utc_ms,elapsed_ms,role,pid,selected_scale,applied_scale,scale_limit,"
-                "game_time_gmt,event,detail\r\n";
+                "game_time_gmt,event,detail,completed_limit\r\n";
     started_ = std::chrono::steady_clock::now();
     state_.pid = pid;
     state_.recording = true;
@@ -114,6 +114,11 @@ void LiveSession::sample(bool allowClockSearch) {
     updateAvailability();
 }
 
+bool LiveSession::scaleAllowed(int scale) const {
+    ScaleFields fields{};
+    return client_ && client_->readScale(fields) && allowsScale(fields, static_cast<float>(scale));
+}
+
 void LiveSession::updateAvailability() {
     state_.canEnable = state_.recording && !state_.missionTime.empty() && state_.scale &&
                        state_.scale->selectedScale == normalScale &&
@@ -139,50 +144,52 @@ void LiveSession::tick() {
     // even while a new scene is still getting its calendar controller.
     ScaleFields current{};
     const bool readable = client_->readScale(current);
-    if (override_ && (!readable || current.selectedScale != trialScale ||
-                      current.scaleLimit < trialScale)) {
+    const auto target = static_cast<float>(state_.target);
+    if (override_ && (!readable || current.selectedScale != target || !allowsScale(current, target))) {
         stopAcceleration();
         sample();
         state_.message = L"Игра изменила множитель или ограничила ускорение.";
         record("game_changed_scale");
     } else {
         sample();
-        if (override_ && !appliedLogged_ && state_.scale && state_.scale->appliedScale == trialScale) {
+        if (override_ && !appliedLogged_ && state_.scale && state_.scale->appliedScale == target) {
             appliedLogged_ = true;
-            state_.message = L"SH3 применила ×2. Запись продолжается.";
-            record("applied_2x");
+            state_.message = L"SH3 применила ×" + std::to_wstring(state_.target) + L". Запись продолжается.";
+            record(("applied_" + std::to_string(state_.target) + "x").c_str());
         }
     }
     record("sample");
 }
 
-void LiveSession::setAcceleration(bool enable) {
-    if (enable == override_.has_value()) {
+void LiveSession::setAcceleration(int scale) {
+    if (scale == state_.target) {
         return;
     }
-    if (!enable) {
+    if (scale == normalScale) {
+        const auto previous = state_.target;
         stopAcceleration();
         awaitingNormal_ = true;
         sample(false);
         state_.message = L"Запрошен возврат к ×1. Запись продолжается.";
-        record("disabled_2x");
+        record(("disabled_" + std::to_string(previous) + "x").c_str());
         return;
     }
-    if (!state_.canEnable || !client_) {
+    if (!supportedScale(scale) || !state_.canEnable || !client_ || override_) {
         throw std::runtime_error("Time acceleration is unavailable in this state.");
     }
     ScaleFields verified{};
-    requireStableNormal(*client_, verified);
+    requireStableNormal(*client_, verified, static_cast<float>(scale));
     state_.scale = verified;
     writeSlot_.emplace(client_->pid);
-    override_.emplace(*client_);
-    record("enable_requested");
+    override_.emplace(*client_, static_cast<float>(scale));
+    record("enable_requested", "target=" + std::to_string(scale));
     override_->apply();
     state_.accelerated = true;
+    state_.target = scale;
     appliedLogged_ = false;
-    state_.message = L"Отправлено ×2. Ожидание применения.";
+    state_.message = L"Отправлено ×" + std::to_wstring(scale) + L". Ожидание применения.";
     sample(false);
-    record("enabled_2x");
+    record(("enabled_" + std::to_string(scale) + "x").c_str());
 }
 
 void LiveSession::recordEvent(const char* event, const std::string& detail) {
@@ -198,6 +205,7 @@ void LiveSession::stopAcceleration() {
     override_.reset();
     writeSlot_.reset();
     state_.accelerated = false;
+    state_.target = 1;
     appliedLogged_ = false;
 }
 
@@ -251,6 +259,10 @@ void LiveSession::record(const char* event, const std::string& detail) {
     }
     journal_ << ',' << state_.missionTime << ',' << event << ',';
     csvText(journal_, detail);
+    journal_ << ',';
+    if (state_.scale) {
+        journal_ << state_.scale->previousLimit;
+    }
     journal_ << "\r\n" << std::flush;
     if (!journal_) {
         state_.recording = false;

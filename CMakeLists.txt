@@ -12,7 +12,7 @@ add_executable(sh3_probe probe.cpp)
 target_link_libraries(sh3_probe PRIVATE sh3_time)
 
 add_executable(sh3_panel WIN32 panel.cpp live_session.cpp live_link.cpp)
-set_target_properties(sh3_panel PROPERTIES OUTPUT_NAME sh3_sync_panel_v2)
+set_target_properties(sh3_panel PROPERTIES OUTPUT_NAME sh3_sync_panel_v3)
 target_compile_definitions(sh3_panel PRIVATE UNICODE _UNICODE)
 target_link_libraries(sh3_panel PRIVATE sh3_time shell32 comctl32)
 

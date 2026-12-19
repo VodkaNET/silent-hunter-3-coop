@@ -4,6 +4,7 @@
 
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 
 namespace sh3 {
 namespace {
@@ -15,6 +16,9 @@ constexpr auto applyGrace = 800ms;
 constexpr auto heartbeatLifetime = 1100ms;
 constexpr auto startHeartbeatLifetime = 450ms;
 constexpr auto maxRoundTrip = 500ms;
+constexpr auto mapPrepareTimeout = 8s;
+constexpr auto mapStability = 400ms;
+constexpr auto fastHeartbeatLifetime = 480ms;
 
 std::uint64_t instanceId() {
     FILETIME time{};
@@ -33,10 +37,38 @@ HANDLE lockRole(const std::filesystem::path& path) {
 
 } // namespace
 
-LiveLink::LiveLink(const std::filesystem::path& directory, LinkRole role)
-    : role_(role),
-      ownFile_(directory / (role == LinkRole::host ? L"host-v2.state" : L"guest-v2.state")),
-      peerFile_(directory / (role == LinkRole::host ? L"guest-v2.state" : L"host-v2.state")),
+bool isGameForeground(DWORD pid) {
+    DWORD foregroundPid = 0;
+    GetWindowThreadProcessId(GetForegroundWindow(), &foregroundPid);
+    return pid && pid == foregroundPid;
+}
+
+bool requestNavigationMap(DWORD pid) {
+    if (!isGameForeground(pid)) {
+        return false;
+    }
+    for (const int key : {VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN, VK_F5}) {
+        if (GetAsyncKeyState(key) & 0x8000) {
+            return false;
+        }
+    }
+    INPUT input{};
+    input.type = INPUT_KEYBOARD;
+    input.ki.wVk = VK_F5;
+    if (!isGameForeground(pid) || SendInput(1, &input, sizeof(input)) != 1) {
+        return false;
+    }
+    // Keep the key down across a game input poll.
+    Sleep(60);
+    input.ki.dwFlags = KEYEVENTF_KEYUP;
+    return SendInput(1, &input, sizeof(input)) == 1;
+}
+
+LiveLink::LiveLink(const std::filesystem::path& directory, LinkRole role, MapCommand mapCommand,
+                   ForegroundCheck foregroundCheck)
+    : role_(role), mapCommand_(mapCommand), foregroundCheck_(foregroundCheck),
+      ownFile_(directory / (role == LinkRole::host ? L"host-v3.state" : L"guest-v3.state")),
+      peerFile_(directory / (role == LinkRole::host ? L"guest-v3.state" : L"host-v3.state")),
       temporaryFile_(ownFile_.wstring() + L".new"),
       slot_(lockRole(directory / (role == LinkRole::host ? L"host.state.lock" : L"guest.state.lock"))) {
     own_.sender = instanceId();
@@ -68,11 +100,12 @@ std::optional<LiveLink::Frame> LiveLink::readPeerFile() const {
     Frame frame;
     int phase = 0;
     if (!(inputFrame >> version >> frame.sender >> frame.recipient >> frame.sequence >> frame.start >>
-          phase >> frame.sent >> frame.offerEcho >> frame.lead) ||
-        version != "sh3-live-2" || !frame.sender || !frame.sequence || phase < waiting || phase > running ||
+          phase >> frame.sent >> frame.offerEcho >> frame.lead >> frame.target) ||
+        version != "sh3-live-3" || !frame.sender || !frame.sequence || phase < waiting || phase > running ||
         frame.sent < 0 || frame.offerEcho < 0 || frame.lead > startLead.count() ||
-        (phase >= offered && (!frame.recipient || frame.start <= 0)) ||
-        (phase < offered && (frame.recipient || frame.start))) {
+        (phase >= preparingMap && (!frame.recipient || frame.start <= 0 || !supportedScale(frame.target))) ||
+        (phase < preparingMap && (frame.recipient || frame.start || frame.target)) ||
+        ((phase == preparingMap || phase == mapReady) && !highScale(frame.target))) {
         return {};
     }
     frame.phase = static_cast<Phase>(phase);
@@ -90,7 +123,8 @@ std::optional<LiveLink::Frame> LiveLink::readPeer() {
         }
     }
     // A snapshot must advance locally before it can establish or renew liveness.
-    if (lastPeerUpdate_ != Clock::time_point{} && Clock::now() - lastPeerUpdate_ <= heartbeatLifetime) {
+    const auto lifetime = highScale(own_.target) && own_.phase >= offered ? fastHeartbeatLifetime : heartbeatLifetime;
+    if (lastPeerUpdate_ != Clock::time_point{} && Clock::now() - lastPeerUpdate_ <= lifetime) {
         return lastPeerFrame_;
     }
     return {};
@@ -98,7 +132,8 @@ std::optional<LiveLink::Frame> LiveLink::readPeer() {
 
 void LiveLink::publish() {
     const auto steady = Clock::now();
-    if (!dirty_ && steady - lastSent_ < 180ms) {
+    const auto interval = highScale(own_.target) ? 90ms : 180ms;
+    if (!dirty_ && steady - lastSent_ < interval) {
         return;
     }
     const auto lead = own_.phase == offered || own_.phase == committed
@@ -106,9 +141,9 @@ void LiveLink::publish() {
                       estimatedPathDelay_
                     : 0ms;
     std::ostringstream data;
-    data << "sh3-live-2 " << own_.sender << ' ' << own_.recipient << ' ' << ++own_.sequence << ' '
+    data << "sh3-live-3 " << own_.sender << ' ' << own_.recipient << ' ' << ++own_.sequence << ' '
          << own_.start << ' ' << static_cast<int>(own_.phase) << ' ' << tickMilliseconds(steady) << ' '
-         << own_.offerEcho << ' ' << lead.count() << '\n';
+         << own_.offerEcho << ' ' << lead.count() << ' ' << own_.target << '\n';
     const auto bytes = data.str();
     const HANDLE output = CreateFileW(temporaryFile_.c_str(), GENERIC_WRITE, 0, nullptr,
                                       CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -140,49 +175,67 @@ void LiveLink::setPhase(Phase phase) {
 }
 
 void LiveLink::event(LiveSession& session, const char* name) const {
-    session.recordEvent(name, "start_utc_ms=" + std::to_string(own_.start));
+    session.recordEvent(name, "start_utc_ms=" + std::to_string(own_.start) + " target=" + std::to_string(own_.target));
 }
 
 void LiveLink::reset(LiveSession& session, const char* eventName) {
     const auto start = own_.start;
+    const auto target = own_.target;
     const bool requested = own_.phase == running;
     own_.recipient = 0;
     own_.start = 0;
     own_.offerEcho = 0;
+    own_.target = 0;
+    mapKeySent_ = {};
+    allowedSince_ = {};
     estimatedPathDelay_ = 0ms;
     setPhase(waiting);
-    session.setAcceleration(false);
+    session.setAcceleration(1);
     if (start) {
         const auto& scale = session.state().scale;
-        const bool reachedTwo = appliedDuringTrial_ || (requested && scale && scale->appliedScale == trialScale);
-        view_.lastTrial = reachedTwo ? L"Последний замер: эта игра применила ×2." :
-                          L"Последний замер: ×2 в этой игре не подтверждено.";
-        session.recordEvent(eventName, "start_utc_ms=" + std::to_string(start));
+        const bool reached = appliedDuringTrial_ || (requested && scale && scale->appliedScale == target);
+        const auto scaleLabel = L"×" + std::to_wstring(target);
+        view_.lastTrial = reached ? L"Последний замер: эта игра применила " + scaleLabel + L"." :
+                          L"Последний замер: игра не подтвердила " + scaleLabel + L".";
+        const std::string_view reason(eventName);
+        if (reason == "sync_map_input_timeout") {
+            view_.lastTrial = L"F5 не отправлен. Верните фокус игре и повторите.";
+        } else if (reason == "sync_map_limit_timeout") {
+            view_.lastTrial = L"Штатный предел в этой игре не разрешил " + scaleLabel + L".";
+        }
+        session.recordEvent(eventName, "start_utc_ms=" + std::to_string(start) + " target=" + std::to_string(target));
     }
     appliedDuringTrial_ = false;
 }
 
-void LiveLink::begin(LiveSession& session) {
+void LiveLink::begin(LiveSession& session, int scale) {
     const auto peer = readPeer();
-    if (session.state().canEnable && peer && peer->phase == ready && !writeFailed_) {
+    if (supportedScale(scale) && session.state().canEnable && peer && peer->phase == ready && !writeFailed_) {
         own_.recipient = peer->sender;
         own_.start = utcMilliseconds() + startLead.count();
-        deadline_ = Clock::now() + startLead;
-        setPhase(offered);
-        event(session, "sync_start_requested");
+        own_.target = scale;
+        if (highScale(scale)) {
+            mapDeadline_ = Clock::now() + mapPrepareTimeout;
+            setPhase(preparingMap);
+            event(session, "sync_map_requested");
+        } else {
+            deadline_ = Clock::now() + startLead;
+            setPhase(offered);
+            event(session, "sync_start_requested");
+        }
         publish();
     }
 }
 
-void LiveLink::toggle(LiveSession& session) {
+void LiveLink::toggle(LiveSession& session, int scale) {
     if (role_ != LinkRole::host) {
         return;
     }
-    if (own_.phase >= offered || session.state().accelerated) {
+    if (own_.phase >= preparingMap || session.state().accelerated) {
         reset(session, "sync_stopped_by_host");
         publish();
     } else {
-        begin(session);
+        begin(session, scale);
     }
 }
 
@@ -191,21 +244,54 @@ void LiveLink::disconnect(LiveSession& session) {
     publish();
 }
 
+void LiveLink::arm(LiveSession& session, const Frame& peer) {
+    own_.offerEcho = peer.sent;
+    deadline_ = lastPeerUpdate_ + std::chrono::milliseconds(peer.lead);
+    setPhase(armed);
+    event(session, "sync_armed");
+}
+
+bool LiveLink::prepareMap(LiveSession& session, Clock::time_point now) {
+    if (mapKeySent_ == Clock::time_point{}) {
+        if (mapCommand_(session.state().pid)) {
+            mapKeySent_ = Clock::now();
+            event(session, "sync_map_key_sent");
+        }
+        return false;
+    }
+    if (!session.scaleAllowed(own_.target)) {
+        allowedSince_ = {};
+        return false;
+    }
+    if (allowedSince_ == Clock::time_point{}) {
+        allowedSince_ = now;
+    }
+    return now - allowedSince_ >= mapStability;
+}
+
 void LiveLink::advance(LiveSession& session, const std::optional<Frame>& peer, Clock::time_point now) {
     const auto& local = session.state();
-    if (own_.phase < offered) {
+    if (own_.phase < preparingMap) {
         if (local.accelerated) {
-            session.setAcceleration(false);
+            session.setAcceleration(1);
         }
         setPhase(local.canEnable ? ready : waiting);
-        if (role_ == LinkRole::guest && own_.phase == ready && peer && peer->phase == offered &&
-            peer->recipient == own_.sender && peer->lead > handshakeMargin.count()) {
+        if (role_ == LinkRole::guest && own_.phase == ready && peer && peer->recipient == own_.sender &&
+            ((peer->phase == preparingMap && (peer->start != lastMapStart_ || peer->sender != lastMapSender_)) ||
+             (peer->phase == offered && peer->target == trialScale &&
+             peer->lead > handshakeMargin.count()))) {
             own_.recipient = peer->sender;
             own_.start = peer->start;
-            own_.offerEcho = peer->sent;
-            deadline_ = lastPeerUpdate_ + std::chrono::milliseconds(peer->lead);
-            setPhase(armed);
-            event(session, "sync_armed");
+            own_.target = peer->target;
+            if (peer->phase == preparingMap) {
+                lastMapSender_ = peer->sender;
+                lastMapStart_ = peer->start;
+                mapDeadline_ = now + mapPrepareTimeout;
+                setPhase(preparingMap);
+                event(session, "sync_map_requested");
+            } else {
+                arm(session, *peer);
+            }
         }
         return;
     }
@@ -214,11 +300,41 @@ void LiveLink::advance(LiveSession& session, const std::optional<Frame>& peer, C
         reset(session, "sync_peer_lost");
         return;
     }
-    const bool paired = peer->recipient == own_.sender && peer->start == own_.start;
-    const bool atTwo = local.scale && local.scale->appliedScale == trialScale;
+    const bool paired = peer->recipient == own_.sender && peer->start == own_.start && peer->target == own_.target;
+    const bool fast = highScale(own_.target);
+    if (fast && mapKeySent_ != Clock::time_point{} && !foregroundCheck_(local.pid)) {
+        reset(session, "sync_game_focus_lost");
+        return;
+    }
+    if (own_.phase == preparingMap || own_.phase == mapReady) {
+        if (now >= mapDeadline_) {
+            reset(session, mapKeySent_ == Clock::time_point{} ? "sync_map_input_timeout" : "sync_map_limit_timeout");
+        } else if (!local.canEnable || (!paired && !(role_ == LinkRole::host && peer->phase == ready))) {
+            reset(session, "sync_map_cancelled");
+        } else if (prepareMap(session, now)) {
+            if (role_ == LinkRole::host && paired && peer->phase == mapReady) {
+                deadline_ = now + startLead;
+                setPhase(offered);
+                event(session, "sync_start_requested");
+            } else if (role_ == LinkRole::guest && own_.phase == preparingMap) {
+                setPhase(mapReady);
+                event(session, "sync_map_limit_ready");
+            } else if (role_ == LinkRole::guest && peer->phase == offered && peer->lead > handshakeMargin.count()) {
+                arm(session, *peer);
+            }
+        } else if (own_.phase == mapReady) {
+            reset(session, "sync_map_limit_changed");
+        }
+        return;
+    }
+    if (fast && !session.scaleAllowed(own_.target)) {
+        reset(session, "sync_map_limit_changed");
+        return;
+    }
+    const bool applied = local.scale && local.scale->appliedScale == own_.target;
     if (own_.phase == running) {
-        appliedDuringTrial_ = appliedDuringTrial_ || atTwo;
-        if (!local.accelerated || (now >= deadline_ + applyGrace && !atTwo)) {
+        appliedDuringTrial_ = appliedDuringTrial_ || applied;
+        if (!local.accelerated || (now >= deadline_ + applyGrace && !applied)) {
             reset(session, "sync_local_scale_changed");
         } else if (!paired || (peer->phase != running &&
                    (now >= deadline_ + applyGrace || (peer->phase != confirmed && peer->phase != committed)))) {
@@ -283,21 +399,25 @@ void LiveLink::advance(LiveSession& session, const std::optional<Frame>& peer, C
         reset(session, "sync_start_timeout");
         return;
     }
-    session.setAcceleration(true);
+    session.setAcceleration(own_.target);
     setPhase(running);
     event(session, "sync_started");
 }
 
 void LiveLink::updateView(const LiveState& local, const std::optional<Frame>& peer) {
-    view_.inProgress = own_.phase >= offered || local.accelerated;
+    view_.inProgress = own_.phase >= preparingMap || local.accelerated;
+    view_.target = own_.target;
     view_.canStart = role_ == LinkRole::host && !view_.inProgress && local.canEnable &&
                      peer && peer->phase == ready && !writeFailed_;
     const bool guest = role_ == LinkRole::guest;
     if (writeFailed_) {
         view_.message = L"Общая папка недоступна для записи.";
     } else if (own_.phase == running) {
-        view_.message = peer && peer->phase == running ? L"Обе панели отправили ×2. Запись продолжается." :
+        view_.message = peer && peer->phase == running ? L"Обе панели отправили ×" + std::to_wstring(own_.target) + L"." :
                         L"Ожидание запуска второго клиента…";
+    } else if (own_.phase == preparingMap || own_.phase == mapReady) {
+        view_.message = mapKeySent_ == Clock::time_point{} ? L"Для перехода на карту держите SH3 в фокусе." :
+                        L"Ожидание штатного разрешения ×" + std::to_wstring(own_.target) + L" у обеих игр.";
     } else if (view_.inProgress) {
         view_.message = L"Согласование общего старта…";
     } else if (!peer) {
@@ -306,14 +426,14 @@ void LiveLink::updateView(const LiveState& local, const std::optional<Frame>& pe
         view_.message = guest ? L"Обе игры должны быть в миссии на ×1." :
                         L"Гость подключён. Ожидание ×1 в обеих играх.";
     } else {
-        view_.message = guest ? L"Готово. Управление с панели хоста." : L"Обе игры готовы к синхронному ×2.";
+        view_.message = guest ? L"Готово. Управление у хоста." : L"Обе игры готовы к синхронному запуску.";
     }
 }
 
 void LiveLink::tick(LiveSession& session) {
     const auto peer = readPeer();
     const auto now = Clock::now();
-    if (writeFailed_ && own_.phase >= offered && now - lastSent_ >= 650ms) {
+    if (writeFailed_ && own_.phase >= preparingMap && now - lastSent_ >= 650ms) {
         reset(session, "sync_shared_folder_unavailable");
     } else {
         advance(session, peer, now);

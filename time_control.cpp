@@ -129,6 +129,12 @@ bool TimeClient::readScale(ScaleFields& fields) const {
            std::isfinite(fields.scaleLimit) && fields.scaleLimit >= 0;
 }
 
+bool allowsScale(const ScaleFields& fields, float scale) {
+    // Utils.dll copies the evaluated cap here before resetting scaleLimit for the next update.
+    return fields.scaleLimit >= scale &&
+           (scale <= trialScale || (std::isfinite(fields.previousLimit) && fields.previousLimit >= scale));
+}
+
 bool TimeClient::writeSelectedScale(float scale) const {
     SIZE_T written = 0;
     return WriteProcessMemory(process_.get(), reinterpret_cast<void*>(manager_ + selectedScaleOffset),
@@ -150,7 +156,7 @@ WriteSlot::WriteSlot(DWORD pid)
 
 WriteSlot::~WriteSlot() { ReleaseMutex(mutex_.get()); }
 
-bool restoreNormalScale(const TimeClient& client) {
+bool restoreNormalScale(const TimeClient& client, float scale) {
     if (client.exited()) {
         return true;
     }
@@ -159,20 +165,21 @@ bool restoreNormalScale(const TimeClient& client) {
     if (!readMemory(client.process_.get(), client.manager_ + selectedScaleOffset, selected)) {
         return false;
     }
-    return selected != trialScale || client.writeSelectedScale(normalScale);
+    const bool owned = selected == scale || (scale > trialScale && selected > normalScale && selected <= scale);
+    return !owned || client.writeSelectedScale(normalScale);
 }
 
 ScaleOverride::~ScaleOverride() { restore(); }
 
 void ScaleOverride::apply() {
     armed_ = true;
-    if (!client_.writeSelectedScale(trialScale)) {
+    if (!client_.writeSelectedScale(scale_)) {
         throw std::runtime_error("Could not write the selected time scale.");
     }
 }
 
 bool ScaleOverride::restore() {
-    if (armed_ && !restoreNormalScale(client_)) {
+    if (armed_ && !restoreNormalScale(client_, scale_)) {
         return false;
     }
     armed_ = false;
@@ -196,10 +203,10 @@ std::vector<DWORD> gameProcesses() {
     return ids;
 }
 
-void requireStableNormal(const TimeClient& client, ScaleFields& fields) {
+void requireStableNormal(const TimeClient& client, ScaleFields& fields, float scale) {
     if (!client.readScale(fields) || fields.selectedScale != normalScale ||
-        fields.appliedScale != normalScale || fields.scaleLimit < trialScale) {
-        throw std::runtime_error("Start at a stable 1x in the mission with a limit of at least 2x.");
+        fields.appliedScale != normalScale || !allowsScale(fields, scale)) {
+        throw std::runtime_error("Start at a stable 1x with the requested scale allowed by the game.");
     }
 }
 

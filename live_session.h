@@ -15,6 +15,7 @@ struct LiveState {
     bool accelerated = false;
     bool recording = false;
     bool canEnable = false;
+    int target = 1;
     std::optional<ScaleFields> scale;
     std::string missionTime;
     std::wstring message = L"Запусти SH3 и открой миссию.";
@@ -29,7 +30,8 @@ public:
     void connect(DWORD pid);
     void disconnect();
     void tick();
-    void setAcceleration(bool enable);
+    void setAcceleration(int scale);
+    bool scaleAllowed(int scale) const;
     void mark(const std::wstring& text);
     void recordEvent(const char* event, const std::string& detail);
     void reportFailure(const std::string& message);
