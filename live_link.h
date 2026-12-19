@@ -1,0 +1,73 @@
+#pragma once
+
+#include "live_session.h"
+
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <optional>
+#include <string>
+
+namespace sh3 {
+
+enum class LinkRole { host, guest };
+
+struct LinkView {
+    bool canStart = false;
+    bool inProgress = false;
+    std::wstring message;
+    std::wstring lastTrial;
+};
+
+class LiveLink {
+public:
+    LiveLink(const std::filesystem::path& directory, LinkRole role);
+    const LinkView& view() const { return view_; }
+    void tick(LiveSession& session);
+    void toggle(LiveSession& session);
+    void disconnect(LiveSession& session);
+
+private:
+    enum Phase { waiting, ready, offered, armed, committed, confirmed, running };
+    using Clock = std::chrono::steady_clock;
+    struct Frame {
+        std::uint64_t sender = 0;
+        std::uint64_t recipient = 0;
+        std::uint64_t sequence = 0;
+        std::int64_t start = 0;
+        Phase phase = waiting;
+        std::int64_t sent = 0;
+        std::int64_t offerEcho = 0;
+        std::int64_t lead = 0;
+    };
+
+    static std::int64_t utcMilliseconds();
+    static std::int64_t tickMilliseconds(Clock::time_point now);
+    std::optional<Frame> readPeerFile() const;
+    std::optional<Frame> readPeer();
+    void publish();
+    void setPhase(Phase phase);
+    void advance(LiveSession& session, const std::optional<Frame>& peer, Clock::time_point now);
+    void begin(LiveSession& session);
+    void reset(LiveSession& session, const char* event);
+    void event(LiveSession& session, const char* name) const;
+    void updateView(const LiveState& local, const std::optional<Frame>& peer);
+
+    LinkRole role_;
+    std::filesystem::path ownFile_;
+    std::filesystem::path peerFile_;
+    std::filesystem::path temporaryFile_;
+    Handle slot_;
+    Frame own_;
+    LinkView view_;
+    std::optional<Frame> lastPeerFrame_;
+    Clock::time_point lastPeerUpdate_{};
+    Clock::time_point lastSent_{};
+    Clock::time_point deadline_{};
+    std::chrono::milliseconds estimatedPathDelay_{};
+    bool appliedDuringTrial_ = false;
+    bool dirty_ = true;
+    bool writeFailed_ = false;
+};
+
+} // namespace sh3

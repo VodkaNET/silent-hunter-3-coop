@@ -6,7 +6,7 @@
 
 #pragma comment(linker, "/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 
-#include "live_session.h"
+#include "live_link.h"
 
 #include <algorithm>
 #include <chrono>
@@ -28,7 +28,7 @@ using namespace std::chrono_literals;
 constexpr UINT timerId = 1;
 constexpr int toggleHotkey = 1;
 constexpr int clientWidth = 740;
-constexpr int clientHeight = 440;
+constexpr int clientHeight = 498;
 constexpr COLORREF background = RGB(246, 248, 251);
 constexpr COLORREF card = RGB(255, 255, 255);
 constexpr COLORREF foreground = RGB(19, 34, 57);
@@ -36,6 +36,12 @@ constexpr COLORREF secondary = RGB(71, 87, 107);
 constexpr COLORREF accent = RGB(11, 89, 169);
 
 enum class Action { attach, toggle, mark, close };
+
+struct PanelSettings {
+    std::filesystem::path logs;
+    std::filesystem::path shared;
+    sh3::LinkRole role = sh3::LinkRole::host;
+};
 
 struct Command {
     Action action;
@@ -45,14 +51,20 @@ struct Command {
 
 struct View {
     sh3::LiveState live;
+    sh3::LinkView link;
     bool pending = false;
     bool stopped = false;
 };
 
 class Controller {
 public:
-    explicit Controller(const std::filesystem::path& directory)
-        : session_(directory), thread_([this] { run(); }) {}
+    explicit Controller(const PanelSettings& settings)
+        : session_(settings.logs, settings.role == sh3::LinkRole::guest) {
+        if (!settings.shared.empty()) {
+            link_.emplace(settings.shared, settings.role);
+        }
+        thread_ = std::thread([this] { run(); });
+    }
 
     ~Controller() {
         {
@@ -82,15 +94,24 @@ public:
     }
 
 private:
+    void disconnect() {
+        if (link_) {
+            link_->disconnect(session_);
+        }
+        session_.disconnect();
+    }
+
     void run() {
+        auto nextSample = std::chrono::steady_clock::now();
         for (;;) {
             std::optional<Command> command;
             {
                 std::unique_lock lock(mutex_);
-                changed_.wait_for(lock, 250ms, [this] { return command_.has_value() || shutdown_; });
+                changed_.wait_for(lock, link_ ? 45ms : 250ms,
+                                  [this] { return command_.has_value() || shutdown_; });
                 if (shutdown_) {
                     lock.unlock();
-                    try { session_.disconnect(); } catch (const std::exception&) {}
+                    try { disconnect(); } catch (const std::exception&) {}
                     return;
                 }
                 command.swap(command_);
@@ -100,21 +121,42 @@ private:
             try {
                 if (command) {
                     switch (command->action) {
-                    case Action::attach: session_.connect(command->pid); break;
-                    case Action::toggle: session_.toggle(); break;
+                    case Action::attach:
+                        disconnect();
+                        session_.connect(command->pid);
+                        break;
+                    case Action::toggle:
+                        if (link_) {
+                            link_->toggle(session_);
+                        } else {
+                            session_.setAcceleration(!session_.state().accelerated);
+                        }
+                        break;
                     case Action::mark: session_.mark(command->note); break;
-                    case Action::close: session_.disconnect(); stopped = true; break;
+                    case Action::close: disconnect(); stopped = true; break;
                     }
-                } else {
+                }
+                const auto now = std::chrono::steady_clock::now();
+                if (!stopped && now >= nextSample) {
                     session_.tick();
+                    nextSample = now + 250ms;
+                }
+                if (!stopped && link_) {
+                    link_->tick(session_);
                 }
             } catch (const std::exception& error) {
+                if (link_) {
+                    try { link_->disconnect(session_); } catch (const std::exception&) {}
+                }
                 session_.reportFailure(error.what());
             }
 
             {
                 std::lock_guard lock(mutex_);
                 view_.live = session_.state();
+                if (link_) {
+                    view_.link = link_->view();
+                }
                 view_.pending = command_.has_value();
                 view_.stopped = stopped;
             }
@@ -125,6 +167,7 @@ private:
     }
 
     sh3::LiveSession session_;
+    std::optional<sh3::LiveLink> link_;
     mutable std::mutex mutex_;
     std::condition_variable changed_;
     View view_;
@@ -140,6 +183,30 @@ std::filesystem::path executableFolder() {
         throw std::runtime_error("Could not locate the panel executable.");
     }
     return std::filesystem::path(file).parent_path();
+}
+
+PanelSettings panelSettings() {
+    int count = 0;
+    auto* arguments = CommandLineToArgvW(GetCommandLineW(), &count);
+    if (!arguments) {
+        throw std::runtime_error("Could not read the panel arguments.");
+    }
+    PanelSettings result{executableFolder() / L"logs", {}, sh3::LinkRole::host};
+    if (count == 3 && (std::wcscmp(arguments[1], L"--host") == 0 ||
+                       std::wcscmp(arguments[1], L"--guest") == 0) && arguments[2][0]) {
+        result.role = std::wcscmp(arguments[1], L"--guest") == 0
+                    ? sh3::LinkRole::guest : sh3::LinkRole::host;
+        result.shared = arguments[2];
+        result.logs = result.shared / L"logs";
+    } else if (count != 1) {
+        LocalFree(arguments);
+        throw std::runtime_error("Usage: sh3_sync_panel_v2 [--host SHARED_FOLDER | --guest SHARED_FOLDER]");
+    }
+    LocalFree(arguments);
+    if (!result.shared.empty()) {
+        std::filesystem::create_directories(result.shared);
+    }
+    return result;
 }
 
 std::wstring scaleText(float scale) {
@@ -167,8 +234,9 @@ HFONT createFont(int size, int weight, UINT dpi) {
 
 class Panel {
 public:
-    explicit Panel(const std::filesystem::path& directory)
-        : directory_(directory), controller_(directory) {}
+    explicit Panel(const PanelSettings& settings)
+        : directory_(settings.logs), paired_(!settings.shared.empty()),
+          guest_(settings.role == sh3::LinkRole::guest), controller_(settings) {}
 
     ~Panel() {
         for (auto font : {normalFont_, titleFont_, valueFont_}) {
@@ -188,7 +256,7 @@ public:
         titleFont_ = createFont(29, FW_SEMIBOLD, dpi_);
         valueFont_ = createFont(25, FW_SEMIBOLD, dpi_);
         make(L"STATIC", L"Управление временем SH3", 0, 0, 24, 19, 690, 41, titleFont_);
-        make(L"STATIC", L"Процесс хоста", 0, 0, 24, 78, 118, 22);
+        make(L"STATIC", guest_ ? L"Процесс гостя" : L"Процесс хоста", 0, 0, 24, 78, 118, 22);
         processes_ = make(L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
                           0, 145, 75, 235, 190);
         make(L"BUTTON", L"Обновить список", WS_TABSTOP, refreshId, 395, 73, 145, 30);
@@ -203,23 +271,29 @@ public:
         make(L"STATIC", L"Предел менеджера", 0, 0, 535, 133, 166, 21, nullptr, true);
         limit_ = make(L"STATIC", L"—", 0, 0, 535, 155, 166, 34, valueFont_, true);
 
-        toggle_ = make(L"BUTTON", L"Включить ×2", WS_TABSTOP,
-                       toggleId, 24, 246, 204, 42);
-        shortcut_ = make(L"STATIC", L"", 0, 0, 250, 258, 462, 22);
-        status_ = make(L"STATIC", L"", 0, 0, 24, 303, 692, 35);
+        if (!guest_) {
+            toggle_ = make(L"BUTTON", L"Включить ×2", WS_TABSTOP,
+                           toggleId, 24, 246, 204, 42);
+            shortcut_ = make(L"STATIC", L"", 0, 0, 250, 258, 462, 22);
+            hotkey_ = RegisterHotKey(window_, toggleHotkey, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_F8) != FALSE;
+            setText(shortcut_, hotkey_ ? L"Ctrl + Shift + F8 во время записи" : L"Управление кнопкой");
+        }
+        if (paired_) {
+            linkStatus_ = make(L"STATIC", L"", 0, 0, 24, guest_ ? 258 : 300, 692, 23);
+            trialStatus_ = make(L"STATIC", L"", 0, 0, 24, 326, 692, 23);
+        }
+        status_ = make(L"STATIC", L"", 0, 0, 24, 357, 692, 35);
 
-        make(L"STATIC", L"Пометка", 0, 0, 24, 353, 80, 22);
+        make(L"STATIC", L"Пометка", 0, 0, 24, 411, 80, 22);
         note_ = make(L"EDIT", L"", WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL,
-                     noteId, 107, 348, 428, 31);
+                     noteId, 107, 406, 428, 31);
         SendMessageW(note_, EM_SETLIMITTEXT, 240, 0);
         SendMessageW(note_, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(L"Например, момент выстрела"));
         noteButton_ = make(L"BUTTON", L"Записать пометку", WS_TABSTOP, markId,
-                           550, 347, 166, 32);
-        journal_ = make(L"STATIC", L"", SS_PATHELLIPSIS, 0, 24, 402, 492, 23);
-        folder_ = make(L"BUTTON", L"Папка журналов", WS_TABSTOP, folderId, 550, 393, 166, 32);
+                           550, 405, 166, 32);
+        journal_ = make(L"STATIC", L"", SS_PATHELLIPSIS, 0, 24, 460, 492, 23);
+        folder_ = make(L"BUTTON", L"Папка журналов", WS_TABSTOP, folderId, 550, 451, 166, 32);
 
-        hotkey_ = RegisterHotKey(window_, toggleHotkey, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_F8) != FALSE;
-        setText(shortcut_, hotkey_ ? L"Ctrl + Shift + F8 во время записи" : L"Управление кнопкой");
         refresh();
         update();
         SetTimer(window_, timerId, 150, nullptr);
@@ -265,7 +339,7 @@ public:
 
     void shortcut() {
         const auto view = controller_.view();
-        if (!closing_ && !view.pending && (view.live.accelerated || view.live.canEnable)) {
+        if (!guest_ && !closing_ && !view.pending && canToggle(view)) {
             controller_.submit({Action::toggle, 0, {}});
             update();
         }
@@ -325,11 +399,19 @@ public:
         const auto& live = view.live;
         const bool available = !closing_ && !view.pending;
         EnableWindow(attach_, available && selectedPid() != 0 && selectedPid() != live.pid);
-        EnableWindow(toggle_, available && (live.accelerated || live.canEnable));
+        if (toggle_) {
+            EnableWindow(toggle_, available && canToggle(view));
+            setText(toggle_, live.accelerated ? L"Вернуть ×1" :
+                    view.link.inProgress ? L"Отменить старт" :
+                    paired_ ? L"Включить ×2 синхронно" : L"Включить ×2");
+        }
         EnableWindow(noteButton_, available && live.recording);
         EnableWindow(note_, available && live.recording);
         EnableWindow(folder_, !live.journal.empty());
-        setText(toggle_, live.accelerated ? L"Вернуть ×1" : L"Включить ×2");
+        if (linkStatus_) {
+            setText(linkStatus_, view.link.message);
+            setText(trialStatus_, view.link.lastTrial);
+        }
         setText(applied_, live.scale ? scaleText(live.scale->appliedScale) : L"—");
         setText(limit_, live.scale ? scaleText(live.scale->scaleLimit) : L"—");
         setText(selected_, live.scale ? L"Запрошено " + scaleText(live.scale->selectedScale) : L"");
@@ -365,6 +447,11 @@ private:
 
     int px(int logical) const { return MulDiv(logical, dpi_, 96); }
 
+    bool canToggle(const View& view) const {
+        return paired_ ? view.link.inProgress || view.link.canStart
+                       : view.live.accelerated || view.live.canEnable;
+    }
+
     HWND make(const wchar_t* type, const wchar_t* label, DWORD style, int id,
               int x, int y, int width, int height, HFONT font = nullptr, bool useCard = false) {
         HWND child = CreateWindowExW(0, type, label, WS_CHILD | WS_VISIBLE | style,
@@ -393,11 +480,13 @@ private:
     }
 
     std::filesystem::path directory_;
+    bool paired_, guest_;
     Controller controller_;
     HWND window_ = nullptr;
     HWND processes_ = nullptr, attach_ = nullptr, toggle_ = nullptr, shortcut_ = nullptr;
     HWND applied_ = nullptr, selected_ = nullptr, clock_ = nullptr, date_ = nullptr, limit_ = nullptr;
-    HWND status_ = nullptr, note_ = nullptr, noteButton_ = nullptr, journal_ = nullptr, folder_ = nullptr;
+    HWND status_ = nullptr, linkStatus_ = nullptr, trialStatus_ = nullptr, note_ = nullptr, noteButton_ = nullptr;
+    HWND journal_ = nullptr, folder_ = nullptr;
     UINT dpi_ = 96;
     HFONT normalFont_ = nullptr, titleFont_ = nullptr, valueFont_ = nullptr;
     HBRUSH backgroundBrush_ = nullptr, cardBrush_ = nullptr;
@@ -439,7 +528,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE);
         INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_STANDARD_CLASSES};
         InitCommonControlsEx(&controls);
-        Panel panel(executableFolder() / L"logs");
+        const auto settings = panelSettings();
+        Panel panel(settings);
         const wchar_t* name = L"Sh3CoopTimePanel";
         WNDCLASSW definition{};
         definition.lpfnWndProc = windowProc;
@@ -455,7 +545,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
         constexpr DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
         RECT size{0, 0, MulDiv(clientWidth, dpi, 96), MulDiv(clientHeight, dpi, 96)};
         AdjustWindowRectExForDpi(&size, style, FALSE, WS_EX_CONTROLPARENT, dpi);
-        HWND window = CreateWindowExW(WS_EX_CONTROLPARENT, name, L"Silent Hunter III — панель хоста",
+        const auto title = settings.role == sh3::LinkRole::guest ? L"Silent Hunter III — панель гостя" :
+                           settings.shared.empty() ? L"Silent Hunter III — панель хоста" :
+                           L"Silent Hunter III — синхронная панель хоста";
+        HWND window = CreateWindowExW(WS_EX_CONTROLPARENT, name, title,
                                      style, CW_USEDEFAULT, CW_USEDEFAULT, size.right - size.left,
                                      size.bottom - size.top, nullptr, nullptr, instance, &panel);
         if (!window) {

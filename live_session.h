@@ -23,14 +23,15 @@ struct LiveState {
 
 class LiveSession {
 public:
-    explicit LiveSession(std::filesystem::path journalDirectory);
+    explicit LiveSession(std::filesystem::path journalDirectory, bool guest = false);
 
     const LiveState& state() const { return state_; }
     void connect(DWORD pid);
     void disconnect();
     void tick();
-    void toggle();
+    void setAcceleration(bool enable);
     void mark(const std::wstring& text);
+    void recordEvent(const char* event, const std::string& detail);
     void reportFailure(const std::string& message);
 
 private:
@@ -40,6 +41,7 @@ private:
     void record(const char* event, const std::string& detail = {});
 
     std::filesystem::path directory_;
+    const char* role_;
     LiveState state_;
     std::optional<TimeClient> client_;
     std::optional<WriteSlot> writeSlot_;
@@ -47,6 +49,7 @@ private:
     std::ofstream journal_;
     std::chrono::steady_clock::time_point started_;
     bool appliedLogged_ = false;
+    bool awaitingNormal_ = false;
 };
 
 } // namespace sh3

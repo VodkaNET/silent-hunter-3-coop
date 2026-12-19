@@ -36,18 +36,18 @@ void csvText(std::ostream& out, const std::string& text) {
     out << '"';
 }
 
-std::filesystem::path journalPath(const std::filesystem::path& directory, DWORD pid) {
+std::filesystem::path journalPath(const std::filesystem::path& directory, DWORD pid, const char* role) {
     using namespace std::chrono;
     const auto millisecondsUtc = duration_cast<milliseconds>(system_clock::now().time_since_epoch());
-    const auto file = L"host-" + std::to_wstring(millisecondsUtc.count()) + L"-" +
-                      std::to_wstring(pid) + L"-" + std::to_wstring(GetCurrentProcessId()) + L".csv";
+    const auto file = std::string(role) + "-" + std::to_string(millisecondsUtc.count()) + "-" +
+                      std::to_string(pid) + "-" + std::to_string(GetCurrentProcessId()) + ".csv";
     return directory / file;
 }
 
 } // namespace
 
-LiveSession::LiveSession(std::filesystem::path journalDirectory)
-    : directory_(std::move(journalDirectory)) {}
+LiveSession::LiveSession(std::filesystem::path journalDirectory, bool guest)
+    : directory_(std::move(journalDirectory)), role_(guest ? "guest" : "host") {}
 
 void LiveSession::connect(DWORD pid) {
     if (client_ && client_->pid == pid && state_.recording) {
@@ -57,7 +57,7 @@ void LiveSession::connect(DWORD pid) {
     requireGame(pid, gameProcesses());
     client_.emplace(pid, writeAccess, true);
     std::filesystem::create_directories(directory_);
-    state_.journal = journalPath(directory_, pid);
+    state_.journal = journalPath(directory_, pid, role_);
     journal_.clear();
     journal_.open(state_.journal, std::ios::out | std::ios::binary);
     if (!journal_) {
@@ -70,12 +70,12 @@ void LiveSession::connect(DWORD pid) {
     state_.pid = pid;
     state_.recording = true;
     sample();
-    state_.message = L"Хост подключён. Журнал записывается.";
+    state_.message = L"SH3 подключена. Журнал записывается.";
     record("connected");
 }
 
 void LiveSession::disconnect() {
-    const bool closingAtTwo = override_.has_value();
+    const bool closingAtTwo = override_.has_value() || awaitingNormal_;
     stopAcceleration();
     if (journal_.is_open()) {
         if (state_.recording) {
@@ -96,12 +96,16 @@ void LiveSession::disconnect() {
     state_.scale.reset();
     state_.missionTime.clear();
     state_.message = L"Хост отключён.";
+    awaitingNormal_ = false;
 }
 
 void LiveSession::sample(bool allowClockSearch) {
     ScaleFields fields{};
     if (client_ && client_->readScale(fields)) {
         state_.scale = fields;
+        if (fields.appliedScale == normalScale) {
+            awaitingNormal_ = false;
+        }
         state_.missionTime = client_->readMissionTime(allowClockSearch && !override_);
     } else {
         state_.scale.reset();
@@ -145,23 +149,27 @@ void LiveSession::tick() {
         sample();
         if (override_ && !appliedLogged_ && state_.scale && state_.scale->appliedScale == trialScale) {
             appliedLogged_ = true;
-            state_.message = L"Хост применил ×2. Запись продолжается.";
+            state_.message = L"SH3 применила ×2. Запись продолжается.";
             record("applied_2x");
         }
     }
     record("sample");
 }
 
-void LiveSession::toggle() {
-    if (override_) {
+void LiveSession::setAcceleration(bool enable) {
+    if (enable == override_.has_value()) {
+        return;
+    }
+    if (!enable) {
         stopAcceleration();
-        sample();
+        awaitingNormal_ = true;
+        sample(false);
         state_.message = L"Запрошен возврат к ×1. Запись продолжается.";
         record("disabled_2x");
         return;
     }
     if (!state_.canEnable || !client_) {
-        return;
+        throw std::runtime_error("Time acceleration is unavailable in this state.");
     }
     ScaleFields verified{};
     requireStableNormal(*client_, verified);
@@ -175,6 +183,12 @@ void LiveSession::toggle() {
     state_.message = L"Отправлено ×2. Ожидание применения.";
     sample(false);
     record("enabled_2x");
+}
+
+void LiveSession::recordEvent(const char* event, const std::string& detail) {
+    if (state_.recording) {
+        record(event, detail);
+    }
 }
 
 void LiveSession::stopAcceleration() {
@@ -228,7 +242,7 @@ void LiveSession::record(const char* event, const std::string& detail) {
     using namespace std::chrono;
     const auto wall = duration_cast<milliseconds>(system_clock::now().time_since_epoch());
     const auto elapsed = duration_cast<milliseconds>(steady_clock::now() - started_);
-    journal_ << wall.count() << ',' << elapsed.count() << ",host," << state_.pid << ',';
+    journal_ << wall.count() << ',' << elapsed.count() << ',' << role_ << ',' << state_.pid << ',';
     if (state_.scale) {
         journal_ << state_.scale->selectedScale << ',' << state_.scale->appliedScale << ','
                  << state_.scale->scaleLimit;
