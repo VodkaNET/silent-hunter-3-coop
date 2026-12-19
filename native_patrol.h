@@ -28,6 +28,7 @@ struct Exchange {
 };
 
 Boat readBoat(const std::filesystem::path& path);
+bool samePatrol(const Exchange& first, const Exchange& second);
 std::string encode(const Exchange& exchange);
 std::optional<Exchange> decode(std::string_view text);
 std::string applyBoat(std::string_view generated, const Boat& boat, std::string_view date,
@@ -45,6 +46,9 @@ public:
     ~Startup();
     void arm(DWORD pid, const std::filesystem::path& config, const std::filesystem::path& log,
              const Exchange& host, const Boat& guest, bool guestSide);
+    void observePeer(const std::optional<Exchange>& peer);
+    bool armedFor(const Exchange& mission) const;
+    bool peerReady() const { return peerReady_; }
     void cancel();
     Status status() const;
 
@@ -54,6 +58,10 @@ private:
     mutable std::mutex mutex_;
     Status status_;
     std::atomic<bool> stop_{false};
+    std::atomic<bool> peerReady_{false};
+    std::optional<Exchange> plan_;
+    Boat peerBoat_;
+    bool guestSide_ = false;
     std::thread worker_;
 };
 

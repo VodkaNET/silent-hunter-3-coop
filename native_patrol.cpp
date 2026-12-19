@@ -230,6 +230,11 @@ Boat readBoat(const Path& path) {
     return boat;
 }
 
+bool samePatrol(const Exchange& first, const Exchange& second) {
+    return first.id == second.id && first.revision == second.revision &&
+        first.date == second.date && first.grid == second.grid;
+}
+
 std::string encode(const Exchange& data) {
     if (!validExchange(data)) return {};
     std::ostringstream out;
@@ -317,8 +322,19 @@ void Startup::publish(State state, std::string detail) {
     status_.detail = std::move(detail);
 }
 
+void Startup::observePeer(const std::optional<Exchange>& peer) {
+    peerReady_ = plan_ && peer && peer->armed && samePatrol(*plan_, *peer) &&
+        peer->installed == guestSide_ && peer->boat == peerBoat_;
+}
+
+bool Startup::armedFor(const Exchange& mission) const {
+    const auto state = status().state;
+    return plan_ && samePatrol(*plan_, mission) && (state == State::waiting || state == State::applied);
+}
+
 void Startup::cancel() {
     stop_ = true;
+    peerReady_ = false;
     if (worker_.joinable()) worker_.join();
 }
 
@@ -357,6 +373,9 @@ void Startup::arm(DWORD pid, const Path& config, const Path& logFolder, const Ex
         if (target.original) write(evidence / (std::wstring(names[i]) + L".original"), *target.original);
         targets.push_back(std::move(target));
     }
+    plan_ = host;
+    guestSide_ = guestSide;
+    peerBoat_ = guestSide ? host.boat : guest;
     {
         const std::lock_guard lock(mutex_);
         status_ = {State::waiting, "Ожидаю запись трёх профилей при старте LAN.", journal};
@@ -403,6 +422,11 @@ void Startup::arm(DWORD pid, const Path& config, const Path& logFolder, const Ex
                 }
             }
             if (stop_) throw std::runtime_error("Подстановка отменена.");
+            if (!peerReady_) {
+                log(journal, "startup_blocked peer_not_armed");
+                throw std::runtime_error("Вторая панель не подтвердила профили для этого похода. "
+                                         "Подготовь их на обеих сторонах и запусти матч заново.");
+            }
             for (auto& target : targets) {
                 replace(target.temporary, target.file, &target.rollback);
                 target.changed = true;

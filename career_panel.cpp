@@ -207,6 +207,7 @@ void CareerPanel::resetReports() {
 void CareerPanel::update(const sh3::LiveState& live, const std::string& received) {
     nativePid_ = live.pid;
     nativePeer_ = sh3::patrol::decode(received);
+    nativeStartup_.observePeer(nativePeer_);
     if (!guest_ && installedGuest_ && nativePeer_ && !(*installedGuest_ == nativePeer_->boat)) {
         installedGuest_.reset();
         nativeNeedsNewRevision_ = true;
@@ -297,20 +298,19 @@ std::string CareerPanel::outgoing() const {
 
 std::optional<sh3::patrol::Exchange> CareerPanel::nativeExchange() const {
     if (!nativeBoat_) return {};
-    const auto state = nativeStartup_.status().state;
-    const bool armed = state == sh3::patrol::State::waiting || state == sh3::patrol::State::applied;
     if (guest_) {
         if (!nativePeer_) return {};
         auto local = *nativePeer_;
         local.installed = false;
-        local.armed = armed;
+        local.armed = nativeStartup_.armedFor(local);
         local.boat = *nativeBoat_;
         return local;
     }
     if (!nativeMission_) return {};
     const auto& m = *nativeMission_;
-    return sh3::patrol::Exchange{m.id, m.revision, m.date, m.grid, installedGuest_.has_value(), armed,
-                                 *nativeBoat_};
+    sh3::patrol::Exchange local{m.id, m.revision, m.date, m.grid, installedGuest_.has_value(), false, *nativeBoat_};
+    local.armed = nativeStartup_.armedFor(local);
+    return local;
 }
 
 void CareerPanel::drawNative(HWND window) {
@@ -365,9 +365,7 @@ void CareerPanel::drawNative(HWND window) {
     else ImGui::TextWrapped("Подготовь лодку в штатном штабе. Выбери .psc из свежего сейва SH3.");
 
     const auto local = nativeExchange();
-    const bool matched = local && nativePeer_ && local->id == nativePeer_->id &&
-        local->revision == nativePeer_->revision && local->date == nativePeer_->date &&
-        local->grid == nativePeer_->grid;
+    const bool matched = local && nativePeer_ && sh3::patrol::samePatrol(*local, *nativePeer_);
     if (nativePeer_) ImGui::Text("%s · %s · %s", guest_ ? "Хост" : "Гость",
                                 nativePeer_->boat.name.c_str(), nativePeer_->boat.type.c_str());
     else ImGui::TextUnformatted(guest_ ? "Ожидаю профиль хоста из комнаты LAN." : "Ожидаю профиль гостя из комнаты LAN.");
@@ -403,14 +401,21 @@ void CareerPanel::drawNative(HWND window) {
     if (armClicked) {
         nativeStartup_.arm(nativePid_, cfgPath_, directory_.parent_path() / "logs",
                            guest_ ? *nativePeer_ : *local, guest_ ? *nativeBoat_ : nativePeer_->boat, guest_);
+        nativeStartup_.observePeer(nativePeer_);
         nativeMessage_.clear();
     }
     if (state.state == sh3::patrol::State::waiting) {
         ImGui::SameLine();
         if (ImGui::SmallButton("Отменить")) nativeStartup_.cancel();
     }
-    if (matched && working && nativePeer_->armed && !guest_) {
-        ImGui::TextUnformatted("Обе панели готовы. Запусти поход в штатном лобби SH3.");
+    if (state.state == sh3::patrol::State::waiting) {
+        if (nativeStartup_.peerReady()) {
+            ImGui::TextUnformatted(guest_ ? "Обе панели готовы. Жду запуска от хоста." :
+                                           "Обе панели готовы. Запусти поход в штатном лобби SH3.");
+        } else {
+            ImGui::TextUnformatted(guest_ ? "Жду, пока хост подготовит профили." :
+                                           "Жду, пока гость нажмёт «Подготовить профили к старту».");
+        }
     }
     if (!state.detail.empty()) ImGui::TextWrapped("%s", state.detail.c_str());
     if (!state.journal.empty()) {

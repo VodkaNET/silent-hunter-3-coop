@@ -273,11 +273,45 @@ void nativeDeparture(const fs::path& root) {
     check(CreateProcessW(fixture.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
                          nullptr, nullptr, &startup, &process) != FALSE, "Could not launch startup fixture");
     sh3::Handle gameHandle(process.hProcess), thread(process.hThread);
-    patrol::Startup watcher;
-    watcher.arm(process.dwProcessId, cfg, root / "launch-logs", launch, guest, true);
-    std::this_thread::sleep_for(30ms);
     const char* stockHost = "[PLAYER_SUBMARINE]\r\nClassName=SSTypeVIIB\r\nUnitName=OldHost\r\n"
                             "Z01=data/objects/Stock7b\r\nH01=GHG\r\n";
+    patrol::Startup watcher;
+    watcher.arm(process.dwProcessId, cfg, root / "launch-logs", launch, guest, false);
+    auto guestReply = launch;
+    guestReply.boat = guest;
+    guestReply.installed = false;
+    guestReply.armed = false;
+    watcher.observePeer(guestReply);
+    check(!watcher.peerReady(), "An unarmed guest was counted as ready");
+    guestReply.armed = true;
+    ++guestReply.revision;
+    watcher.observePeer(guestReply);
+    check(!watcher.peerReady() && !watcher.armedFor(guestReply), "Readiness leaked into a different mission revision");
+    --guestReply.revision;
+    guestReply.boat.equipment[0] = "data/objects/Other";
+    watcher.observePeer(guestReply);
+    check(!watcher.peerReady(), "A changed profile was counted as ready");
+    std::this_thread::sleep_for(30ms);
+    write(localCfg, stockHost);
+    write(guestCfg, config.c_str());
+    write(hostCfg, stockHost);
+    const auto blockedUntil = std::chrono::steady_clock::now() + 700ms;
+    while (watcher.status().state == patrol::State::waiting && std::chrono::steady_clock::now() < blockedUntil) {
+        std::this_thread::sleep_for(20ms);
+    }
+    const auto blocked = watcher.status();
+    check(blocked.state == patrol::State::failed &&
+          read(blocked.journal).find("startup_blocked peer_not_armed") != std::string::npos &&
+          read(localCfg) == stockHost && read(hostCfg) == stockHost && read(guestCfg) == config,
+          "The host changed profiles without confirmed guest readiness");
+
+    write(localCfg, "original local");
+    write(guestCfg, "original guest");
+    write(hostCfg, "original host");
+    watcher.arm(process.dwProcessId, cfg, root / "launch-logs", launch, guest, true);
+    watcher.observePeer(launch);
+    check(watcher.peerReady() && watcher.armedFor(launch), "The matching host should arm the guest");
+    std::this_thread::sleep_for(30ms);
     write(localCfg, config.c_str());
     write(guestCfg, config.c_str());
     write(hostCfg, stockHost);
