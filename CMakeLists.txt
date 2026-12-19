@@ -13,6 +13,10 @@ target_compile_features(sh3_time PUBLIC cxx_std_17)
 add_executable(sh3_probe probe.cpp native_lan_probe.cpp)
 target_link_libraries(sh3_probe PRIVATE sh3_time shell32)
 
+add_executable(sh3_profile_file_trace native_profile_file_trace.cpp)
+target_compile_features(sh3_profile_file_trace PRIVATE cxx_std_17)
+target_link_libraries(sh3_profile_file_trace PRIVATE advapi32 tdh)
+
 set(imgui_dir third_party/imgui)
 add_library(sh3_imgui STATIC
     ${imgui_dir}/imgui.cpp
@@ -34,7 +38,7 @@ set_property(SOURCE panel_assets.rc APPEND PROPERTY OBJECT_DEPENDS
 target_link_libraries(sh3_panel PRIVATE sh3_time sh3_imgui shell32 comdlg32 ws2_32 iphlpapi bcrypt msimg32 windowscodecs ole32)
 
 if(MSVC)
-    foreach(target sh3_time sh3_probe sh3_panel)
+    foreach(target sh3_time sh3_probe sh3_panel sh3_profile_file_trace)
         target_compile_options(${target} PRIVATE /W4 /permissive- /utf-8)
     endforeach()
 endif()
