@@ -31,6 +31,7 @@ public:
     void disconnect();
     void tick();
     void setAcceleration(int scale);
+    bool atScale(int scale) const;
     bool scaleAllowed(int scale) const;
     void mark(const std::wstring& text);
     void recordEvent(const char* event, const std::string& detail);

@@ -20,9 +20,9 @@ public:
     ~GameInput();
     GameInput(const GameInput&) = delete;
     GameInput& operator=(const GameInput&) = delete;
-    bool start(HWND receiver, UINT message);
+    bool start(HWND receiver, UINT message, UINT mapStopMessage, bool host);
     void stop();
-    void setGame(DWORD pid, bool enabled);
+    void setGame(DWORD pid, bool enabled, bool mapBlocked);
     bool hasHud() const { return mouse_ && hud_.has_value(); }
 
 private:
@@ -38,11 +38,15 @@ private:
     HHOOK keyboard_ = nullptr;
     HHOOK mouse_ = nullptr;
     UINT message_ = 0;
+    UINT mapStopMessage_ = 0;
     DWORD pid_ = 0;
+    bool host_ = false;
     bool enabled_ = false;
+    bool mapBlocked_ = false;
     bool plusHeld_ = false;
     bool minusHeld_ = false;
     int pressedHud_ = 0;
+    unsigned pressedMapButtons_ = 0;
     std::optional<TimeHud> hud_;
 };
 

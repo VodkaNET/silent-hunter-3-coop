@@ -30,6 +30,7 @@ using namespace std::chrono_literals;
 constexpr UINT timerId = 1;
 constexpr int toggleHotkey = 1;
 constexpr UINT gameStepMessage = WM_APP + 12;
+constexpr UINT gameMapStopMessage = WM_APP + 13;
 constexpr int clientWidth = 740;
 constexpr int clientHeight = 498;
 constexpr COLORREF background = RGB(246, 248, 251);
@@ -105,6 +106,17 @@ public:
         changed_.notify_one();
     }
 
+    void submitMapStop() {
+        {
+            std::lock_guard lock(mutex_);
+            if (shutdown_ || view_.stopped) {
+                return;
+            }
+            mapStop_ = true;
+        }
+        changed_.notify_one();
+    }
+
     View view() const {
         std::lock_guard lock(mutex_);
         return view_;
@@ -123,11 +135,12 @@ private:
         for (;;) {
             std::optional<Command> command;
             std::vector<std::pair<int, bool>> steps;
+            bool mapStop = false;
             {
                 std::unique_lock lock(mutex_);
                 const bool fast = link_ && sh3::highScale(link_->view().target);
                 changed_.wait_for(lock, fast ? 16ms : link_ ? 45ms : 250ms,
-                                  [this] { return command_.has_value() || !steps_.empty() || shutdown_; });
+                                  [this] { return command_.has_value() || !steps_.empty() || mapStop_ || shutdown_; });
                 if (shutdown_) {
                     lock.unlock();
                     try { disconnect(); } catch (const std::exception&) {}
@@ -135,6 +148,7 @@ private:
                 }
                 command.swap(command_);
                 steps.swap(steps_);
+                mapStop = std::exchange(mapStop_, false);
             }
 
             bool stopped = false;
@@ -162,6 +176,10 @@ private:
                     nextSample = now + 250ms;
                 }
                 if (!stopped && link_) {
+                    if (mapStop) {
+                        link_->stopForMap(session_);
+                        steps.clear();
+                    }
                     for (const auto& [direction, fromHud] : steps) {
                         link_->step(session_, direction, fromHud);
                     }
@@ -196,6 +214,7 @@ private:
     View view_;
     std::optional<Command> command_;
     std::vector<std::pair<int, bool>> steps_;
+    bool mapStop_ = false;
     bool shutdown_ = false;
     std::thread thread_;
 };
@@ -256,7 +275,7 @@ std::optional<PanelSettings> panelSettings(HINSTANCE instance) {
         result.logs = result.shared / L"logs";
     } else if (count != 1) {
         LocalFree(arguments);
-        throw std::runtime_error("Usage: sh3_sync_panel_v4 [--host SHARED_FOLDER | --guest SHARED_FOLDER]");
+        throw std::runtime_error("Usage: sh3_sync_panel_v5 [--host SHARED_FOLDER | --guest SHARED_FOLDER]");
     }
     LocalFree(arguments);
     if (count == 1 && _wcsicmp(executable.filename().c_str(), L"SH3-LAN-Host.exe") == 0) {
@@ -368,17 +387,23 @@ public:
             toggle_ = make(L"BUTTON", L"Включить ×2", WS_TABSTOP,
                            toggleId, 24, 246, 204, 42);
             shortcut_ = make(L"STATIC", L"", 0, 0, 250, 250, 462, 46);
-            if (paired_) {
-                keyboardReady_ = input_.start(window_, gameStepMessage);
-            } else {
+            if (!paired_) {
                 constexpr UINT modifiers = MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT;
                 const bool base = RegisterHotKey(window_, toggleHotkey, modifiers, VK_F8) != FALSE;
                 setText(shortcut_, base ? L"Ctrl + Shift + F8  ·  ×2 / стоп" : L"Клавиша ×2 / стоп занята");
             }
         }
         if (paired_) {
+            keyboardReady_ = input_.start(window_, gameStepMessage, gameMapStopMessage, !guest_);
             linkStatus_ = make(L"STATIC", L"", 0, 0, 24, guest_ ? 258 : 300, 692, 23);
             trialStatus_ = make(L"STATIC", L"", 0, 0, 24, 326, 692, 23);
+            gameNotice_ = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                                           L"STATIC", L"", WS_POPUP | WS_BORDER | SS_CENTER | SS_CENTERIMAGE,
+                                           0, 0, 0, 0, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+            if (gameNotice_) {
+                SetLayeredWindowAttributes(gameNotice_, 0, 230, LWA_ALPHA);
+                SendMessageW(gameNotice_, WM_SETFONT, reinterpret_cast<WPARAM>(normalFont_), TRUE);
+            }
         }
         status_ = make(L"STATIC", L"", 0, 0, 24, 357, 692, 35);
 
@@ -405,6 +430,10 @@ public:
         KillTimer(window_, timerId);
         UnregisterHotKey(window_, toggleHotkey);
         input_.stop();
+        if (gameNotice_) {
+            DestroyWindow(gameNotice_);
+            gameNotice_ = nullptr;
+        }
     }
 
     void close() {
@@ -449,6 +478,12 @@ public:
     void gameStep(int direction, bool fromHud) {
         if (paired_ && !guest_ && !closing_) {
             controller_.submitStep(direction, fromHud);
+        }
+    }
+
+    void gameMapStop() {
+        if (paired_ && !closing_) {
+            controller_.submitMapStop();
         }
     }
 
@@ -505,8 +540,11 @@ public:
 
         const auto& live = view.live;
         const bool available = !closing_ && !view.pending;
+        if (paired_) {
+            input_.setGame(live.pid, !guest_ && available && canToggle(view), view.link.mapBlocked);
+            updateGameNotice(view);
+        }
         if (paired_ && !guest_) {
-            input_.setGame(live.pid, available && canToggle(view));
             std::wstring keys = keyboardReady_ ? L"Numpad + / Numpad − во время игры" :
                                                 L"Перехват Numpad недоступен";
             if (input_.hasHud()) {
@@ -564,8 +602,35 @@ private:
     int px(int logical) const { return MulDiv(logical, dpi_, 96); }
 
     bool canToggle(const View& view) const {
-        return paired_ ? view.link.inProgress || view.link.canStart
+        return paired_ ? !view.link.mapStopPending && (view.link.inProgress || view.link.canStart)
                        : view.live.accelerated || view.live.canEnable;
+    }
+
+    void updateGameNotice(const View& view) {
+        if (!gameNotice_) {
+            return;
+        }
+        std::wstring text;
+        if (view.link.mapStopPending) {
+            text = L"Карта · обе игры переходят к ×1";
+        } else if (view.link.mapReadyToEdit) {
+            text = L"Карта · ×1, повтори действие";
+        } else if (view.link.preview) {
+            text = L"Выбрано ×" + std::to_wstring(view.link.preview);
+        }
+        const auto game = GetForegroundWindow();
+        DWORD owner = 0;
+        GetWindowThreadProcessId(game, &owner);
+        POINT corner{0, 0};
+        if (!owner || owner != view.live.pid || text.empty() || !ClientToScreen(game, &corner)) {
+            if (IsWindowVisible(gameNotice_)) {
+                ShowWindow(gameNotice_, SW_HIDE);
+            }
+            return;
+        }
+        setText(gameNotice_, text);
+        SetWindowPos(gameNotice_, HWND_TOPMOST, corner.x + px(22), corner.y + px(54), px(278), px(32),
+                     SWP_NOACTIVATE | SWP_SHOWWINDOW);
     }
 
     HWND make(const wchar_t* type, const wchar_t* label, DWORD style, int id,
@@ -601,6 +666,7 @@ private:
     Controller controller_;
     sh3::GameInput input_;
     HWND window_ = nullptr;
+    HWND gameNotice_ = nullptr;
     HWND processes_ = nullptr, attach_ = nullptr, toggle_ = nullptr, shortcut_ = nullptr;
     HWND applied_ = nullptr, selected_ = nullptr, clock_ = nullptr, date_ = nullptr, limit_ = nullptr;
     HWND status_ = nullptr, linkStatus_ = nullptr, trialStatus_ = nullptr, note_ = nullptr, noteButton_ = nullptr;
@@ -633,6 +699,7 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
             return 0;
         case WM_HOTKEY: panel->shortcut(); return 0;
         case gameStepMessage: panel->gameStep(wParam ? 1 : -1, lParam != 0); return 0;
+        case gameMapStopMessage: panel->gameMapStop(); return 0;
         case WM_TIMER: panel->update(); return 0;
         case WM_CLOSE: panel->close(); return 0;
         case WM_DESTROY: panel->destroy(); PostQuitMessage(0); return 0;

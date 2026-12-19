@@ -78,11 +78,12 @@ public:
     ScaleOverride& operator=(const ScaleOverride&) = delete;
 
     void apply();
+    void retarget(float scale);
     bool restore();
 
 private:
     const TimeClient& client_;
-    const float scale_;
+    float scale_;
     bool armed_ = false;
 };
 
@@ -90,5 +91,6 @@ std::vector<DWORD> gameProcesses();
 void requireGame(DWORD pid, const std::vector<DWORD>& ids);
 bool restoreNormalScale(const TimeClient& client, float scale = trialScale);
 void requireStableNormal(const TimeClient& client, ScaleFields& fields, float scale = trialScale);
+void requireStableScale(const TimeClient& client, ScaleFields& fields, float current, float target);
 
 } // namespace sh3

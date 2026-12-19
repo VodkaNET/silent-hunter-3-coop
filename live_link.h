@@ -19,6 +19,10 @@ struct LinkView {
     std::wstring message;
     std::wstring lastTrial;
     int target = 0;
+    int preview = 0;
+    bool mapBlocked = false;
+    bool mapStopPending = false;
+    bool mapReadyToEdit = false;
 };
 
 bool isGameForeground(DWORD pid);
@@ -36,6 +40,7 @@ public:
     void tick(LiveSession& session);
     void toggle(LiveSession& session, int scale = static_cast<int>(trialScale));
     void step(LiveSession& session, int direction, bool fromHud);
+    void stopForMap(LiveSession& session);
     void disconnect(LiveSession& session);
 
 private:
@@ -51,6 +56,8 @@ private:
         std::int64_t offerEcho = 0;
         std::int64_t lead = 0;
         int target = 0;
+        int base = 0;
+        int normal = 0;
     };
 
     static std::int64_t utcMilliseconds();
@@ -64,6 +71,10 @@ private:
     void setPhase(Phase phase);
     void advance(LiveSession& session, const std::optional<Frame>& peer, Clock::time_point now);
     void begin(LiveSession& session, int scale);
+    bool readyForChange(LiveSession& session, const Frame& peer) const;
+    bool atPreviousRun(const Frame& peer) const;
+    bool adoptOffer(LiveSession& session, const Frame& peer, Clock::time_point now);
+    void withdraw(LiveSession& session);
     void arm(LiveSession& session, const Frame& peer);
     bool prepareMap(LiveSession& session, Clock::time_point now);
     void reset(LiveSession& session, const char* event);
@@ -83,6 +94,7 @@ private:
     std::int64_t lastMapStart_ = 0;
     LinkView view_;
     std::optional<Frame> lastPeerFrame_;
+    std::optional<Frame> previousRun_;
     Clock::time_point lastPeerUpdate_{};
     Clock::time_point lastSent_{};
     Clock::time_point deadline_{};
@@ -91,10 +103,12 @@ private:
     Clock::time_point allowedSince_{};
     Clock::time_point stepAt_{};
     Clock::time_point stepExpires_{};
+    Clock::time_point mapNoticeUntil_{};
     std::chrono::milliseconds estimatedPathDelay_{};
     bool appliedDuringTrial_ = false;
     bool dirty_ = true;
     bool writeFailed_ = false;
+    bool mapStopPending_ = false;
     int queuedScale_ = 0;
 };
 

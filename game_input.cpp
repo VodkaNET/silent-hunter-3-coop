@@ -146,15 +146,19 @@ GameInput* GameInput::active_ = nullptr;
 
 GameInput::~GameInput() { stop(); }
 
-bool GameInput::start(HWND receiver, UINT message) {
+bool GameInput::start(HWND receiver, UINT message, UINT mapStopMessage, bool host) {
     if (active_) {
         return false;
     }
     receiver_ = receiver;
     message_ = message;
+    mapStopMessage_ = mapStopMessage;
+    host_ = host;
     active_ = this;
     const auto module = GetModuleHandleW(nullptr);
-    keyboard_ = SetWindowsHookExW(WH_KEYBOARD_LL, onKey, module, 0);
+    if (host_) {
+        keyboard_ = SetWindowsHookExW(WH_KEYBOARD_LL, onKey, module, 0);
+    }
     mouse_ = SetWindowsHookExW(WH_MOUSE_LL, onMouse, module, 0);
     return keyboard_ != nullptr;
 }
@@ -173,16 +177,19 @@ void GameInput::stop() {
     }
 }
 
-void GameInput::setGame(DWORD pid, bool enabled) {
+void GameInput::setGame(DWORD pid, bool enabled, bool mapBlocked) {
     if (pid != pid_) {
         pid_ = pid;
-        hud_ = TimeHud::read(gameFolder(pid_));
+        if (host_) {
+            hud_ = TimeHud::read(gameFolder(pid_));
+        }
     }
     enabled_ = enabled;
+    mapBlocked_ = mapBlocked;
 }
 
 HWND GameInput::foregroundGame() const {
-    if (!enabled_ || !pid_) {
+    if (!pid_) {
         return nullptr;
     }
     const auto window = GetForegroundWindow();
@@ -213,7 +220,7 @@ bool GameInput::handleKey(WPARAM message, const KBDLLHOOKSTRUCT& key) {
         held = false;
         return consumed;
     }
-    if (held || (message != WM_KEYDOWN && message != WM_SYSKEYDOWN) || !foregroundGame()) {
+    if (held || (message != WM_KEYDOWN && message != WM_SYSKEYDOWN) || !enabled_ || !foregroundGame()) {
         return held;
     }
     if ((GetAsyncKeyState(VK_CONTROL) | GetAsyncKeyState(VK_MENU)) & 0x8000) {
@@ -224,18 +231,50 @@ bool GameInput::handleKey(WPARAM message, const KBDLLHOOKSTRUCT& key) {
 }
 
 bool GameInput::handleMouse(WPARAM message, POINT position) {
-    if (message == WM_LBUTTONDOWN) {
+    if (message == WM_LBUTTONDOWN && enabled_) {
         pressedHud_ = hudStepAt(foregroundGame(), position);
-        return pressedHud_ != 0;
+        if (pressedHud_) {
+            return true;
+        }
     }
     if (message == WM_LBUTTONUP && pressedHud_) {
-        if (hudStepAt(foregroundGame(), position) == pressedHud_) {
+        if (enabled_ && hudStepAt(foregroundGame(), position) == pressedHud_) {
             PostMessageW(receiver_, message_, pressedHud_ > 0 ? 1 : 0, TRUE);
         }
         pressedHud_ = 0;
         return true;
     }
-    return false;
+    unsigned button = 0;
+    bool down = false;
+    switch (message) {
+    case WM_LBUTTONDOWN: button = 1; down = true; break;
+    case WM_LBUTTONUP: button = 1; break;
+    case WM_RBUTTONDOWN: button = 2; down = true; break;
+    case WM_RBUTTONUP: button = 2; break;
+    case WM_MBUTTONDOWN: button = 4; down = true; break;
+    case WM_MBUTTONUP: button = 4; break;
+    case WM_MOUSEWHEEL:
+    case WM_MOUSEHWHEEL: down = true; break;
+    default: return false;
+    }
+    if (!down) {
+        const bool consumed = (pressedMapButtons_ & button) != 0;
+        pressedMapButtons_ &= ~button;
+        return consumed;
+    }
+    const auto window = foregroundGame();
+    if (!mapBlocked_ || !window || GetAncestor(WindowFromPoint(position), GA_ROOT) != window) {
+        return false;
+    }
+    RECT client{};
+    if (!ScreenToClient(window, &position) || !GetClientRect(window, &client) || !PtInRect(&client, position)) {
+        return false;
+    }
+    if (PostMessageW(receiver_, mapStopMessage_, 0, 0) == FALSE) {
+        return false;
+    }
+    pressedMapButtons_ |= button;
+    return true;
 }
 
 LRESULT CALLBACK GameInput::onKey(int code, WPARAM message, LPARAM data) {

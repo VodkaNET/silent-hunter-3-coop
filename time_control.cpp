@@ -178,6 +178,13 @@ void ScaleOverride::apply() {
     }
 }
 
+void ScaleOverride::retarget(float scale) {
+    if (!armed_ || !client_.writeSelectedScale(scale)) {
+        throw std::runtime_error("Could not change the selected time scale.");
+    }
+    scale_ = scale;
+}
+
 bool ScaleOverride::restore() {
     if (armed_ && !restoreNormalScale(client_, scale_)) {
         return false;
@@ -204,9 +211,13 @@ std::vector<DWORD> gameProcesses() {
 }
 
 void requireStableNormal(const TimeClient& client, ScaleFields& fields, float scale) {
-    if (!client.readScale(fields) || fields.selectedScale != normalScale ||
-        fields.appliedScale != normalScale || !allowsScale(fields, scale)) {
-        throw std::runtime_error("Start at a stable 1x with the requested scale allowed by the game.");
+    requireStableScale(client, fields, normalScale, scale);
+}
+
+void requireStableScale(const TimeClient& client, ScaleFields& fields, float current, float target) {
+    if (!client.readScale(fields) || fields.selectedScale != current ||
+        fields.appliedScale != current || !allowsScale(fields, target)) {
+        throw std::runtime_error("The game has not stabilized or does not allow the requested scale.");
     }
 }
 

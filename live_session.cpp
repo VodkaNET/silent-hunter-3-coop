@@ -119,6 +119,11 @@ bool LiveSession::scaleAllowed(int scale) const {
     return client_ && client_->readScale(fields) && allowsScale(fields, static_cast<float>(scale));
 }
 
+bool LiveSession::atScale(int scale) const {
+    ScaleFields fields{};
+    return client_ && client_->readScale(fields) && fields.selectedScale == scale && fields.appliedScale == scale;
+}
+
 void LiveSession::updateAvailability() {
     state_.canEnable = state_.recording && !state_.missionTime.empty() && state_.scale &&
                        state_.scale->selectedScale == normalScale &&
@@ -174,16 +179,21 @@ void LiveSession::setAcceleration(int scale) {
         record(("disabled_" + std::to_string(previous) + "x").c_str());
         return;
     }
-    if (!supportedScale(scale) || !state_.canEnable || !client_ || override_) {
+    if (!supportedScale(scale) || !state_.recording || !client_ ||
+        (!override_ && !state_.canEnable)) {
         throw std::runtime_error("Time acceleration is unavailable in this state.");
     }
     ScaleFields verified{};
-    requireStableNormal(*client_, verified, static_cast<float>(scale));
+    requireStableScale(*client_, verified, static_cast<float>(state_.target), static_cast<float>(scale));
     state_.scale = verified;
-    writeSlot_.emplace(client_->pid);
-    override_.emplace(*client_, static_cast<float>(scale));
-    record("enable_requested", "target=" + std::to_string(scale));
-    override_->apply();
+    record("enable_requested", "target=" + std::to_string(scale) + " base=" + std::to_string(state_.target));
+    if (override_) {
+        override_->retarget(static_cast<float>(scale));
+    } else {
+        writeSlot_.emplace(client_->pid);
+        override_.emplace(*client_, static_cast<float>(scale));
+        override_->apply();
+    }
     state_.accelerated = true;
     state_.target = scale;
     appliedLogged_ = false;
