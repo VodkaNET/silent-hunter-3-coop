@@ -3,6 +3,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include "career.h"
+#include "career_renown.h"
 #include "realism.h"
 #include "live_link.h"
 #include "native_patrol.h"
@@ -289,6 +290,45 @@ void nativeDeparture(const fs::path& root) {
           read(hostCfg) == "original host" && read(guestCfg) == "original guest", "Restoration must keep original profiles");
 }
 
+void renownDebug(const fs::path& root) {
+    const auto game = root / "renown-game";
+    const auto config = game / "data/Cfg/Flotilla.cfg";
+    const std::string original = "[Flotilla]\r\nPlayerStartRenown00=500\r\n"
+                                 "PlayerStartRenown71 = 600 ; 1943\r\nNbStartingFlotilla=6\r\n"
+                                 "[Other]\r\nPlayerStartRenown00=17\r\n";
+    write(game / "sh3.exe", "");
+    write(config, original.c_str());
+    check(sh3::renown::addStarting(game, 4500) == 2, "Starting option count");
+    const auto active = read(config);
+    check(active == "[Flotilla]\r\nPlayerStartRenown00=5000\r\n"
+                    "PlayerStartRenown71 = 5100 ; 1943\r\nNbStartingFlotilla=6\r\n"
+                    "[Other]\r\nPlayerStartRenown00=17\r\n" &&
+          read(sh3::renown::startingBackup(game)) == original, "Starting edits changed unrelated data");
+    rejects([&] { sh3::renown::addStarting(game, 1); }, "Active starting boost was applied a second time");
+    write(config, (active + "ExternalChange=Yes\r\n").c_str());
+    rejects([&] { sh3::renown::restoreStarting(game); }, "Restoration discarded external changes");
+    write(config, active.c_str());
+    sh3::renown::restoreStarting(game);
+    check(read(config) == original && !fs::exists(sh3::renown::startingBackup(game)),
+          "Starting renown restoration did not restore original bytes");
+
+    const auto patrol = root / "renown-career/Patrols_0.cfg";
+    const std::string earlier = "[PATROL 000]\nEndYear=1939\nEndMonth=9\nEndDay=8\nDeltaRenown=201.125000\n";
+    const std::string latest = "[PATROL 001]\nEndYear=1939\nEndMonth=10\nEndDay=2\n";
+    const std::string patrols = earlier + latest + "DeltaRenown = -10.125000 ; keep\nShipsSunkNb=0";
+    write(patrol, patrols.c_str());
+    const auto grant = sh3::renown::addPatrol(patrol, 6000);
+    check(grant.patrolNumber == 1 && grant.before == -10.125 && grant.after == 5989.875 &&
+          read(patrol) == earlier + latest + "DeltaRenown = 5989.875000 ; keep\nShipsSunkNb=0" &&
+          read(grant.backup) == patrols, "Grant did not target only the latest completed patrol");
+    sh3::renown::addPatrol(patrol, 5);
+    check(read(grant.backup) == patrols, "Repeated grant overwrote the first backup");
+    const auto underway = read(patrol) + "\n[PATROL 002]\nEndYear=0\nEndMonth=0\nEndDay=0\nDeltaRenown=0.0\n";
+    write(patrol, underway.c_str());
+    rejects([&] { sh3::renown::addPatrol(patrol, 60); }, "Grant modified an unfinished latest patrol");
+    check(read(patrol) == underway, "Rejected grant modified the file");
+}
+
 void legacyAndRealism(const fs::path& root) {
     auto legacy = root / "legacy" / "campaign.state";
     write(legacy, "SH3COOP-PORT-1\n001122ABCDEF 2 193909032025 \"U-45\" SSTypeVIIB AL36 1218729 6521451 50.251987\n"
@@ -321,6 +361,7 @@ int main(int argc, char** argv) {
         lan(workspace.directory());
         legacyAndRealism(workspace.directory());
         nativeDeparture(workspace.directory());
+        renownDebug(workspace.directory());
         std::cout << "Career import, two persisted patrols, awards, missions and LAN synchronization passed\n";
         return 0;
     } catch (const std::exception& error) {

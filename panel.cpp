@@ -10,6 +10,7 @@
 
 #include "live_link.h"
 #include "career_panel.h"
+#include "career_renown.h"
 #include "game_overlay.h"
 #include "panel_graphics.h"
 #include "panel_assets.h"
@@ -374,7 +375,7 @@ ImFont* setupStyle(float scale) {
     static ImVector<ImWchar> glyphs;
     ImFontGlyphRangesBuilder builder;
     builder.AddRanges(io.Fonts->GetGlyphRangesCyrillic());
-    builder.AddText("—…−");
+    builder.AddText("—…−→");
     builder.BuildRanges(&glyphs);
 
     const auto fontPath = utf8(font.wstring());
@@ -453,6 +454,11 @@ public:
           paired_(settings_.lanGuest || settings_.lan || !settings_.shared.empty()) {
         if (!settings_.lanGuest) controller_ = std::make_unique<Controller>(settings_);
         if (settings_.lan && !guest_) addresses_ = sh3::localIpv4Addresses();
+        std::array<wchar_t, 32768> game{};
+        if (GetPrivateProfileStringW(L"Debug", L"GameDirectory", L"", game.data(),
+                                     static_cast<DWORD>(game.size()), settings_.profile.c_str())) {
+            renownGame_ = game.data();
+        }
     }
 
     ~Panel() {
@@ -557,31 +563,33 @@ public:
         ImGui::TextColored(muted, "%s", !paired_ ? "Диагностика SH3" :
                                     guest_ ? "CO-OP   /   Гость" : "CO-OP   /   Хост");
         ImGui::Spacing();
-        if (!controller_) {
-            drawJoin();
-        } else {
-            if (settings_.lan) {
-                if (ImGui::BeginTabBar("mainTabs")) {
-                    if (beginPanelTab("Комната", PanelTabIcon::hydrophone, animateIcons_ != FALSE)) {
-                        drawConnection();
-                        ImGui::EndTabItem();
-                    }
-                    if (beginPanelTab("Игра", PanelTabIcon::submarine)) {
-                        drawTools();
-                        ImGui::EndTabItem();
-                    }
-                    const bool openInvite = guest_ && !careerInviteShown_ && !view_.careerFrame.empty();
-                    if (openInvite) careerInviteShown_ = true;
-                    const auto flags = openInvite ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
-                    if (beginPanelTab("Карьера", PanelTabIcon::captain, false, flags)) {
-                        if (career_) career_->draw(window_, graphics_);
-                        ImGui::EndTabItem();
-                    }
-                    ImGui::EndTabBar();
-                }
-            } else {
-                drawTools();
+        if (ImGui::BeginTabBar("mainTabs")) {
+            if ((!controller_ || settings_.lan) &&
+                beginPanelTab("Комната", PanelTabIcon::hydrophone, animateIcons_ != FALSE)) {
+                if (controller_) drawConnection();
+                else drawJoin();
+                ImGui::EndTabItem();
             }
+            if (controller_ && beginPanelTab("Игра", PanelTabIcon::submarine)) {
+                if (paired_ && !guest_) drawHostOptions();
+                drawGame();
+                ImGui::EndTabItem();
+            }
+            if (career_) {
+                const bool openInvite = guest_ && !careerInviteShown_ && !view_.careerFrame.empty();
+                if (openInvite) careerInviteShown_ = true;
+                const auto flags = openInvite ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
+                if (beginPanelTab("Карьера", PanelTabIcon::captain, false, flags)) {
+                    career_->draw(window_, graphics_);
+                    ImGui::EndTabItem();
+                }
+            }
+            if (beginPanelTab("Debug", PanelTabIcon::bug)) {
+                if (controller_) drawJournal();
+                drawRenown();
+                ImGui::EndTabItem();
+            }
+            ImGui::EndTabBar();
         }
         ImGui::End();
         ImGui::Render();
@@ -721,12 +729,6 @@ private:
         ImGui::EndChild();
     }
 
-    void drawTools() {
-        if (paired_ && !guest_) drawHostOptions();
-        drawGame();
-        drawJournal();
-    }
-
     void drawGame() {
         beginCard("game", "Игра");
         ImGui::BeginDisabled(!available());
@@ -818,6 +820,74 @@ private:
         ImGui::EndChild();
     }
 
+    void drawRenown() {
+        beginCard("renown", "Заслуги в карьере");
+        const char* modes[]{"Новая карьера", "После возвращения в штаб"};
+        if (ImGui::Combo("##renownMode", &renownMode_, modes, 2)) renownMessage_.clear();
+        const bool starting = renownMode_ == 0;
+        ImGui::TextWrapped("%s", starting ?
+            "Прибавка действует на новые карьеры. Создай карьеру, закрой SH3 и восстанови стартовые значения." :
+            "Прибавка к награде за последний патруль. Примени её после возвращения в штаб.");
+        if (ImGui::Button(starting ? "Выбрать sh3.exe" : "Выбрать Patrols_0.cfg")) {
+            try {
+                auto selected = sh3::ui::selectFile(window_, starting ? sh3::ui::FileMode::game : sh3::ui::FileMode::patrol,
+                    starting ? renownGame_ : renownPatrol_.empty() ? sh3::ui::configDirectory() / "Careers" :
+                                                                    renownPatrol_.parent_path());
+                if (!selected.empty()) {
+                    if (starting) {
+                        renownGame_ = selected.parent_path();
+                        WritePrivateProfileStringW(L"Debug", L"GameDirectory", renownGame_.c_str(), settings_.profile.c_str());
+                    } else {
+                        renownPatrol_ = std::move(selected);
+                    }
+                    renownMessage_.clear();
+                }
+            } catch (const std::exception& error) {
+                renownMessage_ = error.what();
+            }
+        }
+        const auto& selected = starting ? renownGame_ : renownPatrol_;
+        if (!selected.empty()) ImGui::TextWrapped("%s", utf8(selected.wstring()).c_str());
+        std::error_code fileError;
+        const bool restoreAvailable = starting && !selected.empty() &&
+            std::filesystem::exists(sh3::renown::startingBackup(renownGame_), fileError);
+        ImGui::SetNextItemWidth(155.0f * scale_);
+        ImGui::InputInt("Прибавить заслуг", &renownAmount_, 0);
+        const bool gameOpen = !ids_.empty() || view_.live.pid;
+        if (gameOpen) ImGui::TextColored(muted, "Закрой SH3 перед изменением заслуг.");
+        ImGui::BeginDisabled(selected.empty() || gameOpen || restoreAvailable ||
+                             renownAmount_ < 1 || renownAmount_ > sh3::renown::maxAdd);
+        const bool grant = ImGui::Button(starting ? "Добавить к стартовым" : "Начислить заслуги");
+        ImGui::EndDisabled();
+        bool restore = false;
+        if (restoreAvailable) {
+            ImGui::SameLine();
+            ImGui::BeginDisabled(gameOpen);
+            restore = ImGui::Button("Восстановить стартовые");
+            ImGui::EndDisabled();
+        }
+        try {
+            if (grant && starting) {
+                const auto count = sh3::renown::addStarting(renownGame_, renownAmount_);
+                renownMessage_ = "Прибавка сохранена для стартовых вариантов (" + std::to_string(count) +
+                                 "). Теперь можно создать карьеру.";
+            } else if (grant) {
+                const auto result = sh3::renown::addPatrol(renownPatrol_, renownAmount_);
+                char message[192]{};
+                std::snprintf(message, sizeof(message), "Награда за патруль №%d: %.2f → %.2f. Копия сохранена рядом с сейвом.",
+                              result.patrolNumber + 1, result.before, result.after);
+                renownMessage_ = message;
+            } else if (restore) {
+                sh3::renown::restoreStarting(renownGame_);
+                renownMessage_ = "Исходные стартовые значения восстановлены.";
+            }
+        } catch (const std::exception& error) {
+            renownMessage_ = error.what();
+        }
+        if (!renownMessage_.empty()) ImGui::TextWrapped("%s", renownMessage_.c_str());
+        ImGui::EndChild();
+    }
+
     void updateNotice() {
         const auto game = GetForegroundWindow();
         DWORD owner = 0;
@@ -861,6 +931,10 @@ private:
     std::vector<DWORD> ids_;
     std::vector<std::wstring> addresses_;
     std::string joinError_;
+    std::filesystem::path renownGame_, renownPatrol_;
+    std::string renownMessage_;
+    int renownMode_ = 0;
+    int renownAmount_ = 5000;
     std::array<char, 16> address_{};
     std::array<char, 32> roomCode_{};
     std::array<char, 961> note_{};

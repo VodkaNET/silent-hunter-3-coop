@@ -53,6 +53,22 @@ void drawPanelTabIcon(ImDrawList& draw, PanelTabIcon icon, ImVec2 origin, float 
         draw.AddConcavePolyFilled(shoulders, IM_ARRAYSIZE(shoulders), white);
         break;
     }
+    case PanelTabIcon::bug: {
+        const auto center = at(10, 11);
+        const auto legs = [&](float side) {
+            const float edge = 10 + side * 4;
+            draw.AddLine(at(edge, 8.3f), at(10 + side * 7.3f, 6), white, stroke);
+            draw.AddLine(at(edge, 10.9f), at(10 + side * 8.0f, 10.9f), white, stroke);
+            draw.AddLine(at(edge, 13.7f), at(10 + side * 7.3f, 16.3f), white, stroke);
+            draw.AddLine(at(10 + side * 1.6f, 5.0f), at(10 + side * 3.2f, 2.8f), white, stroke);
+        };
+        legs(-1);
+        legs(1);
+        draw.AddCircleFilled(at(10, 5.8f), 2.3f * unit, white, 12);
+        draw.AddEllipse(center, {4.2f * unit, 5.8f * unit}, white, 0.0f, 20, stroke);
+        draw.AddLine(at(10, 8.3f), at(10, 16.5f), white, stroke);
+        break;
+    }
     }
 }
 

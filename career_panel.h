@@ -10,6 +10,14 @@
 
 class PanelGraphics;
 
+namespace sh3::ui {
+
+enum class FileMode { careerSave, game, openArchive, saveArchive, patrol };
+std::filesystem::path configDirectory();
+std::filesystem::path selectFile(HWND owner, FileMode mode, const std::filesystem::path& initial = {});
+
+} // namespace sh3::ui
+
 class CareerPanel {
 public:
     CareerPanel(std::filesystem::path directory, bool guest);

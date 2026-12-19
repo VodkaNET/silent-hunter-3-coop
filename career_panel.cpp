@@ -15,13 +15,7 @@
 #include <stdexcept>
 #include <utility>
 
-namespace {
-
-using sh3::career::Manifest;
-using sh3::career::Result;
-using sh3::career::Totals;
-
-enum class FileMode { careerSave, game, openArchive, saveArchive };
+namespace sh3::ui {
 
 std::filesystem::path configDirectory() {
     PWSTR documents = nullptr;
@@ -31,7 +25,7 @@ std::filesystem::path configDirectory() {
     return directory;
 }
 
-std::filesystem::path selectFile(HWND owner, FileMode mode, const std::filesystem::path& initial = {}) {
+std::filesystem::path selectFile(HWND owner, FileMode mode, const std::filesystem::path& initial) {
     wchar_t file[32768]{};
     OPENFILENAMEW dialog{};
     dialog.lStructSize = sizeof(dialog);
@@ -39,6 +33,7 @@ std::filesystem::path selectFile(HWND owner, FileMode mode, const std::filesyste
     switch (mode) {
     case FileMode::careerSave: dialog.lpstrFilter = L"Сохранение карьеры (*.psc)\0*.psc\0"; break;
     case FileMode::game: dialog.lpstrFilter = L"Silent Hunter III (sh3.exe)\0sh3.exe\0"; break;
+    case FileMode::patrol: dialog.lpstrFilter = L"Журнал карьеры (Patrols_0.cfg)\0Patrols_0.cfg\0"; break;
     case FileMode::openArchive:
     case FileMode::saveArchive:
         dialog.lpstrFilter = L"Кампания CO-OP (*.state)\0*.state\0";
@@ -55,6 +50,17 @@ std::filesystem::path selectFile(HWND owner, FileMode mode, const std::filesyste
     if (CommDlgExtendedError()) throw std::runtime_error("Не удалось открыть окно выбора файла.");
     return {};
 }
+
+} // namespace sh3::ui
+
+namespace {
+
+using sh3::career::Manifest;
+using sh3::career::Result;
+using sh3::career::Totals;
+using sh3::ui::configDirectory;
+using sh3::ui::FileMode;
+using sh3::ui::selectFile;
 
 std::filesystem::path processDirectory(DWORD pid) {
     const auto process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);

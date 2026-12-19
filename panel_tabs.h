@@ -2,7 +2,7 @@
 
 #include "imgui.h"
 
-enum class PanelTabIcon { hydrophone, submarine, captain };
+enum class PanelTabIcon { hydrophone, submarine, captain, bug };
 
 // Uses the regular ImGui tab for selection, keyboard navigation and focus.
 bool beginPanelTab(const char* label, PanelTabIcon icon, bool animate = false,
