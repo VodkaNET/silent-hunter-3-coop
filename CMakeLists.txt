@@ -25,16 +25,28 @@ target_include_directories(sh3_imgui PUBLIC ${imgui_dir} ${imgui_dir}/backends)
 target_link_libraries(sh3_imgui PUBLIC d3d11 dxgi d3dcompiler dwmapi)
 
 add_executable(sh3_panel WIN32 panel.cpp panel_graphics.cpp panel_assets.rc
-    live_session.cpp live_link.cpp lan_transport.cpp game_input.cpp)
-set_target_properties(sh3_panel PROPERTIES OUTPUT_NAME sh3_sync_panel_v6)
+    live_session.cpp live_link.cpp lan_transport.cpp game_input.cpp career.cpp career_panel.cpp)
+set_target_properties(sh3_panel PROPERTIES OUTPUT_NAME sh3_sync_panel_v7)
 target_compile_definitions(sh3_panel PRIVATE UNICODE _UNICODE)
 target_include_directories(sh3_panel PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 set_property(SOURCE panel_assets.rc APPEND PROPERTY OBJECT_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/assets/silent-hunter-iii.png")
-target_link_libraries(sh3_panel PRIVATE sh3_time sh3_imgui shell32 ws2_32 iphlpapi bcrypt windowscodecs ole32)
+target_link_libraries(sh3_panel PRIVATE sh3_time sh3_imgui shell32 comdlg32 ws2_32 iphlpapi bcrypt windowscodecs ole32)
 
 if(MSVC)
     foreach(target sh3_time sh3_probe sh3_panel)
         target_compile_options(${target} PRIVATE /W4 /permissive- /utf-8)
     endforeach()
+endif()
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(sh3_career_tests tests/career_tests.cpp career.cpp
+        live_link.cpp live_session.cpp lan_transport.cpp)
+    target_include_directories(sh3_career_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(sh3_career_tests PRIVATE sh3_time ws2_32 iphlpapi bcrypt)
+    if(MSVC)
+        target_compile_options(sh3_career_tests PRIVATE /W4 /permissive- /utf-8)
+    endif()
+    add_test(NAME sh3_career_port_cycle COMMAND sh3_career_tests)
 endif()

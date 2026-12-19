@@ -177,7 +177,7 @@ std::vector<std::string> LanTransport::receive() {
     }
     std::vector<std::string> frames;
     for (int received = 0; received < 12; ++received) {
-        char buffer[384]{};
+        char buffer[512]{};
         sockaddr_in source{};
         int sourceSize = sizeof(source);
         const int size = recvfrom(socket.socket.value, buffer, sizeof(buffer), 0,
@@ -191,10 +191,12 @@ std::vector<std::string> LanTransport::receive() {
         }
         const std::string_view packet(buffer, size);
         const auto bodyOffset = socket.prefix.size();
-        if (packet.size() <= bodyOffset + lanFrameType.size() ||
-            packet.substr(0, bodyOffset) != socket.prefix ||
-            packet.substr(bodyOffset, lanFrameType.size()) != lanFrameType ||
-            packet[bodyOffset + lanFrameType.size()] != ' ' ||
+        const auto hasType = [&](std::string_view type) {
+            return packet.size() > bodyOffset + type.size() && packet.substr(bodyOffset, type.size()) == type &&
+                   packet[bodyOffset + type.size()] == ' ';
+        };
+        if (packet.substr(0, bodyOffset) != socket.prefix ||
+            (!hasType(lanFrameType) && !hasType(careerFrameType)) ||
             (socket.peer && !sameEndpoint(source, *socket.peer))) {
             continue;
         }

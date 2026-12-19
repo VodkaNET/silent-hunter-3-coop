@@ -9,6 +9,7 @@
 
 
 #include "live_link.h"
+#include "career_panel.h"
 #include "panel_graphics.h"
 #include "imgui.h"
 #include "imgui_impl_win32.h"
@@ -60,6 +61,7 @@ struct View {
     sh3::LinkView link;
     bool pending = false;
     bool stopped = false;
+    std::string careerFrame;
 };
 
 class Controller {
@@ -129,6 +131,14 @@ public:
         changed_.notify_one();
     }
 
+    void submitCareerFrame(std::string frame) {
+        {
+            std::lock_guard lock(mutex_);
+            career_ = std::move(frame);
+        }
+        changed_.notify_one();
+    }
+
     View view() const {
         std::lock_guard lock(mutex_);
         return view_;
@@ -147,13 +157,14 @@ private:
         for (;;) {
             std::optional<Command> command;
             std::optional<sh3::HostOptions> options;
+            std::optional<std::string> career;
             std::vector<std::pair<int, bool>> steps;
             bool mapStop = false;
             {
                 std::unique_lock lock(mutex_);
                 const bool fast = link_ && sh3::highScale(link_->view().target);
                 changed_.wait_for(lock, fast ? 16ms : link_ ? 45ms : 250ms,
-                                  [this] { return command_.has_value() || !steps_.empty() || mapStop_ || options_.has_value() || shutdown_; });
+                                  [this] { return command_.has_value() || !steps_.empty() || mapStop_ || options_.has_value() || career_.has_value() || shutdown_; });
                 if (shutdown_) {
                     lock.unlock();
                     try { disconnect(); } catch (const std::exception&) {}
@@ -161,12 +172,14 @@ private:
                 }
                 command.swap(command_);
                 options.swap(options_);
+                career.swap(career_);
                 steps.swap(steps_);
                 mapStop = std::exchange(mapStop_, false);
             }
 
             bool stopped = false;
             try {
+                if (career && link_) link_->setCareerFrame(std::move(*career));
                 if (options && link_) {
                     link_->setHostOptions(*options);
                 }
@@ -214,6 +227,7 @@ private:
                 view_.live = session_.state();
                 if (link_) {
                     view_.link = link_->view();
+                    view_.careerFrame = link_->careerFrame();
                 }
                 view_.pending = command_.has_value();
                 view_.stopped = stopped;
@@ -231,6 +245,7 @@ private:
     View view_;
     std::optional<Command> command_;
     std::optional<sh3::HostOptions> options_;
+    std::optional<std::string> career_;
     std::vector<std::pair<int, bool>> steps_;
     bool mapStop_ = false;
     bool shutdown_ = false;
@@ -247,8 +262,8 @@ std::filesystem::path executablePath() {
 }
 
 
-constexpr wchar_t panelClass[] = L"SH3CoopPanelV6";
-constexpr wchar_t noticeClass[] = L"SH3CoopNoticeV6";
+constexpr wchar_t panelClass[] = L"SH3CoopPanelV7";
+constexpr wchar_t noticeClass[] = L"SH3CoopNoticeV7";
 constexpr wchar_t title[] = L"Silent Hunter 3 CO-OP";
 constexpr ImVec4 muted{0.62f, 0.71f, 0.76f, 1};
 constexpr ImVec4 teal{0.42f, 0.81f, 0.77f, 1};
@@ -291,7 +306,7 @@ PanelSettings readSettings() {
         result.logs = result.shared / L"logs";
         std::filesystem::create_directories(result.shared);
     } else if (count != 1) {
-        throw std::runtime_error("Usage: sh3_sync_panel_v6 [--host SHARED_FOLDER | --guest SHARED_FOLDER]");
+        throw std::runtime_error("Usage: sh3_sync_panel_v7 [--host SHARED_FOLDER | --guest SHARED_FOLDER]");
     } else if (_wcsicmp(executable.filename().c_str(), L"SH3-LAN-Host.exe") == 0) {
         result.lan.emplace();
         result.lan->roomCode = sh3::newRoomCode();
@@ -523,10 +538,34 @@ public:
         if (!controller_) {
             drawJoin();
         } else {
-            if (settings_.lan) drawConnection();
-            if (paired_ && !guest_) drawHostOptions();
-            drawGame();
-            drawJournal();
+            if (settings_.lan) {
+                if (!career_) career_.emplace(settings_.profile.parent_path() / "career", guest_);
+                career_->update(view_.live, view_.careerFrame);
+                if (ImGui::BeginTabBar("mainTabs")) {
+                    if (ImGui::BeginTabItem("Комната")) {
+                        drawConnection();
+                        ImGui::EndTabItem();
+                    }
+                    if (ImGui::BeginTabItem("Игра")) {
+                        drawTools();
+                        ImGui::EndTabItem();
+                    }
+                    const bool openInvite = guest_ && !careerInviteShown_ && !view_.careerFrame.empty();
+                    if (openInvite) careerInviteShown_ = true;
+                    const auto flags = openInvite ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
+                    if (ImGui::BeginTabItem("Карьера", nullptr, flags)) {
+                        career_->draw(window_);
+                        ImGui::EndTabItem();
+                    }
+                    ImGui::EndTabBar();
+                }
+                if (const auto output = career_->outgoing(); output != lastCareerFrame_) {
+                    lastCareerFrame_ = output;
+                    controller_->submitCareerFrame(output);
+                }
+            } else {
+                drawTools();
+            }
         }
         ImGui::End();
         ImGui::Render();
@@ -650,6 +689,12 @@ private:
         }
         if (saveFailed_) ImGui::TextColored(warning, "Настройки действуют до закрытия панели.");
         ImGui::EndChild();
+    }
+
+    void drawTools() {
+        if (paired_ && !guest_) drawHostOptions();
+        drawGame();
+        drawJournal();
     }
 
     void drawGame() {
@@ -794,6 +839,9 @@ private:
     std::array<char, 32> roomCode_{};
     std::array<char, 961> note_{};
     View view_;
+    std::optional<CareerPanel> career_;
+    std::string lastCareerFrame_;
+    bool careerInviteShown_ = false;
 };
 
 } // namespace

@@ -47,6 +47,8 @@ public:
     void step(LiveSession& session, int direction, bool fromHud);
     void stopForMap(LiveSession& session);
     void setHostOptions(HostOptions options);
+    void setCareerFrame(std::string frame);
+    std::string careerFrame() const;
     void disconnect(LiveSession& session);
 
 private:
@@ -75,6 +77,8 @@ private:
     void observeFrame(const std::string& data);
     std::optional<Frame> readPeer();
     void publish();
+    void receiveCareerFrame(const std::string& data);
+    void publishCareerFrame();
     void setPhase(Phase phase);
     void advance(LiveSession& session, const std::optional<Frame>& peer, Clock::time_point now);
     void begin(LiveSession& session, int scale);
@@ -120,6 +124,9 @@ private:
     bool mapStopPending_ = false;
     int queuedScale_ = 0;
     HostOptions hostOptions_{};
+    std::string careerOutput_, careerInput_;
+    std::uint64_t careerSendSequence_ = 0, careerReceiveSequence_ = 0, careerSender_ = 0;
+    Clock::time_point lastCareerSent_{}, lastCareerReceived_{};
 };
 
 } // namespace sh3

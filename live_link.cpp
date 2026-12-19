@@ -143,7 +143,11 @@ void LiveLink::observeFrame(const std::string& data) {
 std::optional<LiveLink::Frame> LiveLink::readPeer() {
     if (lan_) {
         for (const auto& data : lan_->receive()) {
-            observeFrame(data);
+            if (data.compare(0, careerFrameType.size(), careerFrameType) == 0) {
+                receiveCareerFrame(data);
+            } else {
+                observeFrame(data);
+            }
         }
     } else if (const auto data = readPeerFile()) {
         observeFrame(*data);
@@ -156,6 +160,42 @@ std::optional<LiveLink::Frame> LiveLink::readPeer() {
         return lastPeerFrame_;
     }
     return {};
+}
+
+void LiveLink::setCareerFrame(std::string frame) {
+    if (frame.size() > 400 || frame == careerOutput_) return;
+    careerOutput_ = std::move(frame);
+    lastCareerSent_ = {};
+}
+
+std::string LiveLink::careerFrame() const {
+    if (Clock::now() - lastCareerReceived_ > 2200ms ||
+        !lastPeerFrame_ || lastPeerFrame_->sender != careerSender_) return {};
+    return careerInput_;
+}
+
+void LiveLink::receiveCareerFrame(const std::string& data) {
+    auto input = std::istringstream(data);
+    std::string type, body;
+    std::uint64_t sender = 0, sequence = 0;
+    if (!(input >> type >> sender >> sequence) || type != careerFrameType || !sequence ||
+        !lastPeerFrame_ || lastPeerFrame_->sender != sender ||
+        (sender == careerSender_ && sequence <= careerReceiveSequence_)) return;
+    std::getline(input >> std::ws, body);
+    if (body.empty() || body.size() > 400) return;
+    careerSender_ = sender;
+    careerReceiveSequence_ = sequence;
+    careerInput_ = std::move(body);
+    lastCareerReceived_ = Clock::now();
+}
+
+void LiveLink::publishCareerFrame() {
+    const auto now = Clock::now();
+    if (!lan_ || !lan_->canSend() || careerOutput_.empty() || now - lastCareerSent_ < 250ms) return;
+    const auto packet = std::string(careerFrameType) + ' ' + std::to_string(own_.sender) + ' ' +
+                        std::to_string(++careerSendSequence_) + ' ' + careerOutput_;
+    lan_->send(packet);
+    lastCareerSent_ = now;
 }
 
 void LiveLink::publish() {
@@ -665,6 +705,7 @@ void LiveLink::tick(LiveSession& session) {
     }
     publish();
     updateView(session.state(), peer);
+    publishCareerFrame();
 }
 
 } // namespace sh3
