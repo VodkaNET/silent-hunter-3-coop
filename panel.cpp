@@ -12,6 +12,8 @@
 #include "career_panel.h"
 #include "game_overlay.h"
 #include "panel_graphics.h"
+#include "panel_assets.h"
+#include "panel_tabs.h"
 #include "imgui.h"
 #include "imgui_impl_win32.h"
 #include "imgui_impl_dx11.h"
@@ -331,7 +333,7 @@ std::string scaleText(float scale) {
     return value;
 }
 
-void setupStyle(float scale) {
+ImFont* setupStyle(float scale) {
     ImGui::StyleColorsDark();
     auto& style = ImGui::GetStyle();
     style.WindowPadding = {22, 19};
@@ -375,10 +377,11 @@ void setupStyle(float scale) {
     builder.AddText("—…−");
     builder.BuildRanges(&glyphs);
 
-    if (!io.Fonts->AddFontFromFileTTF(utf8(font.wstring()).c_str(), 16.0f * scale, nullptr,
-                                      glyphs.Data)) {
+    const auto fontPath = utf8(font.wstring());
+    if (!io.Fonts->AddFontFromFileTTF(fontPath.c_str(), 16.0f * scale, nullptr, glyphs.Data)) {
         throw std::runtime_error("Could not load Segoe UI.");
     }
+    return io.Fonts->AddFontFromFileTTF(fontPath.c_str(), 26.0f * scale);
 }
 
 OverlayContent scoreContent(const std::optional<sh3::career::PortView>& state) {
@@ -432,11 +435,8 @@ void beginCard(const char* id, const char* heading) {
     ImGui::TextColored(teal, "%s", heading);
 }
 
-void copyRow(const char* label, const std::string& value) {
+void copyAddressRow(const std::string& value) {
     ImGui::TableNextRow();
-    ImGui::TableNextColumn();
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextColored(muted, "%s", label);
     ImGui::TableNextColumn();
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted(value.c_str());
@@ -472,7 +472,8 @@ public:
         ImGui::CreateContext();
         ImGui::GetIO().IniFilename = nullptr;
         ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
-        setupStyle(scale_);
+        roomCodeFont_ = setupStyle(scale_);
+        SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animateIcons_, 0);
         platformReady_ = ImGui_ImplWin32_Init(window);
         renderReady_ = platformReady_ && ImGui_ImplDX11_Init(graphics_.device(), graphics_.context());
         if (!renderReady_) throw std::runtime_error("Could not initialize Dear ImGui.");
@@ -561,18 +562,18 @@ public:
         } else {
             if (settings_.lan) {
                 if (ImGui::BeginTabBar("mainTabs")) {
-                    if (ImGui::BeginTabItem("Комната")) {
+                    if (beginPanelTab("Комната", PanelTabIcon::hydrophone, animateIcons_ != FALSE)) {
                         drawConnection();
                         ImGui::EndTabItem();
                     }
-                    if (ImGui::BeginTabItem("Игра")) {
+                    if (beginPanelTab("Игра", PanelTabIcon::submarine)) {
                         drawTools();
                         ImGui::EndTabItem();
                     }
                     const bool openInvite = guest_ && !careerInviteShown_ && !view_.careerFrame.empty();
                     if (openInvite) careerInviteShown_ = true;
                     const auto flags = openInvite ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
-                    if (ImGui::BeginTabItem("Карьера", nullptr, flags)) {
+                    if (beginPanelTab("Карьера", PanelTabIcon::captain, false, flags)) {
                         if (career_) career_->draw(window_, graphics_);
                         ImGui::EndTabItem();
                     }
@@ -663,23 +664,32 @@ private:
     }
 
     void drawConnection() {
-        beginCard("connection", guest_ ? "Подключение к хосту" : "Комната LAN");
         const auto& lan = *settings_.lan;
-        if (ImGui::BeginTable("addresses", 3, ImGuiTableFlags_SizingFixedFit)) {
-            ImGui::TableSetupColumn("Поле", ImGuiTableColumnFlags_WidthFixed, 122 * scale_);
-            ImGui::TableSetupColumn("Значение", ImGuiTableColumnFlags_WidthStretch);
+        if (!ImGui::BeginTable("roomLayout", 2, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_NoPadOuterX)) return;
+        ImGui::TableSetupColumn("Код комнаты", ImGuiTableColumnFlags_WidthFixed, 248.0f * scale_);
+        ImGui::TableSetupColumn("IPv4 хоста", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableNextColumn();
+        beginCard("roomCodeCard", "Код комнаты");
+        ImGui::PushFont(roomCodeFont_);
+        ImGui::TextUnformatted(lan.roomCode.c_str());
+        ImGui::PopFont();
+        if (ImGui::Button("Копировать код")) ImGui::SetClipboardText(lan.roomCode.c_str());
+        ImGui::EndChild();
+
+        ImGui::TableNextColumn();
+        beginCard("addressCard", "IPv4 хоста");
+        if (!guest_ && addresses_.empty()) {
+            ImGui::TextWrapped("Подключи ПК к локальной сети.");
+        } else if (ImGui::BeginTable("addresses", 2, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_NoPadOuterX)) {
+            ImGui::TableSetupColumn("Адрес", ImGuiTableColumnFlags_WidthStretch);
             ImGui::TableSetupColumn("Действие", ImGuiTableColumnFlags_WidthFixed);
-            copyRow("Код комнаты", lan.roomCode);
-            if (guest_) {
-                copyRow("IPv4 хоста", utf8(lan.address));
-            } else {
-                for (const auto& address : addresses_) copyRow("IPv4 хоста", utf8(address));
-            }
+            if (guest_) copyAddressRow(utf8(lan.address));
+            else for (const auto& address : addresses_) copyAddressRow(utf8(address));
             ImGui::EndTable();
         }
-        if (!guest_ && addresses_.empty()) ImGui::TextColored(muted, "Подключи ПК к локальной сети.");
         ImGui::TextColored(muted, "UDP %u", static_cast<unsigned>(lan.port));
         ImGui::EndChild();
+        ImGui::EndTable();
     }
 
     void drawHostOptions() {
@@ -839,6 +849,8 @@ private:
     sh3::GameInput input_;
     HWND window_ = nullptr;
     bool tabHeld_ = false;
+    BOOL animateIcons_ = TRUE;
+    ImFont* roomCodeFont_ = nullptr;
     float scale_ = 1;
     UINT width_ = 0, height_ = 0;
     bool platformReady_ = false, renderReady_ = false, minimized_ = false;
@@ -902,7 +914,11 @@ bool registerWindowClass(HINSTANCE instance, const wchar_t* name, WNDPROC proc) 
     type.lpfnWndProc = proc;
     type.lpszClassName = name;
     type.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    type.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    const auto icon = MAKEINTRESOURCEW(IDI_SH3_APP);
+    type.hIcon = static_cast<HICON>(LoadImageW(instance, icon, IMAGE_ICON,
+        GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_SHARED));
+    type.hIconSm = static_cast<HICON>(LoadImageW(instance, icon, IMAGE_ICON,
+        GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED));
     return RegisterClassExW(&type) != 0;
 }
 

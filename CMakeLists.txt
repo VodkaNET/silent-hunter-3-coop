@@ -28,13 +28,14 @@ add_library(sh3_imgui STATIC
 target_include_directories(sh3_imgui PUBLIC ${imgui_dir} ${imgui_dir}/backends)
 target_link_libraries(sh3_imgui PUBLIC d3d11 dxgi d3dcompiler dwmapi)
 
-add_executable(sh3_panel WIN32 panel.cpp panel_graphics.cpp panel_assets.rc
+add_executable(sh3_panel WIN32 panel.cpp panel_graphics.cpp panel_tabs.cpp panel_assets.rc
     live_session.cpp live_link.cpp lan_transport.cpp game_input.cpp career.cpp career_panel.cpp native_patrol.cpp realism.cpp game_overlay.cpp)
 set_target_properties(sh3_panel PROPERTIES OUTPUT_NAME sh3_sync_panel_v9)
 target_compile_definitions(sh3_panel PRIVATE UNICODE _UNICODE)
 target_include_directories(sh3_panel PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 set_property(SOURCE panel_assets.rc APPEND PROPERTY OBJECT_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/assets/silent-hunter-iii.png")
+    "${CMAKE_CURRENT_SOURCE_DIR}/assets/silent-hunter-iii.png"
+    "${CMAKE_CURRENT_SOURCE_DIR}/assets/silent-hunter-iii.ico")
 target_link_libraries(sh3_panel PRIVATE sh3_time sh3_imgui shell32 comdlg32 ws2_32 iphlpapi bcrypt msimg32 windowscodecs ole32)
 
 if(MSVC)

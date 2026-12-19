@@ -1,3 +1,4 @@
 #include "panel_assets.h"
 
+IDI_SH3_APP ICON "assets/silent-hunter-iii.ico"
 IDR_SH3_LOGO RCDATA "assets/silent-hunter-iii.png"

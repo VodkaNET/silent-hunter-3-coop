@@ -1,0 +1,82 @@
+#include "panel_tabs.h"
+
+#include <cmath>
+
+namespace {
+
+void drawPanelTabIcon(ImDrawList& draw, PanelTabIcon icon, ImVec2 origin, float size, bool animate) {
+    constexpr ImU32 white = IM_COL32_WHITE;
+    const float unit = size / 20.0f;
+    const float stroke = 1.4f * unit;
+    const auto at = [&](float x, float y) {
+        return ImVec2{origin.x + x * unit, origin.y + y * unit};
+    };
+
+    switch (icon) {
+    case PanelTabIcon::hydrophone: {
+        constexpr float turn = 6.2831853f;
+        const float angle = animate ? static_cast<float>(std::fmod(ImGui::GetTime(), 3.6) / 3.6) * turn : -0.75f;
+        const auto polar = [&](float radius, float direction) {
+            return at(10 + radius * std::cos(direction), 10 + radius * std::sin(direction));
+        };
+        draw.AddCircle(at(10, 10), 8 * unit, IM_COL32(255, 255, 255, 150), 24, stroke);
+        draw.AddCircle(at(10, 10), 4.7f * unit, IM_COL32(255, 255, 255, 78), 16, unit);
+        draw.PathArcTo(at(10, 10), 8 * unit, angle - 0.6f, angle + 0.13f, 8);
+        draw.PathStroke(white, ImDrawFlags_None, 2 * unit);
+        draw.AddLine(at(10, 10), polar(7.5f, angle), white, stroke);
+        draw.AddCircleFilled(at(10, 10), 1.35f * unit, white, 8);
+        break;
+    }
+    case PanelTabIcon::submarine: {
+        // Type VII side profile with a raked bow, gun and a raised conning tower.
+        const ImVec2 hull[]{at(0.6f, 11.6f), at(3.0f, 11), at(15.7f, 11), at(19.6f, 9.7f),
+                            at(18.5f, 13.6f), at(15.7f, 15.0f), at(5, 15), at(2.5f, 14)};
+        draw.AddConvexPolyFilled(hull, IM_ARRAYSIZE(hull), white);
+        const ImVec2 tower[]{at(7.2f, 11.5f), at(7.9f, 7.7f), at(11.1f, 7.7f), at(12.1f, 11.5f)};
+        draw.AddConvexPolyFilled(tower, IM_ARRAYSIZE(tower), white);
+        draw.AddLine(at(9.4f, 8.0f), at(9.4f, 4.7f), white, stroke);
+        draw.AddLine(at(9.4f, 4.7f), at(11.1f, 4.7f), white, stroke);
+        draw.AddLine(at(13.5f, 11.1f), at(13.5f, 9.4f), white, stroke);
+        draw.AddLine(at(13.5f, 9.4f), at(16.0f, 8.8f), white, stroke);
+        break;
+    }
+    case PanelTabIcon::captain: {
+        const ImVec2 cap[]{at(3.8f, 5.2f), at(6.7f, 2.8f), at(10, 2.0f), at(13.3f, 2.8f),
+                           at(16.2f, 5.2f), at(14.2f, 6.9f), at(5.8f, 6.9f)};
+        draw.AddConvexPolyFilled(cap, IM_ARRAYSIZE(cap), white);
+        draw.AddLine(at(5.5f, 8.1f), at(14.5f, 8.1f), white, stroke);
+        const ImVec2 head[]{at(6.7f, 9.4f), at(13.3f, 9.4f), at(12.7f, 11.7f),
+                            at(10.9f, 13.1f), at(9.1f, 13.1f), at(7.3f, 11.7f)};
+        draw.AddConvexPolyFilled(head, IM_ARRAYSIZE(head), white);
+        const ImVec2 shoulders[]{at(2.5f, 18.5f), at(3.4f, 15.9f), at(7.7f, 14.2f), at(10, 16.3f),
+                                 at(12.3f, 14.2f), at(16.6f, 15.9f), at(17.5f, 18.5f)};
+        draw.AddConcavePolyFilled(shoulders, IM_ARRAYSIZE(shoulders), white);
+        break;
+    }
+    }
+}
+
+} // namespace
+
+bool beginPanelTab(const char* label, PanelTabIcon icon, bool animate, ImGuiTabItemFlags flags) {
+    const auto padding = ImGui::GetStyle().FramePadding;
+    const float iconSize = ImGui::GetFontSize() * 1.15f;
+    const float gap = ImGui::GetFontSize() * 0.45f;
+    const auto textColor = ImGui::GetColorU32(ImGuiCol_Text);
+    const auto textSize = ImGui::CalcTextSize(label);
+    ImGui::SetNextItemWidth(padding.x * 2 + iconSize + gap + textSize.x);
+    ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(0, 0, 0, 0));
+    const bool selected = ImGui::BeginTabItem(label, nullptr, flags);
+    ImGui::PopStyleColor();
+    if (ImGui::IsItemVisible()) {
+        const auto start = ImGui::GetItemRectMin();
+        const auto end = ImGui::GetItemRectMax();
+        const auto middle = (start.y + end.y) * 0.5f;
+        auto& draw = *ImGui::GetWindowDrawList();
+        draw.PushClipRect(start, end, true);
+        drawPanelTabIcon(draw, icon, {start.x + padding.x, middle - iconSize * 0.5f}, iconSize, animate);
+        draw.AddText({start.x + padding.x + iconSize + gap, middle - textSize.y * 0.5f}, textColor, label);
+        draw.PopClipRect();
+    }
+    return selected;
+}
