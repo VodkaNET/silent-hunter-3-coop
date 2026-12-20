@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -29,6 +30,21 @@ struct Manifest {
     int realism = -1;
     std::optional<PatrolZone> zone;
 };
+
+struct BoatLayer {
+    bool tower = false;
+    std::array<float, 4> position{}, crop{};
+};
+
+std::vector<BoatLayer> boatLayers(const std::filesystem::path& game, const std::string& type,
+                                  const std::array<std::string, 19>& equipment);
+
+struct BoatSpecs {
+    std::string length, width, surface, submerged, depth, periscope;
+    std::filesystem::path preview;
+};
+
+BoatSpecs boatSpecs(const std::filesystem::path& game, std::string_view type);
 
 struct SavedLoadout {
     std::optional<int> torpedoes;

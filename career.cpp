@@ -483,6 +483,99 @@ std::string missionName(const Manifest& manifest) {
     return "Coop_" + manifest.id + "_" + std::to_string(manifest.patrol) + "_R" + std::to_string(manifest.revision);
 }
 
+std::vector<BoatLayer> boatLayers(const std::filesystem::path& game, const std::string& type,
+                                  const std::array<std::string, 19>& equipment) {
+    std::vector<BoatLayer> result;
+    if (game.empty()) return result;
+    const auto list = [](std::string input, std::array<float, 4>& values) {
+        if (const auto comment = input.find(';'); comment != input.npos) input.resize(comment);
+        std::replace(input.begin(), input.end(), ',', ' ');
+        std::istringstream parser(input);
+        parser.imbue(std::locale::classic());
+        for (auto& v : values)
+            if (!(parser >> v) || !std::isfinite(v) || v < 0) return false;
+        return (parser >> std::ws).eof() && values[2] > 0 && values[3] > 0;
+    };
+    constexpr const char* slots[]{"Z01", "M01", "A01", "A02", "S01", "S02", "S03"};
+    std::filesystem::path layout;
+    for (size_t i = 0; i < std::size(slots); ++i) {
+        const auto& id = equipment[i];
+        if (i && layout.empty()) break;
+        if ((id.empty() || id == "NULL") && (i || type != "SSTypeXXI")) continue;
+        const auto catalog = ini(game / "data/Cfg/Basic.cfg", slots[i], false);
+        std::string index;
+        for (const auto& [key, raw] : catalog) {
+            if (key.rfind("Dummy", 0) != 0 || !digits(key.substr(5))) continue;
+            const auto part = trim(raw.substr(0, raw.find(';')));
+            if (_stricmp(part.c_str(), id.c_str()) == 0 || (!i && type == "SSTypeXXI" && part == "NULL")) {
+                index = value(catalog, "Idx" + key.substr(5));
+                break;
+            }
+        }
+        if (!digits(index) || index.size() > 3) continue;
+        if (!i) layout = game / "data/Menu/cfg/game" / ("conning_barracks_" + index + ".cfg");
+        const auto fields = ini(layout, i ? slots[i] : "CT", false);
+        std::string suffix;
+        if (i) {
+            for (const auto& [key, raw] : fields) {
+                if (key.rfind("GunIdx", 0) == 0 && digits(key.substr(6)) && raw == index) {
+                    suffix = key.substr(6);
+                    break;
+                }
+            }
+            if (suffix.empty()) continue;
+        }
+        BoatLayer layer;
+        layer.tower = !i;
+        const auto material = value(fields, "Mat" + suffix + " 0");
+        if (_stricmp(material.c_str(), i ? "data/menu/data/damage/guns.tga" : "data/menu/data/damage/coning.tga") ||
+            !list(value(fields, "Pos" + suffix), layer.position) ||
+            !list(value(fields, "Crop" + suffix + " 0"), layer.crop)) continue;
+        const auto& pos = layer.position;
+        const auto& uv = layer.crop;
+        if (pos[0] + pos[2] > 1024 || pos[1] > 672 || pos[1] - pos[3] < 525 ||
+            uv[0] + uv[2] > 1.001f || uv[1] + uv[3] > 1.001f) continue;
+        result.push_back(layer);
+    }
+    return result;
+}
+
+BoatSpecs boatSpecs(const std::filesystem::path& game, std::string_view type) {
+    BoatSpecs specs;
+    if (game.empty() || type.rfind("SSType", 0) != 0 || !lettersAndDigits(type)) return specs;
+    const auto model = type.substr(6);
+    const auto family = model.rfind("XXI", 0) == 0 ? "21" : model.rfind("VII", 0) == 0 ? "7" :
+                        model.rfind("IX", 0) == 0 ? "9" : model.rfind("II", 0) == 0 ? "2" : "";
+    if (*family) specs.preview = game / "data/Menu/Data" / ("Typ" + std::string(family) + "_1.tga");
+
+    const auto metric = [](const auto& fields, const char* key) {
+        auto raw = value(fields, key);
+        raw = trim(raw.substr(0, raw.find(';')));
+        const auto n = parseNumber<double>(raw);
+        if (!n || !std::isfinite(*n) || *n <= 0 || *n >= 10000 || raw.size() > 8) return std::string{};
+        std::replace(raw.begin(), raw.end(), '.', ',');
+        return raw;
+    };
+    std::error_code ec;
+    const auto root = game / "data/Submarine";
+    for (std::filesystem::directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
+        const auto name = it->path().filename().wstring();
+        if (name.rfind(L"NSS_Uboat", 0) != 0) continue;
+        const auto file = it->path() / (name + L".cfg");
+        const auto unit = ini(file, "Unit", false);
+        if (value(unit, "ClassName") != type) continue;
+        const auto properties = ini(file, "Properties", false);
+        specs.length = metric(unit, "Length");
+        specs.width = metric(unit, "Width");
+        specs.surface = metric(unit, "MaxSpeed");
+        specs.submerged = metric(unit, "MaxSpeedSubmerged");
+        specs.depth = metric(properties, "MaxDepth");
+        specs.periscope = metric(properties, "PeriscopeDepth");
+        break;
+    }
+    return specs;
+}
+
 std::string boatDisplayName(const Manifest& m, const std::filesystem::path& game) {
     if (!game.empty()) {
         const auto file = game / "data/Roster/German/Submarine" / (m.boatClass + ".cfg");
