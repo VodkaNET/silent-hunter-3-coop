@@ -253,6 +253,7 @@ void LiveLink::event(LiveSession& session, const char* name) const {
 }
 
 void LiveLink::reset(LiveSession& session, const char* eventName) {
+    watch_ = {};
     const auto start = own_.start;
     const auto target = own_.target;
     const bool requested = own_.phase == running;
@@ -275,7 +276,9 @@ void LiveLink::reset(LiveSession& session, const char* eventName) {
         view_.lastTrial = reached ? L"Последний замер: эта игра применила " + scaleLabel + L"." :
                           L"Последний замер: игра не подтвердила " + scaleLabel + L".";
         const std::string_view reason(eventName);
-        if (reason == "sync_map_input_timeout") {
+        if (reason == "sync_clock_stalled" || reason == "sync_clock_missing") {
+            view_.lastTrial = L"Запрошено ×1. Игровые часы не обновлялись секунду.";
+        } else if (reason == "sync_map_input_timeout") {
             view_.lastTrial = L"F5 не отправлен. Верните фокус игре и повторите.";
         } else if (reason == "sync_map_limit_timeout") {
             view_.lastTrial = L"Штатный предел в этой игре не разрешил " + scaleLabel + L".";
@@ -682,7 +685,11 @@ void LiveLink::updateView(const LiveState& local, const std::optional<Frame>& pe
 void LiveLink::tick(LiveSession& session) {
     const auto peer = readPeer();
     const auto now = Clock::now();
-    if (writeFailed_ && own_.phase >= preparingMap && now - lastSent_ >= 650ms) {
+    if (watch_.stalled(session.state(), now)) {
+        const auto& time = session.state().missionTime;
+        session.recordEvent("clock_watch", "threshold_ms=1000 target=" + std::to_string(session.state().target));
+        reset(session, time.empty() ? "sync_clock_missing" : "sync_clock_stalled");
+    } else if (writeFailed_ && own_.phase >= preparingMap && now - lastSent_ >= 650ms) {
         reset(session, lan_ ? "sync_network_unavailable" : "sync_shared_folder_unavailable");
     } else {
         advance(session, peer, now);

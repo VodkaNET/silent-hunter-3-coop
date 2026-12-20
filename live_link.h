@@ -14,6 +14,32 @@ namespace sh3 {
 
 enum class LinkRole { host, guest };
 
+// Observe actual samples only while the panel owns an applied high multiplier.
+class ClockWatch {
+public:
+    using Clock = std::chrono::steady_clock;
+    bool stalled(const LiveState& live, Clock::time_point now) {
+        if (!live.accelerated || !highScale(live.target) || !live.scale ||
+            live.scale->appliedScale != live.target || live.scale->selectedScale != live.target) {
+            target_ = 0;
+            return false;
+        }
+        if (target_ != live.target || now - previous_ > std::chrono::milliseconds(500) ||
+            time_ != live.missionTime) {
+            target_ = live.target;
+            time_ = live.missionTime;
+            since_ = now;
+        }
+        previous_ = now;
+        return now - since_ >= std::chrono::seconds(1);
+    }
+
+private:
+    int target_ = 0;
+    std::string time_;
+    Clock::time_point since_{}, previous_{};
+};
+
 struct HostOptions {
     bool allowFastMap = false;
     int stepDelayMs = 2000;
@@ -98,6 +124,7 @@ private:
     void updateView(const LiveState& local, const std::optional<Frame>& peer);
     void updateStepDeadline();
 
+    ClockWatch watch_;
     LinkRole role_;
     MapCommand mapCommand_;
     ForegroundCheck foregroundCheck_;
