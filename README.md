@@ -27,7 +27,7 @@ Results stay in the co-op logs. You can't yet resume a LAN patrol at sea or carr
 
 **1.** Install the same Windows build of Silent Hunter III and the same mods on every PC. Back up your careers in `Documents\SH3\data\cfg\Careers`.
 
-**2.** Use **v20** on every PC so all panels understand the guest's boat selection. Extract your copy to a writable folder outside the game directory. If you have the source code, [build both executables](#build-from-source) first.
+**2.** Use **v21** on every PC to share boat profiles and optional realism settings. Extract your copy to a writable folder outside the game directory. If you have the source code, [build both executables](#build-from-source) first.
 
 **3.** Connect all PCs to the same LAN or a trusted VPN that supports SH3's LAN lobby. Allow the tools through the firewall on **UDP and TCP port 36312**. Career and mission transfers are unencrypted.
 
@@ -64,6 +64,13 @@ Once you're connected, choose one of the two setups below. Both use SH3's **Mult
 ## Choose your mission
 
 > **Experimental support for 3–8 players** — The tools assign numbered boat profiles in room order. Check that SH3 uses the same order and that all boats have a clear path out of port. Boats start 120 m apart along the host's heading, measured between centres. Long hulls get more space to avoid overlap. The legacy **Архив кампании** tab is for two players only.
+
+**Optional LAN realism (experimental)**<br>
+After selecting a boat, the host can enable **Общие настройки реализма** in either setup. Do this before creating the patrol or preparing a standard mission. The panel reads all 17 options from the host's saved `[Current]` section in `GameplaySettings.cfg`. Open **Настроить реализм** to adjust them. Clear **Расход батарей** for unlimited battery power. Leaving sharing off keeps SH3's LAN rules.
+
+Guests receive the selection automatically. Each panel checks the local SH3 1.4 settings in memory during loading. At sea, check for **Все 17 настроек в SH3 совпадают** on each PC. The panel records the battery flag in `launch.log`. Some SH3 features may read their settings earlier. Check actual battery use while submerged.
+
+The LAN option leaves configuration files alone. On a confirmed return, a detected menu reset or panel shutdown, the tools attempt to restore the previous local values if they still match the override. If SH3 keeps the last mission clock after a match, click **Вернуть местные настройки после матча** on each panel before playing another mission.
 
 ### Sail a career patrol
 
@@ -128,8 +135,8 @@ Run these commands in PowerShell from the repository root.
 ```powershell
 cmake -S . -B build -G "Visual Studio 17 2022" -A Win32 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
 cmake --build build --config Release --target sh3_panel
-Copy-Item .\build\Release\sh3_sync_panel_v20.exe .\build\Release\SH3-LAN-Host.exe
-Copy-Item .\build\Release\sh3_sync_panel_v20.exe .\build\Release\SH3-LAN-Guest.exe
+Copy-Item .\build\Release\sh3_sync_panel_v21.exe .\build\Release\SH3-LAN-Host.exe
+Copy-Item .\build\Release\sh3_sync_panel_v21.exe .\build\Release\SH3-LAN-Guest.exe
 ```
 
 The two copies use their filenames to select the host and guest roles. Keep those names when sharing the executables. To work in Visual Studio, open `build\SilentHunter3Coop.sln` and select **Release | Win32**.
