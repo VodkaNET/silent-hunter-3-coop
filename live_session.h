@@ -5,6 +5,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <optional>
 #include <string>
 
@@ -50,6 +51,7 @@ private:
     std::optional<WriteSlot> writeSlot_;
     std::optional<ScaleOverride> override_;
     std::ofstream journal_;
+    std::future<void> faultQuery_;
     std::chrono::steady_clock::time_point started_;
     bool appliedLogged_ = false;
     bool awaitingNormal_ = false;

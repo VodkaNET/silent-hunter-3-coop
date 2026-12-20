@@ -122,6 +122,18 @@ bool TimeClient::exited() const {
     return WaitForSingleObject(process_.get(), 0) == WAIT_OBJECT_0;
 }
 
+std::optional<DWORD> TimeClient::exitCode() const {
+    DWORD code{};
+    if (!GetExitCodeProcess(process_.get(), &code)) return {};
+    return code;
+}
+
+ULONGLONG TimeClient::creationTime() const {
+    FILETIME creation{}, exit{}, kernel{}, user{};
+    if (!GetProcessTimes(process_.get(), &creation, &exit, &kernel, &user)) return 0;
+    return (static_cast<ULONGLONG>(creation.dwHighDateTime) << 32) | creation.dwLowDateTime;
+}
+
 bool TimeClient::readScale(ScaleFields& fields) const {
     return readMemory(process_.get(), manager_ + appliedScaleOffset, fields) &&
            std::isfinite(fields.selectedScale) && fields.selectedScale >= 0 &&

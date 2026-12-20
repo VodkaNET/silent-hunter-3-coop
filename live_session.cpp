@@ -1,6 +1,8 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include "live_session.h"
+#include "game_exit.h"
+#include <cstdio>
 
 #include <stdexcept>
 #include <thread>
@@ -136,10 +138,19 @@ void LiveSession::tick() {
         return;
     }
     if (client_->exited()) {
-        state_.scale.reset();
-        state_.missionTime.clear();
+        char code[32] = "exit_code=unknown";
+        if (const auto value = client_->exitCode()) std::snprintf(code, sizeof(code), "exit_code=0x%08lX", *value);
         stopAcceleration();
-        record("process_exited");
+        awaitingNormal_ = false;
+        record("process_exited", code);
+        try {
+            if (!faultQuery_.valid() || faultQuery_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+                faultQuery_ = std::async(std::launch::async, collectGameFault,
+                                         state_.journal, state_.pid, client_->creationTime());
+            } else record("event_query_busy");
+        } catch (const std::exception&) {
+            record("event_query_unavailable");
+        }
         disconnect();
         state_.message = L"SH3 закрыта. Журнал сохранён.";
         return;

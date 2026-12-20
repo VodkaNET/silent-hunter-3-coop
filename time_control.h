@@ -46,6 +46,8 @@ public:
     TimeClient(DWORD id, DWORD extraAccess, bool captureClock);
 
     bool exited() const;
+    std::optional<DWORD> exitCode() const;
+    ULONGLONG creationTime() const;
     bool readScale(ScaleFields& fields) const;
     std::string readMissionTime(bool allowSearch = true) const;
 
