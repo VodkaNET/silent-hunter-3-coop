@@ -207,6 +207,10 @@ std::vector<std::string> LanTransport::receive() {
     return frames;
 }
 
+std::uint32_t LanTransport::peerAddress() const {
+    return socket_->peer ? socket_->peer->sin_addr.s_addr : 0;
+}
+
 bool LanTransport::canSend() const { return socket_->peer.has_value(); }
 
 bool LanTransport::send(std::string_view frame) {

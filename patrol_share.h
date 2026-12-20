@@ -1,0 +1,37 @@
+#pragma once
+
+#include "lan_transport.h"
+#include "native_patrol.h"
+
+#include <future>
+#include <memory>
+
+namespace sh3::share {
+
+using Path = std::filesystem::path;
+using Progress = std::atomic<int>;
+
+// The receiver supplies the destination. Network data cannot select a game or config folder.
+std::string packCareer(const Path& source);
+Path installCareer(std::string_view packet, const Path& cfg, const patrol::Exchange& offer);
+Path latestSave(const Path& root);
+std::string packMission(const Path& game, const career::Manifest& mission, bool german);
+void installMission(std::string_view packet, const Path& game, const patrol::Exchange& offer,
+                    const patrol::Boat& guest);
+
+class Publisher {
+public:
+    Publisher(const LanSettings& settings, std::string id, std::string career);
+    ~Publisher();
+    Publisher(const Publisher&) = delete;
+    Publisher& operator=(const Publisher&) = delete;
+    void setPeer(std::uint32_t ipv4);
+    void setMission(int revision, std::string mission);
+private:
+    struct Server;
+    std::unique_ptr<Server> server_;
+};
+
+std::string fetch(const LanSettings& settings, const std::string& id, int revision, Progress& progress);
+
+} // namespace sh3::share

@@ -9,7 +9,7 @@
 
 namespace sh3 {
 
-inline constexpr std::size_t maxCareerFrameSize = 720;
+inline constexpr std::size_t maxCareerFrameSize = 800;
 
 inline constexpr std::uint16_t lanPort = 36312;
 inline constexpr std::string_view lanFrameType = "sh3-live-6";
@@ -35,6 +35,7 @@ public:
     LanTransport& operator=(const LanTransport&) = delete;
 
     std::vector<std::string> receive();
+    std::uint32_t peerAddress() const;
     bool canSend() const;
     bool send(std::string_view frame);
 

@@ -7,6 +7,7 @@
 #include "realism.h"
 #include "live_link.h"
 #include "native_patrol.h"
+#include "patrol_share.h"
 
 #include <chrono>
 #include <filesystem>
@@ -244,6 +245,72 @@ std::string read(const fs::path& path) {
     return {std::istreambuf_iterator<char>(input), {}};
 }
 
+void sharePatrol(const fs::path& root, const fs::path& careerSave, const fs::path& guestSave,
+                 const career::Manifest& mission, const patrol::Exchange& launch, const std::string& briefing) {
+    const auto game = root / "game";
+    const auto stock = career::missionName(mission);
+    const auto careerFolder = careerSave.parent_path().parent_path();
+    const auto hostBoat = launch.boat;
+    const auto guest = patrol::readBoat(guestSave);
+    write(careerFolder / "Careers.cfg", "[CAREER 000]\nPlayerName=native-career\n");
+    write(careerFolder / "0/potopil5.sav", "save bytes");
+    write(careerFolder / "0/potopil5.rms", "");
+    write(careerFolder / "0/unrelated.exe", "skip");
+    write(careerFolder / "Careers.cfg.bak", "backup");
+    auto shared = launch;
+    shared.revision = mission.revision;
+    const auto guestCfg = root / "guest-config";
+    const auto destination = guestCfg / "Careers/native-career";
+    fs::create_directories(guestCfg);
+    const auto guestGame = root / "guest-game";
+    write(guestGame / "sh3.exe", "");
+    const auto missions = guestGame / "data/MultiMissions/English";
+    fs::create_directories(missions);
+    const auto snapshot = sh3::share::packCareer(careerSave);
+    const auto scenario = sh3::share::packMission(game, mission, false);
+    const auto code = sh3::newRoomCode();
+    const sh3::LanSettings hostRoom{L"", code, 36332}, guestRoom{L"127.0.0.1", code, 36332};
+    sh3::share::Publisher server(hostRoom, mission.id, snapshot);
+    sh3::share::Progress progress{0};
+    rejects([&] { sh3::share::fetch(guestRoom, mission.id, 0, progress); }, "Sent to an unpaired guest");
+    server.setPeer(0x0100007f); // 127.0.0.1, network byte order on x86.
+    auto wrong = guestRoom;
+    wrong.roomCode = sh3::newRoomCode();
+    rejects([&] { sh3::share::fetch(wrong, mission.id, 0, progress); }, "Wrong room got a career");
+    const auto incoming = sh3::share::fetch(guestRoom, mission.id, 0, progress);
+    check(progress == 100 && incoming == snapshot, "Career changed in transit");
+    rejects([&] { sh3::share::installCareer(incoming.substr(0, incoming.size() - 1), guestCfg, shared); },
+            "Truncated career accepted");
+    auto traversal = incoming;
+    traversal.replace(4, 13, "../danger.exe");
+    rejects([&] { sh3::share::installCareer(traversal, guestCfg, shared); }, "Traversal accepted");
+    auto mismatch = shared;
+    mismatch.grid = "AF87";
+    rejects([&] { sh3::share::installCareer(incoming, guestCfg, mismatch); }, "Wrong departure accepted");
+    check(!fs::exists(destination), "Failed transfer published a partial save");
+    write(root / "conflict/Careers/native-career/Careers.cfg", "mine");
+    rejects([&] { sh3::share::installCareer(incoming, root / "conflict", shared); }, "Existing career overwritten");
+    const auto copy = sh3::share::installCareer(incoming, guestCfg, shared);
+    check(copy == destination / "0/potopil5.psc" && patrol::readBoat(copy) == hostBoat &&
+          read(destination / "0/potopil5.sav") == "save bytes" && !fs::exists(destination / "0/unrelated.exe") &&
+          !fs::exists(destination / "Careers.cfg.bak"), "Wrong career installation");
+    fs::copy_file(guestSave, destination / "0/guest.psc");
+    write(destination / "0/guest.sav", "guest");
+    fs::last_write_time(copy, fs::file_time_type::clock::now() - 10s);
+    const auto next = sh3::share::installCareer(incoming, guestCfg, shared);
+    check(patrol::readBoat(next) == guest, "Reconnect replaced guest customization");
+    server.setMission(mission.revision, scenario);
+    rejects([&] { sh3::share::fetch(guestRoom, mission.id, 1, progress); }, "Outdated mission sent");
+    const auto packet = sh3::share::fetch(guestRoom, mission.id, mission.revision, progress);
+    rejects([&] { sh3::share::installMission(packet, guestGame, shared, hostBoat); }, "Wrong guest boat installed");
+    sh3::share::installMission(packet, guestGame, shared, guest);
+    sh3::share::installMission(packet, guestGame, shared, guest);
+    const auto target = missions / stock / (stock + ".mis");
+    check(read(target) == briefing, "Mission bytes differ");
+    write(target, "guest edits");
+    rejects([&] { sh3::share::installMission(packet, guestGame, shared, guest); }, "Mission overwritten");
+}
+
 void nativeDeparture(const fs::path& root) {
     const auto hostSave = root / "source/123.psc";
     const auto guestSave = root / "source/guest.psc";
@@ -326,6 +393,7 @@ void nativeDeparture(const fs::path& root) {
               != std::string::npos && briefing.find("[Objective ") == std::string::npos &&
           briefing.find("Long=1218729.000000") != std::string::npos,
           "Career briefing must use localized stock labels, the selected patrol's ports and preparation coordinates");
+    sharePatrol(root, careerSave, guestSave, mission, launch, briefing);
     const auto loadout = career::readSavedLoadout(careerSave);
     check(loadout.torpedoes == 2 && loadout.crew && loadout.crew->roster == 2 && loadout.crew->aboard == 1 &&
           loadout.crew->medals == 1, "The dated crew snapshot and saved torpedo slots must be counted separately");

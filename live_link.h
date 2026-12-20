@@ -48,6 +48,7 @@ public:
     void stopForMap(LiveSession& session);
     void setHostOptions(HostOptions options);
     void setCareerFrame(std::string frame);
+    std::uint32_t peerAddress() const { return lan_ ? lan_->peerAddress() : 0; }
     std::string careerFrame() const;
     void disconnect(LiveSession& session);
 
