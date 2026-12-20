@@ -170,6 +170,13 @@ void players(const fs::path& root) {
           !sh3::validNickname(" ") && !sh3::validNickname("Joe\n") && !sh3::validNickname("\xff"), "Nickname bounds");
     const auto path = root / "player.dat";
     sh3::PlayerProfile profile{"Кэп 47", sh3::Avatar::custom, std::string(sh3::avatarBytes, '\0')};
+    const sh3::PlayerProfile visitor{"Волк", sh3::Avatar::wolf, {}};
+    const auto hostView = sh3::playerNames(false, profile, &visitor);
+    const auto guestView = sh3::playerNames(true, visitor, &profile);
+    check(hostView.host == profile.name && hostView.guest == visitor.name &&
+          hostView.host == guestView.host && hostView.guest == guestView.guest, "Identical score row order");
+    check(sh3::playerNames(true, visitor, nullptr).host == "Хост" &&
+          sh3::playerNames(false, profile, nullptr).guest == "Гость", "Unknown peer fallback");
     for (size_t i = 0; i < profile.rgba.size(); ++i) profile.rgba[i] = static_cast<char>(i % 251);
     sh3::savePlayer(path, profile);
     const auto loaded = sh3::loadPlayer(path, false);

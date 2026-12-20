@@ -1,6 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include "game_overlay.h"
+#include "panel_assets.h"
 #include "panel_graphics.h"
 
 #include <algorithm>
@@ -9,7 +10,6 @@
 namespace {
 
 constexpr wchar_t windowClass[] = L"SH3CoopOverlayV8";
-constexpr wchar_t brand[] = L"Silent Hunter 3 CO-OP";
 constexpr COLORREF white = RGB(245, 246, 247);
 constexpr COLORREF soft = RGB(188, 198, 201);
 constexpr COLORREF outline = RGB(79, 91, 94);
@@ -35,7 +35,7 @@ bool GameOverlay::registerClass(HINSTANCE instance) {
 
 void GameOverlay::initialize(HINSTANCE instance) {
     window_ = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
-                              windowClass, brand, WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, instance, this);
+                              windowClass, SH3_TOOLS_TITLE, WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, instance, this);
     if (window_) SetLayeredWindowAttributes(window_, 0, 224, LWA_ALPHA);
 }
 
@@ -52,7 +52,7 @@ void GameOverlay::update(HWND game, OverlayContent content) {
     const int dpi = static_cast<int>(GetDpiForWindow(game));
     const auto px = [dpi](int value) { return MulDiv(value, dpi, 96); };
     const int margin = px(15);
-    const int width = std::min<int>(area.right - 2 * margin, px(content.score ? 506 : 322));
+    const int width = std::min<int>(area.right - 2 * margin, px(content.score ? 636 : 366));
     const int height = px(content.score ? 177 : 88);
     if (width < px(200) || area.bottom < height + margin) {
         ShowWindow(window_, SW_HIDE);
@@ -107,7 +107,7 @@ void GameOverlay::paint(HDC dc) const {
                                    DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
     const auto previous = SelectObject(dc, font);
     graphics_.drawOverlayLogo(dc, px(12), px(9), px(125), px(40));
-    text(dc, brand, {px(148), px(8), bounds.right - px(12), px(50)}, white);
+    text(dc, SH3_TOOLS_TITLE, {px(148), px(8), bounds.right - px(12), px(50)}, white);
 
     const RECT divider{px(12), px(54), bounds.right - px(12), px(55)};
     FillRect(dc, &divider, brush);
@@ -115,9 +115,10 @@ void GameOverlay::paint(HDC dc) const {
     if (content_.score) {
         const auto headings = content_.patrol ? std::array{L"Игрок", L"Всего, т", L"", L"Торг., т", L"Воен., т", L"Заслуги"} :
             std::array{L"Капитан", L"Тоннаж", L"Всего", L"Торговые", L"Боевые", L"Прочие"};
-        const auto fractions = content_.patrol ? std::array{0, 20, 40, 40, 59, 78, 100} : std::array{0, 20, 38, 51, 69, 84, 100};
+        const auto fractions = content_.patrol ? std::array{0, 36, 52, 52, 68, 84, 100} : std::array{0, 36, 50, 60, 75, 87, 100};
         const int contentWidth = bounds.right - 2 * px(12);
         for (size_t column = 0; column < headings.size(); ++column) {
+            if (!headings[column][0]) continue;
             const int left = px(12) + MulDiv(contentWidth, fractions[column], 100);
             const int right = px(12) + MulDiv(contentWidth, fractions[column + 1], 100) - px(3);
             text(dc, headings[column], {left, px(83), right, px(104)}, soft);

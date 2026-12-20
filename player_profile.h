@@ -21,6 +21,16 @@ struct PlayerProfile {
     std::string rgba;
 };
 
+struct PlayerNames {
+    std::string host, guest;
+};
+
+// Score rows are always ordered by role, including on the guest's panel.
+inline PlayerNames playerNames(bool guest, const PlayerProfile& local, const PlayerProfile* peer) {
+    if (guest) return {peer ? peer->name : "Хост", local.name};
+    return {local.name, peer ? peer->name : "Гость"};
+}
+
 bool validNickname(std::string_view text);
 PlayerProfile loadPlayer(const std::filesystem::path& path, bool guest);
 void savePlayer(const std::filesystem::path& path, const PlayerProfile& player);

@@ -1062,18 +1062,19 @@ void CareerPanel::overlay(OverlayContent& content, bool tab) const {
     content = {};
     content.score = content.patrol = true;
     content.caption = preview ? L"Сверь итоги · Ctrl+Shift+F9 сохранить · Ctrl+Shift+F8 перечитать" : L"Итоги похода";
-    const auto row = [&](int index, const wchar_t* name, const sh3::patrol::Score& value) {
+    const auto row = [&](int index, const sh3::patrol::Score& value) {
         wchar_t points[24]{};
         swprintf_s(points, L"%.2f", value.renownHundredths / 100.0);
-        content.rows[index] = {name, std::to_wstring(value.merchantTonnage + value.warshipTonnage), L"",
+        content.rows[index] = {L"", std::to_wstring(value.merchantTonnage + value.warshipTonnage), L"",
             std::to_wstring(value.merchantTonnage), std::to_wstring(value.warshipTonnage), points};
     };
     const auto& a = scores.host;
     const auto& b = scores.guest;
-    row(0, L"Хост", a);
-    row(1, L"Гость", b);
-    row(2, L"Вместе", {a.merchantTonnage + b.merchantTonnage, a.warshipTonnage + b.warshipTonnage,
-                       a.renownHundredths + b.renownHundredths});
+    row(0, a);
+    row(1, b);
+    row(2, {a.merchantTonnage + b.merchantTonnage, a.warshipTonnage + b.warshipTonnage,
+            a.renownHundredths + b.renownHundredths});
+    content.rows[2][0] = L"Вместе";
 }
 
 void CareerPanel::drawMultiplayer(HWND window, const PanelGraphics& graphics) {

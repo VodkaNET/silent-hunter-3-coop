@@ -284,7 +284,6 @@ std::filesystem::path executablePath() {
 
 
 constexpr wchar_t panelClass[] = L"SH3CoopPanelV8";
-constexpr wchar_t title[] = L"Silent Hunter 3 CO-OP";
 constexpr ImVec4 muted{0.62f, 0.71f, 0.76f, 1};
 constexpr ImVec4 teal{0.42f, 0.81f, 0.77f, 1};
 constexpr ImVec4 warning{1.0f, 0.71f, 0.45f, 1};
@@ -326,7 +325,7 @@ PanelSettings readSettings() {
         result.logs = result.shared / L"logs";
         std::filesystem::create_directories(result.shared);
     } else if (count != 1) {
-        throw std::runtime_error("Usage: sh3_sync_panel_v11 [--host SHARED_FOLDER | --guest SHARED_FOLDER]");
+        throw std::runtime_error("Usage: sh3_sync_panel_v12 [--host SHARED_FOLDER | --guest SHARED_FOLDER]");
     } else if (_wcsicmp(executable.filename().c_str(), L"SH3-LAN-Host.exe") == 0) {
         result.lan.emplace();
         result.lan->roomCode = sh3::newRoomCode();
@@ -408,8 +407,6 @@ ImFont* setupStyle(float scale) {
 OverlayContent scoreContent(const std::optional<sh3::career::PortView>& state) {
     OverlayContent result;
     result.score = true;
-    result.rows[0][0] = L"Хост";
-    result.rows[1][0] = L"Гость";
     result.rows[2][0] = L"Вместе";
     for (auto& row : result.rows) {
         for (size_t column = 1; column < row.size(); ++column) row[column] = L"—";
@@ -557,9 +554,8 @@ public:
         }
         if (settings_.lan && !closing_) {
             if (!career_) career_.emplace(settings_.profile.parent_path() / "career", *settings_.lan);
-            const auto& nick = players_.local().name;
-            const auto other = view_.link.player ? view_.link.player->name : guest_ ? "Хост" : "Гость";
-            career_->playerNames(guest_ ? other : nick, guest_ ? nick : other);
+            const auto names = playerNames();
+            career_->playerNames(names.host, names.guest);
             career_->update(view_.live, view_.careerFrame, view_.peerAddress);
             if (const auto output = career_->outgoing(); output != lastCareerFrame_) {
                 lastCareerFrame_ = output;
@@ -782,7 +778,7 @@ private:
         ImGui::BeginGroup();
         graphics_.drawLogo(logo);
         ImGui::TextColored(muted, "%s", !paired_ ? "Диагностика SH3" :
-                                    guest_ ? "CO-OP   /   Гость" : "CO-OP   /   Хост");
+                                    guest_ ? "CO-OP Tools   /   Гость" : "CO-OP Tools   /   Хост");
         ImGui::EndGroup();
         if (!controller_) { ImGui::Spacing(); return; }
         ImGui::SameLine(0, 24*scale_);
@@ -948,6 +944,10 @@ private:
         ImGui::EndChild();
     }
 
+    sh3::PlayerNames playerNames() const {
+        return sh3::playerNames(guest_, players_.local(), view_.link.player.get());
+    }
+
     void updateNotice() {
         const auto game = GetForegroundWindow();
         DWORD owner = 0;
@@ -968,6 +968,12 @@ private:
             content.caption = L"Выбрано ×" + std::to_wstring(view_.link.preview);
         }
         if (career_ && (tabHeld_ || content.caption.empty())) career_->overlay(content, tabHeld_);
+        // The career preview may replace the Tab report, including both player rows.
+        if (content.score) {
+            const auto names = playerNames();
+            content.rows[0][0] = wide(names.host);
+            content.rows[1][0] = wide(names.guest);
+        }
         overlay_.update(game, std::move(content));
     }
 
@@ -1070,7 +1076,7 @@ int runPanel(HINSTANCE instance, int show) {
     RECT usable{};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &usable, 0);
     const auto height = std::min<LONG>(MulDiv(panel.joining() ? 570 : 820, dpi, 96), usable.bottom - usable.top - 24);
-    const auto window = CreateWindowExW(0, panelClass, title, WS_OVERLAPPEDWINDOW,
+    const auto window = CreateWindowExW(0, panelClass, SH3_TOOLS_TITLE, WS_OVERLAPPEDWINDOW,
         CW_USEDEFAULT, CW_USEDEFAULT, MulDiv(780, dpi, 96), height, nullptr, nullptr, instance, &panel);
     if (!window) throw std::runtime_error("Could not open the panel window.");
 
@@ -1108,7 +1114,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     try {
         status = runPanel(instance, show);
     } catch (const std::exception& error) {
-        MessageBoxW(nullptr, wide(error.what()).c_str(), title, MB_OK | MB_ICONERROR);
+        MessageBoxW(nullptr, wide(error.what()).c_str(), SH3_TOOLS_TITLE, MB_OK | MB_ICONERROR);
     }
     if (SUCCEEDED(com)) CoUninitialize();
     return status;
