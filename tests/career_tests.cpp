@@ -10,6 +10,7 @@
 #include "game_exit.h"
 #include "native_patrol.h"
 #include "patrol_share.h"
+#include "port_save.h"
 #include "game_overlay.h"
 
 #include <chrono>
@@ -892,7 +893,21 @@ void legacyAndRealism(const fs::path& root) {
 
 // Drive the actual host and guest panels without a renderer or a real game.
 struct CareerPanelFixture {
-    static void run(const fs::path& root) {
+    static void portFiles(const fs::path& root, bool guest) {
+        const std::string gear =
+            "E01=NULL\nE02=NULL\nM01=-1\nA01=7\nA02=-100\nS01=-100\nS02=-100\nS03=-100\n"
+            "SnorkelUpg=-1\nHydrophoneUpg=1271\nSonarUpg=-1\nRadarWarningReceiverUpg=-1\n"
+            "Decoy_LauncherUpg=-1\nALB=-1\nTAR=-1\nDeparturePointLong=-286145\n"
+            "DeparturePointLat=5673412\nDeparturePointHeading=180\n";
+        write(root/"Careers.cfg", ("[CAREER 000]\nPatrols=1\nSubType=1\nSubVersion=1\nZ01=7\nRadarUpg=-1\n" + gear).c_str());
+        write(root/"Patrols.cfg", "[PATROL 000]\nSubName=U-707\nEndYear=1943\nEndMonth=5\nEndDay=5\nEndHour=4\nEndMin=29\n");
+        write(root/"Patrols_0.cfg", "[PATROL 001]\nSubType=1\nSubVersion=1\nSubName=U-707\nPatrolArea=BD39\n"
+              "StartYear=1943\nStartMonth=5\nStartDay=5\nStartHour=4\nStartMin=29\nNbDaysInBase=28\n");
+        write(root/"Careers_0.cfg", ("[CAREER 001]\n" + gear + (guest ? "Z01=8\nRadarUpg=1277\n" :
+            "Z01=7\nRadarUpg=1276\n")).c_str());
+    }
+
+    static void run(const fs::path& root, bool port = false) {
         const auto code = sh3::newRoomCode();
         CareerPanel host(root/"host/career", {L"", code, 36339});
         CareerPanel guest(root/"guest/career", {L"127.0.0.1", code, 36339});
@@ -911,11 +926,30 @@ struct CareerPanelFixture {
         const auto shared = base + "Z01=data/objects/Turm7c_3_hd\nR01=FuMO30\nCrtYear=1943\nCrtMonth=6\n"
             "CrtDay=2\nCrtHour=4\nCrtMin=29\nPatrolArea=BD39\nDeparturePointLong=-286145\n"
             "DeparturePointLat=5673412\nDeparturePointHeading=180\n";
-        write(save, shared.c_str());
-        write(save.parent_path() / "1.sav", "host");
-        write(save.parent_path().parent_path() / "Careers.cfg", "[CAREER 000]\n");
-        host.loadBoat(save);
-        host.startSharing();
+        if (port) {
+            for (auto panel : {&host, &guest})
+                write(panel->gamePath_ / "data/Cfg/Basic.cfg",
+                      "[SUBMARINE1]\nName1=VIIC\n[SUBMARINE_AMMO3]; VII\nType=1\nVersion=1\nSNK_MASK=Mask7\n"
+                      "[Z01]\nIdx7=7\nDummy7=data/objects/Turm7c_3_hd\nIdx8=8\nDummy8=data/objects/Turm7c_4_hd\n"
+                      "[A01]\nIdx2=7\nDummy2=Shield\n[EQUIP2]\nNameIdx1=1271\nNbSub1=1\nSub10=1\nName10=KDB\n"
+                      "[EQUIP4]\nNameIdx1=1276\nNbSub1=1\nSub10=1\nName10=FuMO30\nNameIdx2=1277\nName2=FuMO61\n");
+            const auto dir = save.parent_path().parent_path();
+            portFiles(dir, false);
+            auto slots = patrol::portSaves(dir, host.gamePath_);
+            check(slots.size() == 2 && slots.front().after && slots.front().error.empty() &&
+                  slots.front().boat.equipment[14] == "NULL", "Post-patrol equipment");
+            rejects([&]{host.choosePort(slots.front(), true);}, "Previous return supplied new orders");
+            host.choosePort(slots.back(), true);
+            const auto& gear = host.nativeBoat_->equipment;
+            check(host.nativeMission_->date == "194306020429" && gear[2] == "Shield" &&
+                  gear[10] == "Mask7" && gear[11] == "NULL" && gear[12] == "KDB", "Port catalog or date");
+        } else {
+            write(save, shared.c_str());
+            write(save.parent_path() / "1.sav", "host");
+            write(save.parent_path().parent_path() / "Careers.cfg", "[CAREER 000]\n");
+            host.loadBoat(save);
+            host.startSharing();
+        }
         sh3::LiveState live;
         const auto step = [&] {
             auto h = host.outgoing(), g = guest.outgoing();
@@ -935,9 +969,20 @@ struct CareerPanelFixture {
         wait([&]{return guest.guestChoosing_;}, "Guest did not receive seed");
         step();
         check(host.fleet_.empty() && !host.nativePeer_, "Seed was used as the guest's choice");
-        const auto dir = guest.seedRoot_ / "1";
-        write(dir / "custom.psc", (base + "Z01=data/objects/Turm7c_4_hd\nR01=FuMO61\n").c_str());
-        write(dir / "custom.sav", "guest");
+        if (port) {
+            check(sh3::share::latestSave(guest.seedRoot_, false).empty(), "Unexpected sea save");
+            portFiles(guest.seedRoot_, true);
+            guest.choosePort(patrol::portDeparture(guest.seedRoot_, guest.gamePath_, 1), true);
+            int index = -1;
+            const auto existing = sh3::share::installCareer(sh3::share::packCareer(host.seedRoot_, 1),
+                guest.cfgPath_, *host.nativeExchange(), guest.gamePath_, &index);
+            check(index == 1 && patrol::portDeparture(existing, guest.gamePath_, 1).boat == *guest.nativeBoat_,
+                  "Guest build overwritten on reconnect");
+        } else {
+            const auto dir = guest.seedRoot_ / "1";
+            write(dir / "custom.psc", (base + "Z01=data/objects/Turm7c_4_hd\nR01=FuMO61\n").c_str());
+            write(dir / "custom.sav", "guest");
+        }
         wait([&]{return host.fleet_.size() == 2;}, "Custom guest save not sent");
         check(host.fleet_[1].equipment[14] == "FuMO61", "Wrong guest radar");
         host.prepareMission();
@@ -1011,6 +1056,11 @@ int main(int argc, char** argv) {
     }
     try {
         Workspace workspace;
+        if (argc == 2 && std::string_view(argv[1]) == "--port-lobby") {
+            CareerPanelFixture::run(workspace.directory(), true);
+            std::cout << "Port-only lobby preparation passed\n";
+            return 0;
+        }
         if (argc == 2 && std::string_view(argv[1]) == "--lobby") {
             CareerPanelFixture::run(workspace.directory());
             std::cout << "Host and guest lobby preparation passed\n";

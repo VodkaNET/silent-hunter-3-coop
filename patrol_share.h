@@ -12,9 +12,10 @@ using Path = std::filesystem::path;
 using Progress = std::atomic<int>;
 
 // The receiver supplies the destination. Network data cannot select a game or config folder.
-std::string packCareer(const Path& source);
-Path installCareer(std::string_view packet, const Path& cfg, const patrol::Exchange& offer);
-Path latestSave(const Path& root);
+std::string packCareer(const Path& source, int portIndex = -1);
+Path installCareer(std::string_view packet, const Path& cfg, const patrol::Exchange& offer,
+                   const Path& game = {}, int* portIndex = nullptr);
+Path latestSave(const Path& root, bool required = true);
 std::string packMission(const Path& game, const career::Manifest& mission, bool german);
 // SH3 copies the selected LAN scenario to the local configuration folder.
 bool lobbyMatches(const Path& cfg, std::string_view packet);

@@ -305,6 +305,8 @@ std::istringstream reader(std::string_view text) {
 
 } // namespace
 
+bool validManifest(const Manifest& mission) { return valid(mission); }
+
 bool validDate(std::string_view date) {
     if (date.size() != 12 || !digits(date) || date < "193901010000" || date > "194512312359") return false;
     const auto field = [&](size_t offset, size_t width) {

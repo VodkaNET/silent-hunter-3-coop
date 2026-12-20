@@ -3,6 +3,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include "patrol_share.h"
+#include "port_save.h"
 #include "mission_cleanup.h"
 
 #include <algorithm>
@@ -154,20 +155,26 @@ Path missionRoot(const Path& game, std::string_view language) {
 
 } // namespace
 
-std::string packCareer(const Path& source) {
-    const auto root = source.parent_path().parent_path();
-    require(root.is_absolute() && safeName(root.filename().wstring()) &&
-            numeric(source.parent_path().filename().wstring()) && saveFile(source.filename()) &&
-            !_wcsicmp(source.extension().c_str(), L".psc"),
-            "Выбери .psc из папки Careers / имя карьеры / номер похода.");
+std::string packCareer(const Path& source, int portIndex) {
+    const bool port = portIndex >= 0;
+    const auto root = port ? source : source.parent_path().parent_path();
+    require(root.is_absolute() && safeName(root.filename().wstring()) && portIndex >= -1 && portIndex < 1000);
     regular(root, true);
-    regular(source.parent_path(), true);
-    regular(source, false);
     regular(root / "Careers.cfg", false);
-    regular(Path(source).replace_extension(".sav"), false);
+    if (port) {
+        regular(root / "Careers_0.cfg", false);
+        regular(root / "Patrols_0.cfg", false);
+    } else {
+        require(numeric(source.parent_path().filename().wstring()) && saveFile(source.filename()) &&
+                !_wcsicmp(source.extension().c_str(), L".psc"),
+                "Выбери .psc из папки Careers / имя карьеры / номер похода.");
+        regular(source.parent_path(), true);
+        regular(source, false);
+        regular(Path(source).replace_extension(".sav"), false);
+    }
     std::string packet;
     put(packet, root.filename().u8string());
-    put(packet, source.lexically_relative(root).generic_u8string());
+    put(packet, port ? "port:" + std::to_string(portIndex) : source.lexically_relative(root).generic_u8string());
     std::map<Path, fs::file_time_type> stamps;
     const auto add = [&](const Path& path) {
         require(stamps.size() < 2048, "В карьере больше 2048 файлов.");
@@ -191,7 +198,7 @@ std::string packCareer(const Path& source) {
     return packet;
 }
 
-Path latestSave(const Path& root) {
+Path latestSave(const Path& root, bool required) {
     regular(root, true);
     Path result;
     auto latest = fs::file_time_type::min();
@@ -207,16 +214,28 @@ Path latestSave(const Path& root) {
             }
         }
     }
-    require(!result.empty(), "В копии нет сохранения лодки. Выйди из порта и сохрани игру.");
+    require(!required || !result.empty(), "В копии нет сохранения лодки. Выйди из порта и сохрани игру.");
     return result;
 }
 
-Path installCareer(std::string_view packet, const Path& cfg, const patrol::Exchange& offer) {
+Path installCareer(std::string_view packet, const Path& cfg, const patrol::Exchange& offer,
+                   const Path& game, int* portIndex) {
     require(cfg.is_absolute() && packet.size() <= limit);
     const auto name = fs::u8path(take(packet));
     require(safeName(name.wstring()));
-    const auto source = relativeSave(take(packet), false);
-    require(!_wcsicmp(source.extension().c_str(), L".psc"));
+    const auto selector = take(packet);
+    const bool port = selector.rfind("port:", 0) == 0;
+    Path source;
+    if (portIndex) *portIndex = -1;
+    if (port) {
+        const auto digits = selector.substr(5);
+        require(portIndex && !digits.empty() && digits.size() <= 3 &&
+                digits.find_first_not_of("0123456789") == digits.npos);
+        *portIndex = std::stoi(std::string(digits));
+    } else {
+        source = relativeSave(selector, false);
+        require(!_wcsicmp(source.extension().c_str(), L".psc"));
+    }
     regular(cfg, true);
     const auto parent = cfg / "Careers";
     fs::create_directory(parent);
@@ -227,7 +246,9 @@ Path installCareer(std::string_view packet, const Path& cfg, const patrol::Excha
         regular(destination, true);
         require(fs::is_regular_file(destination / marker) && read(destination / marker) == name.u8string(),
                 "Уже есть своя карьера с таким именем. Она сохранена. Хосту нужно выбрать другое имя.");
-        return latestSave(destination);
+        if (port) return destination;
+        const auto save = latestSave(destination, !portIndex);
+        return save.empty() ? destination : save;
     }
     Staging stage(cfg);
     int count = 0;
@@ -238,6 +259,14 @@ Path installCareer(std::string_view packet, const Path& cfg, const patrol::Excha
         writeNew(file, take(packet, itemLimit));
     }
     regular(stage.path / "Careers.cfg", false);
+    if (port) {
+        const auto slot = patrol::portDeparture(stage.path, game, *portIndex);
+        require(slot.mission.grid == offer.grid && slot.mission.date == offer.date && slot.boat == offer.boat,
+                "Проверь сохранение и соответствие Basic.cfg у обоих игроков.");
+        writeNew(stage.path / marker, name.u8string());
+        stage.publish(destination);
+        return destination;
+    }
     regular(Path(stage.path / source).replace_extension(".sav"), false);
     const auto saved = stage.path / source;
     const auto m = career::importSave(saved, offer.id).next;

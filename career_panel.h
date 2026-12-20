@@ -5,6 +5,7 @@
 #include "panel_images.h"
 #include "live_session.h"
 #include "native_patrol.h"
+#include "port_save.h"
 #include "patrol_share.h"
 #include "lan_score_image.h"
 #include "player_profile.h"
@@ -58,6 +59,11 @@ private:
     };
 
     void importBoat(HWND window, bool share = false);
+    void choosePort(sh3::patrol::PortSave slot, bool career);
+    void drawPortSelector(bool career);
+    std::optional<sh3::patrol::PortSave> port_;
+    std::vector<sh3::patrol::PortSave> portChoices_;
+    std::vector<std::filesystem::path> portFolders_;
     void loadBoat(const std::filesystem::path& source);
     void startSharing();
     void prepareMission();

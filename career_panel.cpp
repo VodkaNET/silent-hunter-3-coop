@@ -566,7 +566,12 @@ void CareerPanel::selectNativeMode(bool career) {
     resetShare();
     nativeEnabled_ = false;
     if (career) {
-        nativeMission_ = sh3::career::importSave(nativeSource_, sh3::newRoomCode()).next;
+        const auto id = sh3::newRoomCode();
+        if (port_) {
+            if (port_->after) throw std::runtime_error("Для приказа выбери запись до похода.");
+            nativeMission_ = port_->mission;
+            nativeMission_->id = id;
+        } else nativeMission_ = sh3::career::importSave(nativeSource_, id).next;
     } else {
         nativeMission_.reset();
         multiplayerId_ = sh3::newRoomCode();
@@ -611,6 +616,7 @@ void CareerPanel::loadBoat(const std::filesystem::path& source) {
     nativeBoat_ = std::move(boat);
     nativeLoadout_ = std::move(loadout);
     nativeSource_ = source;
+    port_.reset();
 }
 
 void CareerPanel::resetShare() {
@@ -635,9 +641,10 @@ void CareerPanel::startSharing() {
     selectNativeMode(true);
     try {
         publisher_ = std::make_unique<sh3::share::Publisher>(
-            room_, nativeMission_->id, sh3::share::packCareer(nativeSource_));
+            room_, nativeMission_->id, port_ ? sh3::share::packCareer(port_->root, port_->index)
+                                             : sh3::share::packCareer(nativeSource_));
         sharing_ = true;
-        seedRoot_ = nativeSource_.parent_path().parent_path();
+        seedRoot_ = port_ ? port_->root : nativeSource_.parent_path().parent_path();
     } catch (...) {
         nativeEnabled_ = false;
         throw;
@@ -659,7 +666,8 @@ void CareerPanel::prepareMission() {
         extra.boatClass = fleet_[i].type;
         additional.push_back(std::move(extra));
     }
-    sh3::career::installMission(prepared, gamePath_, german_ ? "German" : "English", &second, nativeSource_, additional);
+    sh3::career::installMission(prepared, gamePath_, german_ ? "German" : "English", &second,
+                                port_ ? port_->patrolFolder() : nativeSource_, additional);
     freezeFleet();
     departurePacket_ = sh3::share::packMission(gamePath_, prepared, german_);
     if (publisher_) publisher_->setMission(prepared.revision, departurePacket_);
@@ -683,6 +691,8 @@ void CareerPanel::updateShare(bool offered) {
         sharing_ = true;
         nativeBoat_.reset();
         nativeSource_.clear();
+        port_.reset();
+        nativeLoadout_ = {};
     }
     const int revision = seedId_ == host.id && host.installed ? host.revision : 0;
     const bool needSeed = seedId_ != host.id;
@@ -713,15 +723,25 @@ void CareerPanel::updateShare(bool offered) {
             transferNotice_.clear();
             installing = true;
             if (needSeed) {
-                const auto save = sh3::share::installCareer(packet, cfgPath_, host);
-                loadBoat(save);
-                seedRoot_ = save.parent_path().parent_path();
+                int portIndex = -1;
+                const auto save = sh3::share::installCareer(packet, cfgPath_, host, gamePath_, &portIndex);
+                if (std::filesystem::is_directory(save)) {
+                    // An existing local copy can have a different patrol history.
+                    // Never infer the guest's choice from the host's index.
+                    seedRoot_ = save;
+                    lastScannedSave_ = sh3::share::latestSave(seedRoot_, false);
+                    if (!lastScannedSave_.empty()) lastScannedStamp_ = std::filesystem::last_write_time(lastScannedSave_);
+                    nativeBoat_ = host.boat;
+                    guestChoosing_ = true;
+                } else {
+                    loadBoat(save);
+                    seedRoot_ = save.parent_path().parent_path();
+                    lastScannedSave_ = save;
+                    lastScannedStamp_ = boatStamp_;
+                    guestChoosing_ = *nativeBoat_ == host.boat;
+                }
                 seedId_ = host.id;
-                lastScannedSave_ = save;
-                lastScannedStamp_ = boatStamp_;
-                // The seed contains the host's .psc. Never silently accept it as a new guest build.
-                guestChoosing_ = *nativeBoat_ == host.boat;
-                shareText_ = guestChoosing_ ? "Карьера доступна. Жду твоё сохранение в море." :
+                shareText_ = guestChoosing_ ? "Карьера доступна. Выбери свою лодку." :
                                               "Твоя сохранённая лодка отправлена хосту.";
                 notify(L"Карьера доступна · " + seedRoot_.filename().wstring());
             } else if (needMission && nativeBoat_) {
@@ -737,8 +757,8 @@ void CareerPanel::updateShare(bool offered) {
             return;
         }
         if (now < retryAt_) return;
-        if (needMission && gamePath_.empty()) {
-            shareText_ = "Запусти SH3 для установки миссии.";
+        if ((needMission || needSeed) && gamePath_.empty()) {
+            shareText_ = "Запусти SH3 для проверки комплектации и установки миссии.";
             return;
         }
         if (needSeed && (cfgPath_.empty() || !std::filesystem::is_directory(cfgPath_))) {
@@ -757,7 +777,8 @@ void CareerPanel::updateShare(bool offered) {
         }
         if (host.armed || !host.returnDate.empty() || nativeStartup_.appliedFor(host) || now < scanAt_) return;
         scanAt_ = now + seconds(1);
-        const auto save = sh3::share::latestSave(seedRoot_);
+        const auto save = sh3::share::latestSave(seedRoot_, false);
+        if (save.empty()) return;
         const auto stamp = std::filesystem::last_write_time(save);
         if ((save != lastScannedSave_ || stamp != lastScannedStamp_) &&
             std::filesystem::file_time_type::clock::now() - stamp > seconds(1)) {
@@ -797,7 +818,7 @@ void CareerPanel::drawShare() {
         }
         const bool synced = local && nativePeer_ && sh3::patrol::samePatrol(*local, *nativePeer_);
         ImGui::TextWrapped("%s", peerError_ ? "Гость сообщил об ошибке установки. Подробности на его панели." : !synced ? "Жду установку карьеры и выбор лодок у гостей." : !installedGuest_ ?
-            "Карьера передана. Дождись, пока все сохранят свои лодки в SH3." :
+            "Профили получены. Сверь рубки и радары перед созданием миссии." :
             peerInstalled_ ? "Все гости подтвердили установку миссии." : "Жду установку миссии у гостей.");
     }
 }
@@ -906,21 +927,109 @@ void CareerPanel::drawBoat(const PanelGraphics& graphics) {
     ImGui::EndChild();
 }
 
+void CareerPanel::choosePort(sh3::patrol::PortSave slot, bool career) {
+    if (!slot.error.empty()) throw std::runtime_error(slot.error);
+    if (career && guest_ && (!sharing_ || slot.root != seedRoot_ || !nativePeer_ || seedId_ != nativePeer_->id))
+        throw std::runtime_error("Выбери запись из полученной карьеры.");
+    if (career && !guest_) {
+        if (slot.after) throw std::runtime_error("Для приказа выбери запись до похода.");
+        const auto current = sh3::patrol::portDeparture(slot.root, gamePath_, slot.index);
+        if (!(current.boat == slot.boat) || current.mission.grid != slot.mission.grid || current.mission.date != slot.mission.date)
+            throw std::runtime_error("SH3 обновила запись. Снова открой список и проверь лодку.");
+        slot = current;
+    }
+    const auto source = slot.root / (slot.after ? "Careers.cfg" : "Careers_0.cfg");
+    const auto loadout = slot.after ? sh3::career::SavedLoadout{} : sh3::career::readSavedLoadout(slot.patrolFolder());
+    if (career && guest_) {
+        lastScannedSave_ = sh3::share::latestSave(seedRoot_, false);
+        if (!lastScannedSave_.empty()) lastScannedStamp_ = std::filesystem::last_write_time(lastScannedSave_);
+        if (!nativeBoat_ || !(*nativeBoat_ == slot.boat)) missionRevision_ = 0;
+        guestChoosing_ = false;
+        transferError_.clear();
+        shareText_ = "Портовая комплектация отправлена хосту.";
+    }
+    nativeLoadout_ = loadout;
+    nativeSource_ = source;
+    nativeBoat_ = slot.boat;
+    port_ = std::move(slot);
+    if (career && !guest_) startSharing();
+    if (!career && !guest_) selectNativeMode(false);
+    nativeMessage_.clear();
+}
+
+void CareerPanel::drawPortSelector(bool career) {
+    namespace fs = std::filesystem;
+    const bool ownCopy = career && guest_;
+    if (ImGui::Button("Из базы SH3")) {
+        portFolders_.clear();
+        portChoices_.clear();
+        if (gamePath_.empty()) throw std::runtime_error("Сначала запусти SH3.");
+        if (ownCopy) portFolders_.push_back(seedRoot_);
+        else if (!cfgPath_.empty() && fs::is_directory(cfgPath_ / "Careers")) {
+            for (const auto& entry : fs::directory_iterator(cfgPath_ / "Careers")) {
+                if (entry.is_directory() && fs::is_regular_file(entry.path() / "Careers.cfg"))
+                    portFolders_.push_back(entry.path());
+            }
+            std::sort(portFolders_.begin(), portFolders_.end());
+        }
+        if (portFolders_.empty()) throw std::runtime_error("В документах SH3 нет сохранённых карьер.");
+        if (portFolders_.size() == 1) portChoices_ = sh3::patrol::portSaves(portFolders_.front(), gamePath_);
+        ImGui::OpenPopup("Портовые сохранения");
+    }
+    ImGui::SetNextWindowSizeConstraints({360, 0}, {650, 420});
+    if (!ImGui::BeginPopup("Портовые сохранения")) return;
+    std::optional<sh3::patrol::PortSave> selected;
+    std::optional<fs::path> folder;
+    ImGui::TextDisabled("%s", career && !guest_ ? "Выбери приказ для отправки карьеры" : "Выбери сохранённую комплектацию");
+    for (const auto& root : portFolders_) {
+        if (ImGui::SmallButton(root.filename().u8string().c_str())) folder = root;
+    }
+    ImGui::Separator();
+    if (portChoices_.empty()) ImGui::TextDisabled("Выбери карьеру с портовыми записями.");
+    for (const auto& slot : portChoices_) {
+        ImGui::PushID(&slot);
+        const auto& tower = slot.boat.equipment[0];
+        const bool locked = career && !guest_ && slot.after;
+        const auto caption = slot.root.filename().u8string() + "  ·  " + std::to_string(slot.index + 1) +
+            (slot.after ? "  ·  После похода" : "  ·  До похода") + "  " + slot.mission.grid;
+        ImGui::BeginDisabled(locked || !slot.error.empty());
+        if (ImGui::Selectable(caption.c_str())) selected = slot;
+        ImGui::EndDisabled();
+        if (!slot.error.empty()) ImGui::TextWrapped("%s", slot.error.c_str());
+        else ImGui::TextDisabled("%s  ·  %s  ·  %s  ·  %s", dateText(slot.mission.date).c_str(),
+            slot.boat.name.c_str(), tower.substr(tower.find_last_of('/') + 1).c_str(), slot.boat.equipment[14].c_str());
+        if (locked) ImGui::TextDisabled("Нет нового приказа. Доступно для обычных миссий.");
+        ImGui::PopID();
+    }
+    ImGui::EndPopup();
+    if (folder) {
+        portChoices_.clear();
+        portChoices_ = sh3::patrol::portSaves(*folder, gamePath_);
+    }
+    if (selected) choosePort(std::move(*selected), career);
+}
+
 void CareerPanel::drawNative(HWND window, bool career, const PanelGraphics& graphics) {
     const auto state = nativeStartup_.status();
     const bool working = state.state == sh3::patrol::State::waiting || state.state == sh3::patrol::State::applied;
+    if (!working && (!guest_ || (!career && !sharing_) || (career && sharing_ && nativeBoat_ &&
+        nativePeer_ && !nativePeer_->armed && seedId_ == nativePeer_->id && !nativeReturn_))) {
+        drawPortSelector(career);
+        if (!career || !guest_) ImGui::SameLine();
+    }
     if (career && !guest_) {
         ImGui::BeginDisabled(working);
-        if (ImGui::Button("Выбрать .psc и отправить карьеру")) importBoat(window, true);
+        const bool send = ImGui::Button("Выбрать .psc и отправить карьеру");
         ImGui::EndDisabled();
-        if (!sharing_) ImGui::TextWrapped("В одиночной карьере SH3 начни поход. В море нажми Esc → Сохранить. Вернись в меню и выбери созданный .psc. Гости получат копию всей карьеры.");
+        if (send) importBoat(window, true);
+        if (!sharing_) ImGui::TextWrapped("«Из базы SH3» → карьера → «До похода». Выбор отправит гостям копию всей карьеры. Также можно выбрать морской .psc.");
     }
     if (career && sharing_ && !nativeReturn_) {
         drawShare();
         if (!nativeSource_.empty()) ImGui::TextDisabled("Профиль · %s", (nativeSource_.parent_path().filename() / nativeSource_.filename()).generic_u8string().c_str());
         if (guest_ && nativeBoat_ && nativePeer_ && seedId_ == nativePeer_->id && !working && !nativePeer_->armed) {
             if (guestChoosing_) {
-                ImGui::TextWrapped("Сейчас выбрана лодка хоста. Открой карьеру в порту SH3, измени оснащение, начни поход и в море нажми Esc → Сохранить. Новый .psc подхватится автоматически.");
+                ImGui::TextWrapped("Выбери свою запись через «Из базы SH3» или загрузи .psc. Пока показана комплектация хоста.");
                 if (ImGui::Button("Оставить лодку хоста")) {
                     guestChoosing_ = false;
                     shareText_ = "Подтверждена комплектация хоста.";
@@ -955,7 +1064,7 @@ void CareerPanel::drawNative(HWND window, bool career, const PanelGraphics& grap
     }
     if (!nativeBoat_) {
         if (career && guest_ && !sharing_) ImGui::TextWrapped("Ожидаю карьеру от хоста.");
-        if (!career) ImGui::TextWrapped("Выбери .psc из свежего сейва SH3.");
+        if (!career) ImGui::TextWrapped("Выбери лодку из базы SH3 или из .psc.");
         if (!nativeMessage_.empty()) ImGui::TextWrapped("%s", nativeMessage_.c_str());
         return;
     }
@@ -964,10 +1073,12 @@ void CareerPanel::drawNative(HWND window, bool career, const PanelGraphics& grap
         if (!nativeMessage_.empty()) ImGui::TextWrapped("%s", nativeMessage_.c_str());
         return;
     }
+    if (port_) ImGui::TextDisabled("%s · %d · %s", port_->root.filename().u8string().c_str(), port_->index + 1,
+                                  port_->after ? "После похода" : "До похода");
     if (!career) drawBoat(graphics);
     else ImGui::Text("Твоя лодка · %s · %s", nativeBoat_->name.c_str(), nativeBoat_->type.c_str());
 
-    if (career && ImGui::TreeNode("Проверить оснащение из .psc")) {
+    if (career && ImGui::TreeNode("Проверить оснащение")) {
         drawBoat(graphics);
         ImGui::TreePop();
     }
@@ -981,7 +1092,7 @@ void CareerPanel::drawNative(HWND window, bool career, const PanelGraphics& grap
             ImGui::Text("Награды в списке экипажа · %d", crew.medals);
         }
         if (!nativeLoadout_.torpedoes && !nativeLoadout_.crew) {
-            ImGui::TextWrapped("У этого .psc нет доступных файлов торпедной конфигурации и экипажа.");
+            ImGui::TextWrapped("У этой записи нет доступных файлов торпедной конфигурации и экипажа.");
         }
         ImGui::TextWrapped("Эти данные показаны для сверки. LAN использует свои торпеды и экипаж.");
         ImGui::TreePop();
@@ -990,12 +1101,13 @@ void CareerPanel::drawNative(HWND window, bool career, const PanelGraphics& grap
     const bool showGuestReturn = guest_ && career && !nativePeer_ && nativeReturn_.has_value();
     bool active = guest_ ? showGuestReturn || (nativePeer_ && (ordinaryInvite() != career)) :
                            nativeEnabled_ && nativeMission_.has_value() == career;
-    if (!active && !guest_) {
+    if (!active && !guest_ && !(career && port_ && port_->after)) {
         ImGui::BeginDisabled(working);
         const bool select = ImGui::Button(career ? "Подготовить выход по сохранению" : "Использовать в обычной LAN-миссии");
         ImGui::EndDisabled();
         if (select) {
-            selectNativeMode(career);
+            if (career && port_) choosePort(*port_, true);
+            else selectNativeMode(career);
             active = true;
         }
     }

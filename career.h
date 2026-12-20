@@ -105,6 +105,7 @@ struct GuestUpdate {
     int revision = 1;
 };
 
+bool validManifest(const Manifest& mission);
 bool validDate(std::string_view date);
 bool validResult(const Result& result);
 bool validSettings(const Manifest& manifest);
