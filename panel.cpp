@@ -584,15 +584,12 @@ public:
                      ImGuiWindowFlags_NoSavedSettings);
         drawHeader();
         if (ImGui::BeginTabBar("mainTabs")) {
-            if ((!controller_ || settings_.lan) &&
-                beginPanelTab("Комната", PanelTabIcon::hydrophone, animateIcons_ != FALSE)) {
-                if (controller_) drawConnection();
-                else drawJoin();
-                ImGui::EndTabItem();
-            }
-            if (controller_ && beginPanelTab("Игра", PanelTabIcon::submarine)) {
-                if (paired_ && !guest_) drawHostOptions();
-                drawGame();
+            if (beginPanelTab("Комната", PanelTabIcon::hydrophone, animateIcons_ != FALSE)) {
+                if (!controller_) drawJoin();
+                else {
+                    if (settings_.lan) drawConnection();
+                    drawSessionStatus();
+                }
                 ImGui::EndTabItem();
             }
             if (career_) {
@@ -612,6 +609,10 @@ public:
                     career_->draw(window_, graphics_);
                     ImGui::EndTabItem();
                 }
+            }
+            if (controller_ && paired_ && !guest_ && beginPanelTab("Опции", PanelTabIcon::gear)) {
+                drawHostOptions();
+                ImGui::EndTabItem();
             }
             if (beginPanelTab("Debug", PanelTabIcon::bug)) {
                 if (controller_) drawJournal();
@@ -678,8 +679,8 @@ private:
     }
 
     void drawJoin() {
-        players_.draw(window_, graphics_, scale_, true, false, {});
         beginCard("join", "Подключение по LAN");
+        ImGui::Text("Твой профиль  ·  %s", players_.local().name.c_str());
         ImGui::SetNextItemWidth(-1);
         const bool enterAddress = ImGui::InputTextWithHint("##ip", "IPv4 хоста",
             address_.data(), address_.size(), ImGuiInputTextFlags_EnterReturnsTrue);
@@ -718,8 +719,7 @@ private:
         if (ImGui::Button("Копировать код")) ImGui::SetClipboardText(lan.roomCode.c_str());
         ImGui::EndChild();
 
-        if (players_.draw(window_, graphics_, scale_, false, view_.link.connected, view_.link.player))
-            controller_->submitPlayer(players_.local());
+        players_.drawRoster(graphics_, scale_, view_.link.connected, view_.link.player);
         ImGui::TableNextColumn();
         beginCard("addressCard", "IPv4 хоста");
         if (!guest_ && addresses_.empty()) {
@@ -774,15 +774,28 @@ private:
 
     void drawHeader() {
         const float width = ImGui::GetContentRegionAvail().x;
-        const float logo = std::min(218.f*scale_, width * .31f);
-        ImGui::BeginGroup();
+        const bool profile = settings_.lanGuest || settings_.lan.has_value();
+        const float logo = std::min(218.f*scale_, width * .30f);
+        if (!ImGui::BeginTable("header", profile ? 3 : 2, ImGuiTableFlags_NoPadOuterX)) return;
+        ImGui::TableSetupColumn("Logo", ImGuiTableColumnFlags_WidthFixed, logo + 6*scale_);
+        ImGui::TableSetupColumn("SH3", ImGuiTableColumnFlags_WidthStretch);
+        if (profile) ImGui::TableSetupColumn("Profile", ImGuiTableColumnFlags_WidthFixed, 86*scale_);
+        ImGui::TableNextColumn();
         graphics_.drawLogo(logo);
         ImGui::TextColored(muted, "%s", !paired_ ? "Диагностика SH3" :
                                     guest_ ? "CO-OP Tools   /   Гость" : "CO-OP Tools   /   Хост");
-        ImGui::EndGroup();
-        if (!controller_) { ImGui::Spacing(); return; }
-        ImGui::SameLine(0, 24*scale_);
-        ImGui::BeginGroup();
+        ImGui::TableNextColumn();
+        if (controller_) drawProcess();
+        if (profile) {
+            ImGui::TableNextColumn();
+            if (players_.drawProfile(window_, graphics_, scale_) && controller_)
+                controller_->submitPlayer(players_.local());
+        }
+        ImGui::EndTable();
+        ImGui::Spacing();
+    }
+
+    void drawProcess() {
         const auto& live = view_.live;
         const auto dot = ImGui::GetCursorScreenPos();
         ImGui::GetWindowDrawList()->AddCircleFilled({dot.x+4*scale_,dot.y+ImGui::GetTextLineHeight()/2},
@@ -811,7 +824,7 @@ private:
             const auto metric = [](const char* label, const std::string& value) {
                 ImGui::TableNextColumn();
                 ImGui::TextColored(muted, "%s", label);
-                ImGui::TextUnformatted(value.c_str());
+                ImGui::TextWrapped("%s", value.c_str());
             };
             metric("Применено", live.scale ? scaleText(live.scale->appliedScale) : "—");
             metric("Выбор / предел", view_.link.preview ?
@@ -822,12 +835,10 @@ private:
                 time.substr(8,2) + "." + time.substr(5,2) + "." + time.substr(0,4) + "  " + time.substr(11,8));
             ImGui::EndTable();
         }
-        ImGui::EndGroup();
-        ImGui::Spacing();
     }
 
-    void drawGame() {
-        beginCard("game", "Состояние сеанса");
+    void drawSessionStatus() {
+        beginCard("session", "Состояние сеанса");
         const auto& live = view_.live;
         const auto status = closing_ ? std::string("Сохраняю журнал и возвращаю ×1…") :
                             view_.pending ? std::string("Обрабатываю команду…") : utf8(live.message);

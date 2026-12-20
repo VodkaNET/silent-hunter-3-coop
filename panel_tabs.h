@@ -2,7 +2,7 @@
 
 #include "imgui.h"
 
-enum class PanelTabIcon { hydrophone, submarine, multiplayer, captain, bug, torpedo };
+enum class PanelTabIcon { hydrophone, submarine, multiplayer, captain, bug, torpedo, gear, pencil };
 
 void drawPanelTabIcon(ImDrawList& draw, PanelTabIcon icon, ImVec2 origin, float size, bool animate = false);
 

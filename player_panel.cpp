@@ -87,10 +87,31 @@ PlayerPanel::PlayerPanel(const std::filesystem::path& directory, bool guest)
     : guest_(guest), path_(directory / (guest ? "guest.profile" : "host.profile")),
       local_(sh3::loadPlayer(path_, guest)) {}
 
-bool PlayerPanel::draw(HWND window, const PanelGraphics& graphics, float scale, bool joining, bool connected,
-                       const std::shared_ptr<const sh3::PlayerProfile>& peer) {
+bool PlayerPanel::drawProfile(HWND window, const PanelGraphics& graphics, float scale) {
     if (local_.avatar == Avatar::custom && !localImage_.id())
         localImage_.upload(graphics, local_.rgba, sh3::avatarSize, sh3::avatarSize);
+    const auto pos = ImGui::GetCursorScreenPos();
+    const bool edit = ImGui::InvisibleButton("##edit-profile", {86*scale,50*scale}, ImGuiButtonFlags_EnableNav);
+    badge(local_.avatar, pos, 50*scale, localImage_.id());
+    const auto pen = ImVec2{pos.x+56*scale, pos.y+10*scale};
+    auto& draw = *ImGui::GetWindowDrawList();
+    const auto color = ImGui::IsItemActive() ? ImGuiCol_ButtonActive :
+                       ImGui::IsItemHovered() ? ImGuiCol_ButtonHovered : ImGuiCol_Button;
+    draw.AddRectFilled(pen, {pen.x+30*scale,pen.y+30*scale}, ImGui::GetColorU32(color), 6*scale);
+    drawPanelTabIcon(draw, PanelTabIcon::pencil, {pen.x+7*scale,pen.y+7*scale}, 16*scale);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s · Изменить профиль", local_.name.c_str());
+    if (edit) {
+        draft_ = local_;
+        draftImage_ = localImage_;
+        std::snprintf(name_.data(), name_.size(), "%s", local_.name.c_str());
+        error_.clear();
+        ImGui::OpenPopup("Профиль игрока");
+    }
+    return editor(window, graphics, scale);
+}
+
+void PlayerPanel::drawRoster(const PanelGraphics& graphics, float scale, bool connected,
+                             const std::shared_ptr<const sh3::PlayerProfile>& peer) {
     if (peer_ != peer) {
         peer_ = peer;
         remoteImage_ = {};
@@ -99,7 +120,7 @@ bool PlayerPanel::draw(HWND window, const PanelGraphics& graphics, float scale, 
     }
 
     ImGui::BeginChild("players", {0,0}, ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
-    if (!joining) ImGui::TextColored(accent, "Игроки  ·  %d / 2", connected ? 2 : 1);
+    ImGui::TextColored(accent, "Игроки  ·  %d / 2", connected ? 2 : 1);
     const auto row = [&](bool guest) {
         const bool self = guest_ == guest;
         const auto* player = self ? &local_ : peer.get();
@@ -122,26 +143,10 @@ bool PlayerPanel::draw(HWND window, const PanelGraphics& graphics, float scale, 
         ImGui::TextColored(self ? muted : accent, "%s%s", guest ? "Гость" : "Хост", self ? "  ·  вы" : "  ·  в сети");
         ImGui::EndGroup();
     };
-    if (joining) row(guest_);
-    else {
-        if (!guest_ || connected) row(false);
-        if (guest_ || connected) row(true);
-        if (!connected) ImGui::TextDisabled("%s", guest_ ? "Ожидание хоста…" : "Ожидание гостя…");
-    }
-    if (joining) {
-        ImGui::SameLine();
-        ImGui::SetCursorPosX(ImGui::GetWindowWidth() - 194*scale);
-    }
-    if (ImGui::Button("Изменить профиль", {joining ? 170*scale : -1.f, 0})) {
-        draft_ = local_;
-        draftImage_ = localImage_;
-        std::snprintf(name_.data(), name_.size(), "%s", local_.name.c_str());
-        error_.clear();
-        ImGui::OpenPopup("Профиль игрока");
-    }
-    const bool saved = editor(window, graphics, scale);
+    if (!guest_ || connected) row(false);
+    if (guest_ || connected) row(true);
+    if (!connected) ImGui::TextDisabled("%s", guest_ ? "Ожидание хоста…" : "Ожидание гостя…");
     ImGui::EndChild();
-    return saved;
 }
 
 bool PlayerPanel::editor(HWND window, const PanelGraphics& graphics, float scale) {

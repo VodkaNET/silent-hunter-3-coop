@@ -71,6 +71,21 @@ void drawPanelTabIcon(ImDrawList& draw, PanelTabIcon icon, ImVec2 origin, float 
         draw.AddLine(at(14, 7.5f), at(14, 12.5f), IM_COL32(23, 45, 50, 255), unit);
         break;
     }
+    case PanelTabIcon::gear: {
+        constexpr float turn = 6.2831853f;
+        for (int i = 0; i < 8; ++i) {
+            const float dx = std::cos(i * turn / 8), dy = std::sin(i * turn / 8);
+            draw.AddLine(at(10 + dx*5, 10 + dy*5), at(10 + dx*9, 10 + dy*9), white, 3*unit);
+        }
+        draw.AddCircle(at(10,10), 5*unit, white, 24, 4*unit);
+        break;
+    }
+    case PanelTabIcon::pencil: {
+        draw.AddQuadFilled(at(3,13), at(12,4), at(16,8), at(7,17), white);
+        draw.AddQuadFilled(at(13,3), at(15,1), at(19,5), at(17,7), white);
+        draw.AddTriangleFilled(at(2.8f,14.2f), at(5.8f,17.2f), at(2,18), white);
+        break;
+    }
     case PanelTabIcon::bug: {
         const auto center = at(10, 11);
         const auto legs = [&](float side) {
