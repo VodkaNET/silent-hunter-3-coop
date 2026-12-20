@@ -308,9 +308,17 @@ void nativeDeparture(const fs::path& root) {
     write(localCfg, "original local");
     write(guestCfg, "original guest");
     write(hostCfg, "original host");
-    watcher.arm(process.dwProcessId, cfg, root / "launch-logs", launch, guest, true);
-    watcher.observePeer(launch);
-    check(watcher.peerReady() && watcher.armedFor(launch), "The matching host should arm the guest");
+    const auto launchLogs = root / "launch-logs";
+    auto noRequest = launch;
+    noRequest.armed = false;
+    check(!watcher.followHost(process.dwProcessId, cfg, launchLogs, noRequest, guest),
+          "An installed mission without a host request armed the guest");
+    check(!watcher.followHost(0, cfg, launchLogs, launch, guest),
+          "A host request armed the guest before it attached to the game");
+    check(watcher.followHost(process.dwProcessId, cfg, launchLogs, launch, guest) &&
+          watcher.peerReady() && watcher.armedFor(launch), "The host request did not arm the guest automatically");
+    check(!watcher.followHost(process.dwProcessId, cfg, launchLogs, launch, guest),
+          "A repeated request armed the guest twice");
     std::this_thread::sleep_for(30ms);
     write(localCfg, config.c_str());
     write(guestCfg, config.c_str());
@@ -416,11 +424,15 @@ int main(int argc, char** argv) {
     }
     try {
         Workspace workspace;
+        if (argc == 2 && std::string_view(argv[1]) == "--renown-debug") {
+            renownDebug(workspace.directory());
+            std::cout << "Career renown grants and restoration passed\n";
+            return 0;
+        }
         cycle(workspace.directory());
         lan(workspace.directory());
         legacyAndRealism(workspace.directory());
         nativeDeparture(workspace.directory());
-        renownDebug(workspace.directory());
         std::cout << "Career import, two persisted patrols, awards, missions and LAN synchronization passed\n";
         return 0;
     } catch (const std::exception& error) {

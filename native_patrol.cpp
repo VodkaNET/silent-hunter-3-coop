@@ -322,6 +322,22 @@ void Startup::publish(State state, std::string detail) {
     status_.detail = std::move(detail);
 }
 
+bool Startup::followHost(DWORD pid, const Path& config, const Path& logFolder,
+                         const std::optional<Exchange>& host, const std::optional<Boat>& guest) {
+    if (!host) return false;
+    if (!host->installed || !host->armed) {
+        guestRequest_.reset();
+        return false;
+    }
+    const auto state = status().state;
+    if (!pid || !guest || state == State::waiting || state == State::applied ||
+        (guestRequest_ && samePatrol(*guestRequest_, *host))) return false;
+    guestRequest_ = *host;
+    arm(pid, config, logFolder, *host, *guest, true);
+    observePeer(host);
+    return true;
+}
+
 void Startup::observePeer(const std::optional<Exchange>& peer) {
     peerReady_ = plan_ && peer && peer->armed && samePatrol(*plan_, *peer) &&
         peer->installed == guestSide_ && peer->boat == peerBoat_;

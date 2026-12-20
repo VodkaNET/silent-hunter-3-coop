@@ -75,6 +75,7 @@ private:
     std::string localClass_;
     std::optional<int> localRealism_;
     DWORD nativePid_ = 0;
+    bool nativeInMission_ = false;
     std::optional<sh3::career::Manifest> nativeMission_;
     std::optional<sh3::patrol::Boat> nativeBoat_, installedGuest_;
     std::optional<sh3::patrol::Exchange> nativePeer_;

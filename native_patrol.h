@@ -46,6 +46,8 @@ public:
     ~Startup();
     void arm(DWORD pid, const std::filesystem::path& config, const std::filesystem::path& log,
              const Exchange& host, const Boat& guest, bool guestSide);
+    bool followHost(DWORD pid, const std::filesystem::path& config, const std::filesystem::path& log,
+                    const std::optional<Exchange>& host, const std::optional<Boat>& guest);
     void observePeer(const std::optional<Exchange>& peer);
     bool armedFor(const Exchange& mission) const;
     bool peerReady() const { return peerReady_; }
@@ -59,7 +61,7 @@ private:
     Status status_;
     std::atomic<bool> stop_{false};
     std::atomic<bool> peerReady_{false};
-    std::optional<Exchange> plan_;
+    std::optional<Exchange> plan_, guestRequest_;
     Boat peerBoat_;
     bool guestSide_ = false;
     std::thread worker_;

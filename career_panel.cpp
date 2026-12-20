@@ -206,6 +206,8 @@ void CareerPanel::resetReports() {
 
 void CareerPanel::update(const sh3::LiveState& live, const std::string& received) {
     nativePid_ = live.pid;
+    nativeInMission_ = live.missionTime.size() >= 16 &&
+        sh3::career::validDate(dateDigits(std::string_view(live.missionTime).substr(0, 16)));
     nativePeer_ = sh3::patrol::decode(received);
     nativeStartup_.observePeer(nativePeer_);
     if (!guest_ && installedGuest_ && nativePeer_ && !(*installedGuest_ == nativePeer_->boat)) {
@@ -214,18 +216,29 @@ void CareerPanel::update(const sh3::LiveState& live, const std::string& received
     }
     auto nativeState = nativeStartup_.status();
     if (nativeState.state == sh3::patrol::State::waiting &&
-        (!nativePeer_ || (!guest_ && !installedGuest_))) {
+        (!nativePeer_ || (guest_ ? !nativePeer_->armed || !nativePeer_->installed || !nativeStartup_.armedFor(*nativePeer_)
+                                 : !installedGuest_))) {
         nativeStartup_.cancel();
         nativeState = nativeStartup_.status();
-        nativeMessage_ = "Обмен профилями прервался до старта. Проверь комнату LAN и подготовь профили снова.";
+        nativeMessage_ = "Подготовка профилей остановлена. Хост может запустить её снова.";
+    }
+    if (guest_) {
+        try {
+            const auto pid = nativeInMission_ ? 0 : nativePid_;
+            if (nativeStartup_.followHost(pid, cfgPath_, directory_.parent_path() / "logs", nativePeer_, nativeBoat_)) {
+                nativeState = nativeStartup_.status();
+                nativeMessage_.clear();
+            }
+        } catch (const std::exception& error) {
+            nativeMessage_ = error.what();
+        }
     }
     if (nativeState.journal != nativeJournal_) {
         nativeJournal_ = nativeState.journal;
         lastNativeClock_.clear();
     }
-    if (nativeState.state == sh3::patrol::State::applied && live.missionTime != lastNativeClock_ &&
-        live.missionTime.size() >= 16 &&
-        sh3::career::validDate(dateDigits(std::string_view(live.missionTime).substr(0, 16)))) {
+    if (nativeState.state == sh3::patrol::State::applied && nativeInMission_ &&
+        live.missionTime != lastNativeClock_) {
         SYSTEMTIME utc{};
         GetSystemTime(&utc);
         char time[24]{};
@@ -392,21 +405,27 @@ void CareerPanel::drawNative(HWND window) {
         if (ready) {
             const auto name = "Coop_" + local->id + "_1_R" + std::to_string(local->revision);
             ImGui::Text("Миссия SH3 · %s", name.c_str());
-            ImGui::TextWrapped("В штатном LAN-лобби выбери класс своей лодки. Включи подстановку перед нажатием «Старт».");
+            ImGui::TextWrapped(guest_ ?
+                "Выбери свой класс и нажми Ready в LAN-лобби SH3. Панель подготовит профили по команде хоста." :
+                "Выбери свой класс в LAN-лобби SH3 и подготовь обе панели перед стартом.");
         }
     }
-    ImGui::BeginDisabled(working || !matched || !ready || !nativePid_);
-    const bool armClicked = ImGui::Button("Подготовить профили к старту");
-    ImGui::EndDisabled();
-    if (armClicked) {
-        nativeStartup_.arm(nativePid_, cfgPath_, directory_.parent_path() / "logs",
-                           guest_ ? *nativePeer_ : *local, guest_ ? *nativeBoat_ : nativePeer_->boat, guest_);
-        nativeStartup_.observePeer(nativePeer_);
-        nativeMessage_.clear();
-    }
-    if (state.state == sh3::patrol::State::waiting) {
-        ImGui::SameLine();
-        if (ImGui::SmallButton("Отменить")) nativeStartup_.cancel();
+    if (!guest_) {
+        ImGui::BeginDisabled(working || !matched || !ready || !nativePid_);
+        const bool armClicked = ImGui::Button("Подготовить обе панели");
+        ImGui::EndDisabled();
+        if (armClicked) {
+            nativeStartup_.arm(nativePid_, cfgPath_, directory_.parent_path() / "logs", *local, nativePeer_->boat, false);
+            nativeStartup_.observePeer(nativePeer_);
+            nativeMessage_.clear();
+        }
+        if (state.state == sh3::patrol::State::waiting) {
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Отменить")) nativeStartup_.cancel();
+        }
+    } else if (ready && !working && nativePeer_->armed) {
+        if (!nativePid_) ImGui::TextUnformatted("Ожидаю подключения к sh3.exe.");
+        else if (nativeInMission_) ImGui::TextUnformatted("Вернись в LAN-лобби SH3, чтобы подготовить профили.");
     }
     if (state.state == sh3::patrol::State::waiting) {
         if (nativeStartup_.peerReady()) {
@@ -414,7 +433,7 @@ void CareerPanel::drawNative(HWND window) {
                                            "Обе панели готовы. Запусти поход в штатном лобби SH3.");
         } else {
             ImGui::TextUnformatted(guest_ ? "Жду, пока хост подготовит профили." :
-                                           "Жду, пока гость нажмёт «Подготовить профили к старту».");
+                                           "Запрос отправлен. Жду подтверждения гостевой панели.");
         }
     }
     if (!state.detail.empty()) ImGui::TextWrapped("%s", state.detail.c_str());
