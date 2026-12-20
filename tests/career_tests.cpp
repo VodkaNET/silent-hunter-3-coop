@@ -6,6 +6,7 @@
 #include "career_renown.h"
 #include "realism.h"
 #include "live_link.h"
+#include "game_exit.h"
 #include "native_patrol.h"
 #include "patrol_share.h"
 
@@ -430,6 +431,18 @@ void sharePatrol(const fs::path& root, const fs::path& careerSave, const fs::pat
     rejects([&] { sh3::share::installMission(packet, guestGame, shared, hostBoat); }, "Wrong guest boat installed");
     sh3::share::installMission(packet, guestGame, shared, guest);
     sh3::share::installMission(packet, guestGame, shared, guest);
+    const auto logs = root / "departure-log";
+    fs::create_directory(logs);
+    rejects([&] { sh3::share::archiveDeparture(packet, logs, shared, hostBoat); }, "Archived incompatible boat");
+    sh3::share::archiveDeparture(packet, logs, shared, guest);
+    const auto departure = logs / "departure";
+    const auto archivedHost = patrol::decode(read(departure / "host.state"));
+    const auto archivedGuest = patrol::decode(read(departure / "guest.state"));
+    check(archivedHost && archivedGuest && archivedHost->boat == hostBoat && archivedGuest->boat == guest &&
+          patrol::samePatrol(*archivedGuest, shared) && !archivedHost->armed && !archivedGuest->armed &&
+          read(departure / (stock + ".mis")) == briefing && read(departure / "language.txt") == "English",
+          "Departure snapshot differs from the original mission or profiles");
+    rejects([&] { sh3::share::archiveDeparture(packet, logs, shared, guest); }, "Departure was replaced");
     const auto target = missions / stock / (stock + ".mis");
     check(read(target) == briefing, "Mission bytes differ");
     auto updated = mission;
@@ -475,6 +488,14 @@ void nativeDeparture(const fs::path& root) {
     patrol::recordReturn(receipt, returned);
     check(read(receipt / "return.state") == "SH3COOP-RETURN-1 AAAA11BBBB22 1 AL36 193909011040 193909032025\n",
           "The receipt must contain the same mission and calendar on duplicate deliveries");
+    check(!fs::exists(receipt / "results.state"), "Date-only receipt invented scores");
+    returned.scores = patrol::Scoreboard{};
+    const auto zero = patrol::decode(patrol::encode(returned));
+    check(zero && zero->scores == returned.scores, "Confirmed zero scores lost in transit");
+    patrol::recordScores(receipt, *zero);
+    patrol::recordScores(receipt, *zero);
+    check(fs::exists(receipt / "results.state"), "Zero scores missing after date-only return");
+    returned.scores.reset();
     returned.returnDate = "193909032026";
     rejects([&] { patrol::recordReturn(receipt, returned); }, "The return date was overwritten");
     returned.returnDate = "193909011039";
@@ -711,6 +732,41 @@ void renownDebug(const fs::path& root) {
     check(read(patrol) == underway, "Rejected grant modified the file");
 }
 
+void faultFilter() {
+    const std::wstring xml = L"<Data Name='AppName'>SH3.exe</Data><Data Name='ProcessId'>0xc30</Data>"
+        L"<Data Name='ProcessCreationTime'>0x1234</Data><Data Name='ModuleName'>ntdll.dll</Data>"
+        L"<Data Name='ExceptionCode'>c0000005</Data><Data Name='AppPath'>private</Data>";
+    const auto line = sh3::gameFault(xml, 3120, 0x1234);
+    check(line.find("module=ntdll.dll") != line.npos && line.find("exception=c0000005") != line.npos &&
+          line.find("private") == line.npos, "Wrong fault summary");
+    check(sh3::gameFault(xml, 3120, 2).empty() && sh3::gameFault(xml, 25, 0x1234).empty() &&
+          sh3::gameFault(xml.substr(xml.find(L"</Data>")), 3120, 0x1234).empty(), "Unrelated fault recorded");
+}
+
+void clockWatch() {
+    sh3::ClockWatch watch;
+    sh3::LiveState live;
+    live.accelerated = true;
+    live.missionTime = "1943-06-03T18:13:06Z";
+    auto sample = [&](int ms, int scale) {
+        live.target = scale;
+        const float applied = static_cast<float>(scale);
+        live.scale = sh3::ScaleFields{applied, applied, 1024, 1024};
+        return watch.stalled(live, sh3::ClockWatch::Clock::time_point{} + std::chrono::milliseconds(ms));
+    };
+    for (int i = 0; i <= 1500; i += 250) check(!sample(i, 32), "Guard tripped at normal view speed");
+    for (int i = 1600; i <= 2500; i += 100) check(!sample(i, 1024), "Guard tripped too early");
+    check(sample(2600, 1024), "Frozen high-speed clock missed");
+    live.missionTime = "1943-06-03T18:14:00Z";
+    check(!sample(2700, 1024) && !sample(3100, 1024) && !sample(3500, 1024) &&
+          !sample(3700, 512), "Clock movement or retarget ignored");
+    check(!sample(4800, 512), "Sampling gap counted as stalled game time");
+    live.missionTime.clear();
+    check(!sample(4900, 512) && !sample(5400, 512) && sample(5900, 512), "Missing clock not detected");
+    live.accelerated = false;
+    check(!sample(6000, 512), "Guard remained active after release");
+}
+
 void legacyAndRealism(const fs::path& root) {
     auto legacy = root / "legacy" / "campaign.state";
     write(legacy, "SH3COOP-PORT-1\n001122ABCDEF 2 193909032025 \"U-45\" SSTypeVIIB AL36 1218729 6521451 50.251987\n"
@@ -744,6 +800,8 @@ int main(int argc, char** argv) {
             std::cout << "Career renown grants and restoration passed\n";
             return 0;
         }
+        faultFilter();
+        clockWatch();
         cycle(workspace.directory());
         missionCleanup(workspace.directory());
         players(workspace.directory());
