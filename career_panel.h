@@ -4,15 +4,17 @@
 #include "career.h"
 #include "live_session.h"
 #include "native_patrol.h"
+#include "lan_score_image.h"
 
 #include <array>
 #include <chrono>
+#include <future>
 
 class PanelGraphics;
 
 namespace sh3::ui {
 
-enum class FileMode { careerSave, game, openArchive, saveArchive, patrol };
+enum class FileMode { careerSave, game, openArchive, saveArchive, patrol, scoreImage };
 std::filesystem::path configDirectory();
 std::filesystem::path selectFile(HWND owner, FileMode mode, const std::filesystem::path& initial = {});
 
@@ -42,6 +44,7 @@ private:
     void importBoat(HWND window);
     void selectNativeMode(bool career);
     void drawNative(HWND window, bool career);
+    void drawNativeScores(HWND window, const sh3::patrol::Exchange& local);
     std::optional<sh3::patrol::Exchange> nativeExchange() const;
     void drawHost(HWND window, const PanelGraphics& graphics);
     void drawGuest(HWND window);
@@ -84,6 +87,10 @@ private:
     std::optional<sh3::patrol::Boat> nativeBoat_, installedGuest_;
     std::optional<sh3::patrol::Exchange> nativePeer_, nativeReturn_;
     std::string nativeDate_;
+    std::filesystem::path scoreImageJournal_;
+    std::future<sh3::patrol::ScoreImage> scoreReading_;
+    std::optional<sh3::patrol::ScoreImage> scoreImage_;
+    int scoreHostRow_ = -1;
     std::chrono::steady_clock::time_point nextReturnWrite_{};
     std::string nativeMessage_, lastNativeClock_, multiplayerId_;
     std::filesystem::path nativeJournal_, nativeSource_;

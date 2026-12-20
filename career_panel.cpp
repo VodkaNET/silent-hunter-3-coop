@@ -11,6 +11,7 @@
 #include <shellapi.h>
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <stdexcept>
 #include <utility>
@@ -34,6 +35,7 @@ std::filesystem::path selectFile(HWND owner, FileMode mode, const std::filesyste
     case FileMode::careerSave: dialog.lpstrFilter = L"Сохранение карьеры (*.psc)\0*.psc\0"; break;
     case FileMode::game: dialog.lpstrFilter = L"Silent Hunter III (sh3.exe)\0sh3.exe\0"; break;
     case FileMode::patrol: dialog.lpstrFilter = L"Журнал карьеры (Patrols_0.cfg)\0Patrols_0.cfg\0"; break;
+    case FileMode::scoreImage: dialog.lpstrFilter = L"Снимок экрана (*.png;*.jpg;*.jpeg;*.bmp)\0*.png;*.jpg;*.jpeg;*.bmp\0"; break;
     case FileMode::openArchive:
     case FileMode::saveArchive:
         dialog.lpstrFilter = L"Кампания CO-OP (*.state)\0*.state\0";
@@ -238,12 +240,16 @@ void CareerPanel::update(const sh3::LiveState& live, const std::string& received
         nativeJournal_ = nativeState.journal;
         lastNativeClock_.clear();
         nativeReturn_.reset();
+        scoreImage_.reset();
+        scoreHostRow_ = -1;
         nextReturnWrite_ = {};
     }
-    if (guest_ && nativePeer_ && !nativePeer_->returnDate.empty() && !nativeReturn_ &&
+    if (guest_ && nativePeer_ && !nativePeer_->returnDate.empty() &&
+        (!nativeReturn_ || (nativePeer_->scores && !nativeReturn_->scores)) &&
         nativeStartup_.appliedFor(*nativePeer_) && std::chrono::steady_clock::now() >= nextReturnWrite_) {
         try {
-            sh3::patrol::recordReturn(nativeJournal_.parent_path(), *nativePeer_);
+            if (nativePeer_->scores) sh3::patrol::recordScores(nativeJournal_.parent_path(), *nativePeer_);
+            else sh3::patrol::recordReturn(nativeJournal_.parent_path(), *nativePeer_);
             nativeReturn_ = *nativePeer_;
             nativeMessage_.clear();
         } catch (const std::exception& error) {
@@ -331,8 +337,12 @@ std::optional<sh3::patrol::Exchange> CareerPanel::nativeExchange() const {
         local.installed = false;
         local.armed = nativeStartup_.armedFor(local);
         local.boat = *nativeBoat_;
-        local.returnDate = nativeReturn_ && sh3::patrol::samePatrol(local, *nativeReturn_)
-            ? nativeReturn_->returnDate : std::string{};
+        local.returnDate.clear();
+        local.scores.reset();
+        if (nativeReturn_ && sh3::patrol::samePatrol(local, *nativeReturn_)) {
+            local.returnDate = nativeReturn_->returnDate;
+            local.scores = nativeReturn_->scores;
+        }
         return local;
     }
     if (!nativeEnabled_) return {};
@@ -344,7 +354,10 @@ std::optional<sh3::patrol::Exchange> CareerPanel::nativeExchange() const {
         local = {multiplayerId_, 1, {}, {}, installedGuest_.has_value(), false, *nativeBoat_};
     }
     local.armed = nativeStartup_.armedFor(local);
-    if (nativeReturn_ && sh3::patrol::samePatrol(local, *nativeReturn_)) local.returnDate = nativeReturn_->returnDate;
+    if (nativeReturn_ && sh3::patrol::samePatrol(local, *nativeReturn_)) {
+        local.returnDate = nativeReturn_->returnDate;
+        local.scores = nativeReturn_->scores;
+    }
     return local;
 }
 
@@ -357,6 +370,8 @@ void CareerPanel::selectNativeMode(bool career) {
     }
     nativeEnabled_ = true;
     nativeReturn_.reset();
+    scoreImage_.reset();
+    scoreHostRow_ = -1;
     installedGuest_.reset();
     nativeNeedsNewRevision_ = false;
     nativeMessage_.clear();
@@ -412,7 +427,8 @@ void CareerPanel::drawNative(HWND window, bool career) {
         ImGui::TreePop();
     }
 
-    bool active = guest_ ? nativePeer_ && (ordinaryInvite() != career) :
+    const bool showGuestReturn = guest_ && career && !nativePeer_ && nativeReturn_.has_value();
+    bool active = guest_ ? showGuestReturn || (nativePeer_ && (ordinaryInvite() != career)) :
                            nativeEnabled_ && nativeMission_.has_value() == career;
     if (!active && !guest_) {
         ImGui::BeginDisabled(working);
@@ -453,13 +469,15 @@ void CareerPanel::drawNative(HWND window, bool career) {
         }
     }
 
-    const auto local = nativeExchange();
+    const auto local = showGuestReturn ? nativeReturn_ : nativeExchange();
     const bool matched = local && nativePeer_ && sh3::patrol::samePatrol(*local, *nativePeer_);
     if (matched) ImGui::Text("%s · %s · %s", guest_ ? "Хост" : "Гость",
                                 nativePeer_->boat.name.c_str(), nativePeer_->boat.type.c_str());
-    else ImGui::TextUnformatted(guest_ ? "Ожидаю профиль хоста из комнаты LAN." : "Ожидаю профиль гостя из комнаты LAN.");
+    else if (!showGuestReturn) ImGui::TextUnformatted(guest_ ? "Ожидаю профиль хоста из комнаты LAN." :
+                                                         "Ожидаю профиль гостя из комнаты LAN.");
 
-    ImGui::BeginDisabled(working || guest_ || !matched || gamePath_.empty() || installedGuest_.has_value());
+    ImGui::BeginDisabled(working || guest_ || !matched || gamePath_.empty() || installedGuest_.has_value() ||
+                         (local && !local->returnDate.empty()));
     const bool installClicked = career && !guest_ && ImGui::Button("Установить поход для двух лодок");
     ImGui::EndDisabled();
     if (installClicked) {
@@ -491,10 +509,11 @@ void CareerPanel::drawNative(HWND window, bool career) {
     if (career && local && nativeStartup_.appliedFor(*local)) {
         if (!local->returnDate.empty()) {
             ImGui::Text("Возвращение · %s GMT", dateText(local->returnDate).c_str());
-            if (!guest_) {
+            if (!guest_ && !local->scores) {
                 const bool accepted = matched && nativePeer_->returnDate == local->returnDate;
                 ImGui::TextDisabled("%s", accepted ? "Гость сохранил дату" : "Ожидаю подтверждение гостя");
             }
+            drawNativeScores(window, *local);
         } else if (!guest_ && state.state == sh3::patrol::State::applied && nativeInMission_ &&
                    nativeDate_ >= local->date) {
             if (ImGui::SmallButton("Зафиксировать возвращение")) {
@@ -549,6 +568,103 @@ void CareerPanel::drawNative(HWND window, bool career) {
         }
     }
     if (!nativeMessage_.empty()) ImGui::TextWrapped("%s", nativeMessage_.c_str());
+}
+
+void CareerPanel::drawNativeScores(HWND window, const sh3::patrol::Exchange& local) {
+    ImGui::SeparatorText("Итоги похода");
+    const auto points = [](int cents) {
+        char text[24]{};
+        const int magnitude = std::abs(cents);
+        std::snprintf(text, sizeof(text), "%s%d,%02d", cents < 0 ? "-" : "", magnitude / 100, magnitude % 100);
+        return std::string(text);
+    };
+    const auto row = [&](const char* title, const sh3::patrol::Score& score) {
+        ImGui::TableNextRow();
+        ImGui::TableSetColumnIndex(0);
+        ImGui::TextUnformatted(title);
+        ImGui::TableSetColumnIndex(1);
+        ImGui::Text("%d", score.merchantTonnage);
+        ImGui::TableSetColumnIndex(2);
+        ImGui::Text("%d", score.warshipTonnage);
+        ImGui::TableSetColumnIndex(3);
+        ImGui::Text("%d", score.merchantTonnage + score.warshipTonnage);
+        ImGui::TableSetColumnIndex(4);
+        ImGui::TextUnformatted(points(score.renownHundredths).c_str());
+    };
+    if (local.scores) {
+        const auto& a = local.scores->host;
+        const auto& b = local.scores->guest;
+        if (ImGui::BeginTable("lanFinalScores", 5, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg)) {
+            for (const char* title : {"Игрок", "Торговый, т", "Военный, т", "Всего, т", "Заслуги"}) ImGui::TableSetupColumn(title);
+            ImGui::TableHeadersRow();
+            row("Хост", a);
+            row("Гость", b);
+            row("Всего", {a.merchantTonnage + b.merchantTonnage, a.warshipTonnage + b.warshipTonnage,
+                          a.renownHundredths + b.renownHundredths});
+            ImGui::EndTable();
+        }
+        if (!guest_) {
+            const bool confirmed = nativePeer_ && sh3::patrol::samePatrol(local, *nativePeer_) &&
+                nativePeer_->returnDate == local.returnDate && nativePeer_->scores == local.scores;
+            ImGui::TextDisabled("%s", confirmed ? "Гость сохранил итоги." : "Ожидаю подтверждение гостя.");
+        }
+        return;
+    }
+    if (guest_) {
+        ImGui::TextDisabled("Ожидаю итоговую таблицу от хоста.");
+        return;
+    }
+
+    if (scoreReading_.valid() &&
+        scoreReading_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        if (scoreImageJournal_ != nativeJournal_) {
+            try { scoreReading_.get(); } catch (const std::exception&) {}
+        } else {
+            scoreImage_ = scoreReading_.get();
+            wchar_t name[128]{};
+            GetPrivateProfileStringW(L"Multiplayer", L"LANName", L"", name,
+                                     static_cast<DWORD>(std::size(name)), (cfgPath_ / "main.cfg").c_str());
+            scoreHostRow_ = sh3::patrol::findHostRow(*scoreImage_, name);
+            nativeMessage_.clear();
+        }
+    }
+    if (scoreReading_.valid()) {
+        ImGui::TextDisabled("Читаю таблицу SH3…");
+        return;
+    }
+    if (ImGui::SmallButton("Импортировать снимок персональных результатов")) {
+        const auto file = selectFile(window, FileMode::scoreImage);
+        if (!file.empty()) {
+            scoreImage_.reset();
+            scoreHostRow_ = -1;
+            scoreImageJournal_ = nativeJournal_;
+            scoreReading_ = std::async(std::launch::async, [file] { return sh3::patrol::readScoreImage(file); });
+            nativeMessage_.clear();
+            return;
+        }
+    }
+    if (!scoreImage_) return;
+
+    ImGui::TextWrapped("Сверь цифры со снимком и отметь строку хоста.");
+    for (size_t i = 0; i < scoreImage_->rows.size(); ++i) {
+        const auto& item = scoreImage_->rows[i];
+        const auto label = sh3::patrol::scoreCaptainLabel(item.captain);
+        ImGui::PushID(static_cast<int>(i));
+        ImGui::RadioButton(label.c_str(), &scoreHostRow_, static_cast<int>(i));
+        ImGui::SameLine();
+        ImGui::Text("%d т торговых · %d т военных · %s заслуг", item.score.merchantTonnage,
+                    item.score.warshipTonnage, points(item.score.renownHundredths).c_str());
+        ImGui::PopID();
+    }
+    if (scoreHostRow_ >= 0 && ImGui::Button("Сохранить итоги и отправить гостю")) {
+        auto result = local;
+        result.scores = sh3::patrol::Scoreboard{scoreImage_->rows[scoreHostRow_].score,
+                                               scoreImage_->rows[1 - scoreHostRow_].score};
+        sh3::patrol::recordScores(nativeJournal_.parent_path(), result);
+        nativeReturn_ = std::move(result);
+        scoreImage_.reset();
+        nativeMessage_.clear();
+    }
 }
 
 void CareerPanel::drawMultiplayer(HWND window) {

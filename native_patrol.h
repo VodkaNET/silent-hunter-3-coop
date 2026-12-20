@@ -17,6 +17,22 @@ struct Boat {
     bool operator==(const Boat& other) const;
 };
 
+struct Score {
+    int merchantTonnage = 0;
+    int warshipTonnage = 0;
+    int renownHundredths = 0;
+
+    bool operator==(const Score& other) const;
+};
+
+struct Scoreboard {
+    Score host, guest;
+
+    bool operator==(const Scoreboard& other) const;
+};
+
+bool validScore(const Score& score);
+
 struct Exchange {
     std::string id;
     int revision = 1;
@@ -26,11 +42,13 @@ struct Exchange {
     bool armed = false;
     Boat boat;
     std::string returnDate;
+    std::optional<Scoreboard> scores;
 };
 
 Boat readBoat(const std::filesystem::path& path);
 bool samePatrol(const Exchange& first, const Exchange& second);
 void recordReturn(const std::filesystem::path& directory, const Exchange& patrol);
+void recordScores(const std::filesystem::path& directory, const Exchange& patrol);
 std::string encode(const Exchange& exchange);
 std::optional<Exchange> decode(std::string_view text);
 std::string applyBoat(std::string_view generated, const Boat& boat, std::string_view date,

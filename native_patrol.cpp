@@ -86,13 +86,20 @@ bool validDeparture(std::string_view date, std::string_view grid) {
     return (date.empty() && grid.empty()) || (career::validDate(date) && validGrid(grid));
 }
 
+void writeScores(std::ostream& out, const Scoreboard& scores) {
+    for (const auto& score : {scores.host, scores.guest}) {
+        out << ' ' << score.merchantTonnage << ' ' << score.warshipTonnage << ' ' << score.renownHundredths;
+    }
+}
+
 bool validExchange(const Exchange& data) {
     return data.id.size() == 12 && std::all_of(data.id.begin(), data.id.end(), [](char c) {
         return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F');
     }) && data.revision > 0 && data.revision <= 10000 &&
         validDeparture(data.date, data.grid) && validBoat(data.boat) &&
         (data.returnDate.empty() || (!data.date.empty() && career::validDate(data.returnDate) &&
-                                     data.returnDate >= data.date));
+                                     data.returnDate >= data.date)) &&
+        (!data.scores || (!data.returnDate.empty() && validScore(data.scores->host) && validScore(data.scores->guest)));
 }
 
 std::string_view trimmed(std::string_view line) {
@@ -237,6 +244,23 @@ Boat readBoat(const Path& path) {
     return boat;
 }
 
+bool Score::operator==(const Score& other) const {
+    return merchantTonnage == other.merchantTonnage && warshipTonnage == other.warshipTonnage &&
+        renownHundredths == other.renownHundredths;
+}
+
+bool Scoreboard::operator==(const Scoreboard& other) const {
+    return host == other.host && guest == other.guest;
+}
+
+bool validScore(const Score& score) {
+    constexpr int maxTonnage = 10000000;
+    constexpr int maxRenown = 100000000;
+    return score.merchantTonnage >= 0 && score.warshipTonnage >= 0 &&
+        static_cast<std::int64_t>(score.merchantTonnage) + score.warshipTonnage <= maxTonnage &&
+        score.renownHundredths >= -maxRenown && score.renownHundredths <= maxRenown;
+}
+
 bool samePatrol(const Exchange& first, const Exchange& second) {
     return first.id == second.id && first.revision == second.revision &&
         first.date == second.date && first.grid == second.grid;
@@ -255,6 +279,7 @@ std::string encode(const Exchange& data) {
         else out << value;
     }
     if (!data.returnDate.empty()) out << ' ' << data.returnDate;
+    if (data.scores) writeScores(out, *data.scores);
     const auto frame = out.str();
     return frame.size() <= maxCareerFrameSize ? frame : std::string{};
 }
@@ -275,31 +300,58 @@ std::optional<Exchange> decode(std::string_view text) {
         if (!(in >> std::quoted(value))) return {};
         if (value == "~") value.clear();
     }
-    if (!(in >> std::ws).eof() && !(in >> exchange.returnDate)) return {};
+    if (!(in >> std::ws).eof()) {
+        if (!(in >> exchange.returnDate)) return {};
+        if (!(in >> std::ws).eof()) {
+            auto& scores = exchange.scores.emplace();
+            for (auto* score : {&scores.host, &scores.guest}) {
+                if (!(in >> score->merchantTonnage >> score->warshipTonnage >> score->renownHundredths)) return {};
+            }
+        }
+    }
     return (in >> std::ws).eof() && validExchange(exchange) ? std::optional{exchange} : std::nullopt;
 }
 
-void recordReturn(const Path& directory, const Exchange& patrol) {
-    if (directory.empty() || patrol.returnDate.empty() || !validExchange(patrol)) {
-        throw std::runtime_error("Дата возвращения или поход недействительны.");
-    }
-    const auto file = directory / "return.state";
-    std::ostringstream line;
-    line << "SH3COOP-RETURN-1 " << patrol.id << ' ' << patrol.revision << ' ' << patrol.grid << ' '
-         << patrol.date << ' ' << patrol.returnDate << '\n';
-    const auto content = line.str();
+namespace {
+
+void writeReceipt(const Path& file, const std::string& content) {
     const auto existing = bytes(file);
     if (existing == content) return;
-    if (existing) throw std::runtime_error("Для этого похода уже зафиксирована другая дата возвращения.");
+    if (existing) throw std::runtime_error("Для этого похода уже сохранена другая запись.");
 
-    const auto temp = directory / (L"return-" + std::to_wstring(GetCurrentProcessId()) + L".tmp");
+    const Path temp = file.wstring() + L"-" + std::to_wstring(GetCurrentProcessId()) + L".tmp";
     write(temp, content);
     if (!MoveFileExW(temp.c_str(), file.c_str(), MOVEFILE_WRITE_THROUGH)) {
         const auto error = GetLastError();
         DeleteFileW(temp.c_str());
         if (bytes(file) == content) return;
-        throw std::system_error(static_cast<int>(error), std::system_category(), "Запись даты возвращения");
+        throw std::system_error(static_cast<int>(error), std::system_category(), "Запись итогов похода");
     }
+}
+
+} // namespace
+
+void recordReturn(const Path& directory, const Exchange& patrol) {
+    if (directory.empty() || patrol.returnDate.empty() || !validExchange(patrol)) {
+        throw std::runtime_error("Дата возвращения или поход недействительны.");
+    }
+    std::ostringstream line;
+    line << "SH3COOP-RETURN-1 " << patrol.id << ' ' << patrol.revision << ' ' << patrol.grid << ' '
+         << patrol.date << ' ' << patrol.returnDate << '\n';
+    writeReceipt(directory / "return.state", line.str());
+}
+
+void recordScores(const Path& directory, const Exchange& patrol) {
+    if (directory.empty() || !patrol.scores || !validExchange(patrol)) {
+        throw std::runtime_error("Итоги или дата похода недействительны.");
+    }
+    recordReturn(directory, patrol);
+    std::ostringstream line;
+    line << "SH3COOP-SCORES-1 " << patrol.id << ' ' << patrol.revision << ' ' << patrol.grid << ' '
+         << patrol.date << ' ' << patrol.returnDate;
+    writeScores(line, *patrol.scores);
+    line << '\n';
+    writeReceipt(directory / "results.state", line.str());
 }
 
 std::string applyBoat(std::string_view generated, const Boat& boat, std::string_view date, std::string_view grid) {

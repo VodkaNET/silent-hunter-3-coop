@@ -177,7 +177,7 @@ std::vector<std::string> LanTransport::receive() {
     }
     std::vector<std::string> frames;
     for (int received = 0; received < 12; ++received) {
-        char buffer[768]{};
+        char buffer[1024]{};
         sockaddr_in source{};
         int sourceSize = sizeof(source);
         const int size = recvfrom(socket.socket.value, buffer, sizeof(buffer), 0,

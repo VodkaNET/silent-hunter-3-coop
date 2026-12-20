@@ -199,7 +199,37 @@ void lan(const fs::path& root) {
         const auto confirmed = patrol::decode(host.careerFrame());
         return confirmed && confirmed->returnDate == launch.returnDate;
     }), "The guest did not receive and confirm the host's return date");
+    launch.scores = patrol::Scoreboard{{22068, 0, 65000}, {6396, 950, -7025}};
+    host.setCareerFrame(patrol::encode(launch));
+    const auto guestLog = root / "logs-guest";
+    fs::create_directories(guestLog);
+    check(wait([&] {
+        const auto result = patrol::decode(guest.careerFrame());
+        if (!result || !result->scores) return false;
+        patrol::recordScores(guestLog, *result);
+        reply.scores = result->scores;
+        guest.setCareerFrame(patrol::encode(reply));
+        const auto confirmed = patrol::decode(host.careerFrame());
+        return confirmed && confirmed->scores == launch.scores;
+    }), "The guest did not persist both players' scores before confirming");
+    std::ifstream saved(guestLog / "results.state");
+    std::string version, id, grid, departure, returned;
+    int revision = 0, hostTrade = 0, hostWar = 0, hostPoints = 0, guestTrade = 0, guestWar = 0, guestPoints = 0;
+    saved >> version >> id >> revision >> grid >> departure >> returned >>
+        hostTrade >> hostWar >> hostPoints >> guestTrade >> guestWar >> guestPoints;
+    check(version == "SH3COOP-SCORES-1" && id == launch.id && revision == launch.revision && grid == launch.grid &&
+          departure == launch.date && returned == launch.returnDate && hostTrade == 22068 && hostWar == 0 &&
+          hostPoints == 65000 && guestTrade == 6396 && guestWar == 950 && guestPoints == -7025,
+          "The final individual stats must share a date and retain roles and signed renown");
+    auto conflict = launch;
+    ++conflict.scores->host.merchantTonnage;
+    rejects([&] { patrol::recordScores(guestLog, conflict); }, "A finalized report was overwritten");
+    auto invalidScore = launch;
+    invalidScore.scores->guest.warshipTonnage = -1;
+    check(patrol::encode(invalidScore).empty(), "Invalid shipping totals accepted");
     launch.returnDate.clear();
+    check(patrol::encode(launch).empty(), "A scoreboard without a return date was accepted");
+    launch.scores.reset();
     launch.date.clear();
     launch.grid.clear();
     host.setCareerFrame(patrol::encode(launch));
