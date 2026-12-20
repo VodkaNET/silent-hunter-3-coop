@@ -38,6 +38,7 @@ struct PendingRead {
 struct TraceState {
     DWORD pid;
     std::vector<Module> modules;
+    bool career;
     std::unordered_map<ULONG64, std::wstring> targetFiles;
     std::unordered_map<ULONG64, PendingRead> reads;
     LONGLONG first = 0;
@@ -100,7 +101,7 @@ std::wstring path(EVENT_RECORD& event) {
     return result;
 }
 
-std::wstring targetName(EVENT_RECORD& event) {
+std::wstring targetName(EVENT_RECORD& event, bool career) {
     const auto fullPath = path(event);
     const auto separator = fullPath.find_last_of(L"\\/");
     if (separator == fullPath.npos) return {};
@@ -109,6 +110,19 @@ std::wstring targetName(EVENT_RECORD& event) {
     const auto submarine = lower.find(L"\\data\\submarine\\");
     if (submarine != lower.npos) return fullPath.substr(submarine + 6);
     const auto base = fullPath.substr(separator + 1);
+    const auto filename = std::wstring_view(lower).substr(separator + 1);
+    if (career) {
+        const auto extensionOffset = filename.find_last_of(L'.');
+        const auto extension = extensionOffset == filename.npos ? std::wstring_view{} : filename.substr(extensionOffset);
+        const bool config = lower.find(L"\\data\\cfg\\") != lower.npos;
+        const bool savedCareer = lower.find(L"\\data\\cfg\\careers\\") != lower.npos;
+        if (savedCareer && (extension == L".cfg" || extension == L".psc" || extension == L".clg" ||
+                            extension == L".crp" || extension == L".isf" || extension == L".sav")) return base;
+        if (config && (filename == L"basic.cfg" || filename == L"save.tmp" || filename == L"replay.tmp" ||
+                       (filename.rfind(L"crew_config_", 0) == 0 && extension == L".cfg"))) return base;
+        if (lower.find(L"\\data\\multimissions\\") != lower.npos && extension == L".mis") return base;
+        if (filename == L"game.log" || extension == L".rep") return base;
+    }
     if (_wcsicmp(base.c_str(), L"PlayerSettings.cfg") == 0) return L"PlayerSettings.cfg";
     constexpr wchar_t pattern[] = L"PlayerSettings0.cfg";
     constexpr size_t numberIndex = 14;
@@ -158,7 +172,7 @@ void onFileEvent(TraceState& state, EVENT_RECORD& event) {
     const auto object = number(event, L"FileObject");
     const wchar_t* action = nullptr;
     if (id == 12 || id == 30) {
-        auto file = targetName(event);
+        auto file = targetName(event, state.career);
         if (file.empty()) {
             state.targetFiles.erase(object);
             return;
@@ -194,8 +208,8 @@ void WINAPI record(PEVENT_RECORD event) noexcept {
     }
 }
 
-void trace(DWORD pid, DWORD seconds) {
-    TraceState state{pid, modulesFor(pid)};
+void trace(DWORD pid, DWORD seconds, bool career) {
+    TraceState state{pid, modulesFor(pid), career};
     const auto game = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid);
     if (!game) check(GetLastError(), "Open target");
     const auto gameHandle = std::unique_ptr<void, decltype(&CloseHandle)>(game, &CloseHandle);
@@ -262,15 +276,18 @@ void trace(DWORD pid, DWORD seconds) {
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
-    if (argc != 3) {
-        std::wcerr << L"Usage: sh3_profile_file_trace PID SECONDS (1 to 300)\n";
+    const bool career = argc == 4 && std::wstring_view(argv[3]) == L"--career";
+    if (argc != 3 && !career) {
+        std::wcerr << L"Usage: sh3_profile_file_trace PID SECONDS [--career]\n";
         return 2;
     }
     try {
         const auto pid = std::stoul(argv[1]);
         const auto seconds = std::stoul(argv[2]);
-        if (pid == 0 || seconds == 0 || seconds > 300) throw std::runtime_error("Invalid PID or duration.");
-        trace(pid, seconds);
+        if (pid == 0 || seconds == 0 || seconds > (career ? 900ul : 300ul)) {
+            throw std::runtime_error("Invalid PID or duration.");
+        }
+        trace(pid, seconds, career);
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

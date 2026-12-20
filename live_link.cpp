@@ -163,7 +163,7 @@ std::optional<LiveLink::Frame> LiveLink::readPeer() {
 }
 
 void LiveLink::setCareerFrame(std::string frame) {
-    if (frame.size() > 650 || frame == careerOutput_) return;
+    if (frame.size() > maxCareerFrameSize || frame == careerOutput_) return;
     careerOutput_ = std::move(frame);
     lastCareerSent_ = {};
 }
@@ -182,7 +182,7 @@ void LiveLink::receiveCareerFrame(const std::string& data) {
         !lastPeerFrame_ || lastPeerFrame_->sender != sender ||
         (sender == careerSender_ && sequence <= careerReceiveSequence_)) return;
     std::getline(input >> std::ws, body);
-    if (body.empty() || body.size() > 650) return;
+    if (body.empty() || body.size() > maxCareerFrameSize) return;
     careerSender_ = sender;
     careerReceiveSequence_ = sequence;
     careerInput_ = std::move(body);

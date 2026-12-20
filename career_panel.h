@@ -82,7 +82,9 @@ private:
     bool nativeInMission_ = false;
     std::optional<sh3::career::Manifest> nativeMission_;
     std::optional<sh3::patrol::Boat> nativeBoat_, installedGuest_;
-    std::optional<sh3::patrol::Exchange> nativePeer_;
+    std::optional<sh3::patrol::Exchange> nativePeer_, nativeReturn_;
+    std::string nativeDate_;
+    std::chrono::steady_clock::time_point nextReturnWrite_{};
     std::string nativeMessage_, lastNativeClock_, multiplayerId_;
     std::filesystem::path nativeJournal_, nativeSource_;
     sh3::career::SavedLoadout nativeLoadout_;

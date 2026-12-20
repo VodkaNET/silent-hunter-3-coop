@@ -189,6 +189,17 @@ void lan(const fs::path& root) {
             seenByGuest && seenByGuest->boat == launch.boat && seenByGuest->installed &&
             seenByGuest->date == launch.date;
     }), "The native departure profiles did not travel over the LAN link");
+    launch.returnDate = "193909062025";
+    host.setCareerFrame(patrol::encode(launch));
+    check(wait([&] {
+        const auto returned = patrol::decode(guest.careerFrame());
+        if (!returned || returned->returnDate != launch.returnDate) return false;
+        reply.returnDate = returned->returnDate;
+        guest.setCareerFrame(patrol::encode(reply));
+        const auto confirmed = patrol::decode(host.careerFrame());
+        return confirmed && confirmed->returnDate == launch.returnDate;
+    }), "The guest did not receive and confirm the host's return date");
+    launch.returnDate.clear();
     launch.date.clear();
     launch.grid.clear();
     host.setCareerFrame(patrol::encode(launch));
@@ -220,6 +231,23 @@ void nativeDeparture(const fs::path& root) {
     check(!payload.empty() && decoded && decoded->boat == hostBoat && decoded->date == mission.date && decoded->armed &&
           payload.find("\"data/emblems/subemblems/Das Schwein.tga\"") != std::string::npos,
           "The equipped host profile and emblem with spaces could not round-trip");
+    auto returned = launch;
+    returned.returnDate = "193909032025";
+    const auto receipt = root / "return-receipt";
+    fs::create_directory(receipt);
+    patrol::recordReturn(receipt, returned);
+    patrol::recordReturn(receipt, returned);
+    check(read(receipt / "return.state") == "SH3COOP-RETURN-1 AAAA11BBBB22 1 AL36 193909011040 193909032025\n",
+          "The receipt must contain the same mission and calendar on duplicate deliveries");
+    returned.returnDate = "193909032026";
+    rejects([&] { patrol::recordReturn(receipt, returned); }, "The return date was overwritten");
+    returned.returnDate = "193909011039";
+    check(patrol::encode(returned).empty() && !patrol::decode(payload + " 193909011039"),
+          "A return before departure was accepted");
+    returned.date.clear();
+    returned.grid.clear();
+    returned.returnDate = "193909032025";
+    check(patrol::encode(returned).empty(), "An ordinary LAN mission accepted a career return date");
     auto invalid = launch;
     for (auto& field : invalid.boat.equipment) {
         if (field == "data/emblems/subemblems/Das Schwein.tga") field = "data/emblems/subemblems/../Other.tga";

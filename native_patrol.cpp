@@ -2,6 +2,7 @@
 #define NOMINMAX
 #include "native_patrol.h"
 #include "time_control.h"
+#include "lan_transport.h"
 
 #include <algorithm>
 #include <fstream>
@@ -89,7 +90,9 @@ bool validExchange(const Exchange& data) {
     return data.id.size() == 12 && std::all_of(data.id.begin(), data.id.end(), [](char c) {
         return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F');
     }) && data.revision > 0 && data.revision <= 10000 &&
-        validDeparture(data.date, data.grid) && validBoat(data.boat);
+        validDeparture(data.date, data.grid) && validBoat(data.boat) &&
+        (data.returnDate.empty() || (!data.date.empty() && career::validDate(data.returnDate) &&
+                                     data.returnDate >= data.date));
 }
 
 std::string_view trimmed(std::string_view line) {
@@ -251,11 +254,13 @@ std::string encode(const Exchange& data) {
         else if (value.find(' ') != value.npos) out << std::quoted(value);
         else out << value;
     }
-    return out.str();
+    if (!data.returnDate.empty()) out << ' ' << data.returnDate;
+    const auto frame = out.str();
+    return frame.size() <= maxCareerFrameSize ? frame : std::string{};
 }
 
 std::optional<Exchange> decode(std::string_view text) {
-    if (text.size() > 650 || text.rfind("P9 ", 0) != 0) return {};
+    if (text.size() > maxCareerFrameSize || text.rfind("P9 ", 0) != 0) return {};
     std::istringstream in{std::string(text.substr(3))};
     Exchange exchange;
     int installed = -1, armed = -1;
@@ -270,7 +275,31 @@ std::optional<Exchange> decode(std::string_view text) {
         if (!(in >> std::quoted(value))) return {};
         if (value == "~") value.clear();
     }
+    if (!(in >> std::ws).eof() && !(in >> exchange.returnDate)) return {};
     return (in >> std::ws).eof() && validExchange(exchange) ? std::optional{exchange} : std::nullopt;
+}
+
+void recordReturn(const Path& directory, const Exchange& patrol) {
+    if (directory.empty() || patrol.returnDate.empty() || !validExchange(patrol)) {
+        throw std::runtime_error("Дата возвращения или поход недействительны.");
+    }
+    const auto file = directory / "return.state";
+    std::ostringstream line;
+    line << "SH3COOP-RETURN-1 " << patrol.id << ' ' << patrol.revision << ' ' << patrol.grid << ' '
+         << patrol.date << ' ' << patrol.returnDate << '\n';
+    const auto content = line.str();
+    const auto existing = bytes(file);
+    if (existing == content) return;
+    if (existing) throw std::runtime_error("Для этого похода уже зафиксирована другая дата возвращения.");
+
+    const auto temp = directory / (L"return-" + std::to_wstring(GetCurrentProcessId()) + L".tmp");
+    write(temp, content);
+    if (!MoveFileExW(temp.c_str(), file.c_str(), MOVEFILE_WRITE_THROUGH)) {
+        const auto error = GetLastError();
+        DeleteFileW(temp.c_str());
+        if (bytes(file) == content) return;
+        throw std::system_error(static_cast<int>(error), std::system_category(), "Запись даты возвращения");
+    }
 }
 
 std::string applyBoat(std::string_view generated, const Boat& boat, std::string_view date, std::string_view grid) {
@@ -334,7 +363,7 @@ void Startup::publish(State state, std::string detail) {
 bool Startup::followHost(DWORD pid, const Path& config, const Path& logFolder,
                          const std::optional<Exchange>& host, const std::optional<Boat>& guest) {
     if (!host) return false;
-    if (!host->installed || !host->armed) {
+    if (!host->installed || !host->armed || !host->returnDate.empty()) {
         guestRequest_.reset();
         return false;
     }
@@ -357,6 +386,10 @@ bool Startup::armedFor(const Exchange& mission) const {
     return plan_ && samePatrol(*plan_, mission) && (state == State::waiting || state == State::applied);
 }
 
+bool Startup::appliedFor(const Exchange& mission) const {
+    return applied_ && plan_ && status().state != State::failed && samePatrol(*plan_, mission);
+}
+
 void Startup::cancel() {
     stop_ = true;
     peerReady_ = false;
@@ -374,6 +407,7 @@ void Startup::arm(DWORD pid, const Path& config, const Path& logFolder, const Ex
     }
     cancel();
     stop_ = false;
+    applied_ = false;
     std::filesystem::create_directories(logFolder);
     const auto suffix = L".coop-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64());
     const auto tag = (guestSide ? "guest-" : "host-") + host.id + "-" + std::to_string(host.revision) +
@@ -457,6 +491,7 @@ void Startup::arm(DWORD pid, const Path& config, const Path& logFolder, const Ex
                 replace(target.temporary, target.file, &target.rollback);
                 target.changed = true;
             }
+            applied_ = true;
             publish(State::applied, "Профили записаны. Проверь лодки и время в запущенной миссии.");
             for (size_t i = 0; i < targets.size(); ++i) {
                 const auto& target = targets[i];

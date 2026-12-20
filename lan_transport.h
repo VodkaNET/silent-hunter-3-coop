@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -7,6 +8,8 @@
 #include <vector>
 
 namespace sh3 {
+
+inline constexpr std::size_t maxCareerFrameSize = 680;
 
 inline constexpr std::uint16_t lanPort = 36312;
 inline constexpr std::string_view lanFrameType = "sh3-live-6";

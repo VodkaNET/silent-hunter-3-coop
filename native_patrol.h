@@ -25,10 +25,12 @@ struct Exchange {
     bool installed = false;
     bool armed = false;
     Boat boat;
+    std::string returnDate;
 };
 
 Boat readBoat(const std::filesystem::path& path);
 bool samePatrol(const Exchange& first, const Exchange& second);
+void recordReturn(const std::filesystem::path& directory, const Exchange& patrol);
 std::string encode(const Exchange& exchange);
 std::optional<Exchange> decode(std::string_view text);
 std::string applyBoat(std::string_view generated, const Boat& boat, std::string_view date,
@@ -50,6 +52,7 @@ public:
                     const std::optional<Exchange>& host, const std::optional<Boat>& guest);
     void observePeer(const std::optional<Exchange>& peer);
     bool armedFor(const Exchange& mission) const;
+    bool appliedFor(const Exchange& mission) const;
     bool peerReady() const { return peerReady_; }
     void cancel();
     Status status() const;
@@ -60,6 +63,7 @@ private:
     mutable std::mutex mutex_;
     Status status_;
     std::atomic<bool> stop_{false};
+    std::atomic<bool> applied_{false};
     std::atomic<bool> peerReady_{false};
     std::optional<Exchange> plan_, guestRequest_;
     Boat peerBoat_;

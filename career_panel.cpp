@@ -206,8 +206,9 @@ void CareerPanel::resetReports() {
 
 void CareerPanel::update(const sh3::LiveState& live, const std::string& received) {
     nativePid_ = live.pid;
-    nativeInMission_ = live.missionTime.size() >= 16 &&
-        sh3::career::validDate(dateDigits(std::string_view(live.missionTime).substr(0, 16)));
+    nativeDate_ = live.missionTime.size() >= 16
+        ? dateDigits(std::string_view(live.missionTime).substr(0, 16)) : std::string{};
+    nativeInMission_ = sh3::career::validDate(nativeDate_);
     nativePeer_ = sh3::patrol::decode(received);
     nativeStartup_.observePeer(nativePeer_);
     if (!guest_ && installedGuest_ && nativePeer_ && !(*installedGuest_ == nativePeer_->boat)) {
@@ -236,6 +237,19 @@ void CareerPanel::update(const sh3::LiveState& live, const std::string& received
     if (nativeState.journal != nativeJournal_) {
         nativeJournal_ = nativeState.journal;
         lastNativeClock_.clear();
+        nativeReturn_.reset();
+        nextReturnWrite_ = {};
+    }
+    if (guest_ && nativePeer_ && !nativePeer_->returnDate.empty() && !nativeReturn_ &&
+        nativeStartup_.appliedFor(*nativePeer_) && std::chrono::steady_clock::now() >= nextReturnWrite_) {
+        try {
+            sh3::patrol::recordReturn(nativeJournal_.parent_path(), *nativePeer_);
+            nativeReturn_ = *nativePeer_;
+            nativeMessage_.clear();
+        } catch (const std::exception& error) {
+            nativeMessage_ = error.what();
+            nextReturnWrite_ = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        }
     }
     if (nativeState.state == sh3::patrol::State::applied && nativeInMission_ &&
         live.missionTime != lastNativeClock_) {
@@ -317,6 +331,8 @@ std::optional<sh3::patrol::Exchange> CareerPanel::nativeExchange() const {
         local.installed = false;
         local.armed = nativeStartup_.armedFor(local);
         local.boat = *nativeBoat_;
+        local.returnDate = nativeReturn_ && sh3::patrol::samePatrol(local, *nativeReturn_)
+            ? nativeReturn_->returnDate : std::string{};
         return local;
     }
     if (!nativeEnabled_) return {};
@@ -328,6 +344,7 @@ std::optional<sh3::patrol::Exchange> CareerPanel::nativeExchange() const {
         local = {multiplayerId_, 1, {}, {}, installedGuest_.has_value(), false, *nativeBoat_};
     }
     local.armed = nativeStartup_.armedFor(local);
+    if (nativeReturn_ && sh3::patrol::samePatrol(local, *nativeReturn_)) local.returnDate = nativeReturn_->returnDate;
     return local;
 }
 
@@ -339,6 +356,7 @@ void CareerPanel::selectNativeMode(bool career) {
         multiplayerId_ = sh3::newRoomCode();
     }
     nativeEnabled_ = true;
+    nativeReturn_.reset();
     installedGuest_.reset();
     nativeNeedsNewRevision_ = false;
     nativeMessage_.clear();
@@ -470,12 +488,31 @@ void CareerPanel::drawNative(HWND window, bool career) {
             ImGui::Text("Миссия SH3 · %s", name.c_str());
         }
     }
+    if (career && local && nativeStartup_.appliedFor(*local)) {
+        if (!local->returnDate.empty()) {
+            ImGui::Text("Возвращение · %s GMT", dateText(local->returnDate).c_str());
+            if (!guest_) {
+                const bool accepted = matched && nativePeer_->returnDate == local->returnDate;
+                ImGui::TextDisabled("%s", accepted ? "Гость сохранил дату" : "Ожидаю подтверждение гостя");
+            }
+        } else if (!guest_ && state.state == sh3::patrol::State::applied && nativeInMission_ &&
+                   nativeDate_ >= local->date) {
+            if (ImGui::SmallButton("Зафиксировать возвращение")) {
+                auto returned = *local;
+                returned.returnDate = nativeDate_;
+                sh3::patrol::recordReturn(state.journal.parent_path(), returned);
+                nativeReturn_ = std::move(returned);
+                nativeMessage_.clear();
+            }
+        }
+    }
     if (!career) ImGui::TextWrapped("Открой обычную LAN-миссию в SH3. Панель перенесёт настройки лодок. Дату и приказы задаёт миссия.");
     if (ready) ImGui::TextWrapped(guest_ ?
         "Выбери свой класс и нажми Ready в LAN-лобби SH3. Панель подготовит профили по команде хоста." :
         "Выбери свой класс в LAN-лобби SH3 и подготовь обе панели перед стартом.");
     if (!guest_) {
-        ImGui::BeginDisabled(working || !ready || !nativePid_ || nativeInMission_);
+        ImGui::BeginDisabled(working || !ready || !nativePid_ || nativeInMission_ ||
+                             (local && !local->returnDate.empty()));
         const bool armClicked = ImGui::Button("Подготовить обе панели");
         ImGui::EndDisabled();
         if (armClicked) {
