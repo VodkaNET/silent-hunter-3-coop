@@ -1,6 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include "native_patrol.h"
+#include "armament.h"
 #include "time_control.h"
 #include "lan_transport.h"
 #include "patrol_share.h"
@@ -498,6 +499,7 @@ void Startup::arm(DWORD pid, const Path& config, const Path& logFolder, const Ex
     cancel();
     stop_ = false;
     applied_ = false;
+    running_ = false;
     std::filesystem::create_directories(logFolder);
     const auto suffix = L".coop-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64());
     const auto tag = (guestSide ? "guest-" : "host-") + host.id + "-" + std::to_string(host.revision) +
@@ -523,16 +525,21 @@ void Startup::arm(DWORD pid, const Path& config, const Path& logFolder, const Ex
         if (target.original) write(evidence / (std::wstring(names[i]) + L".original"), *target.original);
         targets.push_back(std::move(target));
     }
+    // Each PC has its own local crew. Never install a remote captain's
+    // presets just because their numbered profile has the same hull class.
+    auto armament = std::make_unique<LobbyArmament>(pid, boats.front(), journal);
     plan_ = host;
     guestSide_ = guestSide;
     peerBoat_ = guestSide ? host.boat : guest;
     {
         const std::lock_guard lock(mutex_);
-        status_ = {State::waiting, "Ожидаю запись профилей всех лодок при старте LAN.", journal};
+        status_ = {State::waiting, armament->active()
+            ? "Посты ПВО подготовлены. Перед Ready повторно выбери класс лодки в SH3."
+            : "Доступен только перенос профиля. Подготовка постов ПВО пропущена, см. launch.log.", journal};
     }
     const bool verifiedLobby = share::lobbyMatches(config, missionPacket);
     worker_ = std::thread([this, pid, host, boats, targets = std::move(targets), evidence, journal,
-                           config, missionPacket, verifiedLobby]() mutable {
+                           config, missionPacket, verifiedLobby, armament = std::move(armament)]() mutable {
         try {
             Handle game(OpenProcess(SYNCHRONIZE, FALSE, pid));
             if (!game.get()) throw std::runtime_error("SH3 закрыта или недоступна.");
@@ -587,7 +594,20 @@ void Startup::arm(DWORD pid, const Path& config, const Path& logFolder, const Ex
                 target.changed = true;
             }
             applied_ = true;
-            publish(State::applied, "Профили записаны. Проверь лодки и время в запущенной миссии.");
+            // Inspect the untouched local profile, not the file our fallback just installed.
+            const auto generated = readSection(targets.front().generated).fields;
+            std::string mismatch;
+            for (size_t i = 0; i < 7; ++i) {
+                const auto found = generated.find(keys[i]);
+                if (found != generated.end() && found->second == boats.front().equipment[i]) continue;
+                if (!mismatch.empty()) mismatch += ',';
+                mismatch += keys[i];
+            }
+            log(journal, "armament generated_local=" + (mismatch.empty() ? std::string("match") : "different fields=" + mismatch));
+            publish(State::applied, mismatch.empty()
+                ? "SH3 создала нужную рубку и орудия. Проверь посты ПВО и боезапас."
+                : "Исходное вооружение SH3 отличается. Профили заменены, проверь посты ПВО и боезапас.");
+            const auto releaseBy = Clock::now() + 90s;
             for (size_t i = 0; i < targets.size(); ++i) {
                 const auto& target = targets[i];
                 log(journal, "installed " + target.file.filename().string() + " " + boats[i].type + " " + boats[i].name);
@@ -599,6 +619,9 @@ void Startup::arm(DWORD pid, const Path& config, const Path& logFolder, const Ex
                 [](const Target& t){ return t.generated != t.installed; });
             bool reportedMismatch = false;
             while (!stop_ && gameOpen()) {
+                // Keep the presets only through initialisation. A stale menu
+                // clock cannot release them until it actually advances.
+                if (armament->active() && (running_ || Clock::now() >= releaseBy)) armament->restore();
                 // Restarting the same LAN match regenerates the entire stock profile set.
                 // Never overwrite one changed field, a different lobby or another fleet.
                 if (canReload && peerReady_ &&
@@ -656,6 +679,7 @@ void Startup::arm(DWORD pid, const Path& config, const Path& logFolder, const Ex
             }
             publish(State::finished, "Проверка завершена. Журнал сохранён.");
         } catch (const std::exception& e) {
+            armament->restore();
             for (const auto& target : targets) {
                 if (target.changed && bytes(target.file) == std::optional{target.installed}) {
                     if (!MoveFileExW(target.rollback.c_str(), target.file.c_str(), MOVEFILE_REPLACE_EXISTING)) {

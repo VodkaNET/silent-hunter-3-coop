@@ -86,6 +86,7 @@ public:
         return plan_ && applied_ && status().state == State::applied ? plan_->grid : std::string{};
     }
     bool peerReady() const { return peerReady_; }
+    void missionRunning() { running_ = true; }
     void cancel();
     Status status() const;
 
@@ -94,6 +95,7 @@ private:
 
     mutable std::mutex mutex_;
     Status status_;
+    std::atomic<bool> running_{false};
     std::atomic<bool> stop_{false};
     std::atomic<bool> applied_{false};
     std::atomic<bool> peerReady_{false};

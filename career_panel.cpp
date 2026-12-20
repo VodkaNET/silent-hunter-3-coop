@@ -451,6 +451,7 @@ void CareerPanel::update(const sh3::LiveState& live, const std::string& received
     }
     if (nativeState.state == sh3::patrol::State::applied && nativeInMission_ &&
         live.missionTime != lastNativeClock_) {
+        if (!lastNativeClock_.empty()) nativeStartup_.missionRunning();
         SYSTEMTIME utc{};
         GetSystemTime(&utc);
         char time[24]{};
@@ -1218,7 +1219,7 @@ void CareerPanel::drawNative(HWND window, bool career, const PanelGraphics& grap
     }
     if (!career) ImGui::TextWrapped("Открой обычную LAN-миссию в SH3. Панель перенесёт настройки лодок. Дату и приказы задаёт миссия.");
     if (ready && !working && local->returnDate.empty()) ImGui::TextWrapped(guest_ ?
-        "Выбери свой класс и нажми Ready в LAN-лобби SH3. Панель подготовит профили по команде хоста." :
+        "Войди в LAN-лобби SH3. Дождись подготовки профилей перед выбором лодки и Ready." :
         career && sharing_ ? "Выбери эту миссию в LAN. Дождись сообщения «Все панели готовы» перед стартом." :
         "Выбери свой класс в LAN-лобби SH3 и подготовь все панели перед стартом.");
     if (!guest_ && state.state != sh3::patrol::State::applied) {
@@ -1238,8 +1239,8 @@ void CareerPanel::drawNative(HWND window, bool career, const PanelGraphics& grap
     }
     if (state.state == sh3::patrol::State::waiting) {
         if (nativeStartup_.peerReady()) {
-            ImGui::TextUnformatted(guest_ ? "Профиль готов. Жду запуска от хоста." :
-                                           "Все панели готовы. Запусти поход в штатном лобби SH3.");
+            ImGui::TextUnformatted(guest_ ? "Профиль готов. Заново выбери свой класс и нажми Ready." :
+                                           "Все панели готовы. Заново выберите свои классы перед стартом.");
         } else {
             ImGui::TextUnformatted(guest_ ? "Жду, пока хост подготовит профили." :
                                            "Запрос отправлен. Жду подтверждения всех гостей.");
@@ -1490,7 +1491,7 @@ void CareerPanel::overlay(OverlayContent& content, bool tab) const {
             if (download_.valid()) content.caption += L" " + std::to_wstring(receivedPercent_.load()) + L"%";
         } else if (!tab && preparing()) {
             if (nativeStartup_.peerReady())
-                content.caption = guest_ ? L"Лодка готова · жду старта" : L"Все панели готовы · можно начинать";
+                content.caption = guest_ ? L"Лодка готова · выбери класс и нажми Ready" : L"Все панели готовы · выберите класс заново";
             else content.caption = guest_ ? L"Жду подтверждения хоста" : L"Миссия выбрана · жду готовности лодок";
         } else if (!tab && now < noticeUntil_) content.caption = notice_;
         return;

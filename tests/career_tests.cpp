@@ -11,6 +11,7 @@
 #include "native_patrol.h"
 #include "patrol_share.h"
 #include "port_save.h"
+#include "armament.h"
 #include "game_overlay.h"
 
 #include <chrono>
@@ -801,6 +802,38 @@ void nativeDeparture(const fs::path& root) {
           read(hostCfg) == "original host" && read(guestCfg) == "original guest", "Restoration must keep original profiles");
 }
 
+void crewArmament(const fs::path& root) {
+    const auto cfg = root / "data/Cfg/Basic.cfg";
+    const auto crew = root / "data/Menu/cfg/game";
+    write(cfg, "[SUBMARINE1]\nName1=VIIC\n[SUBMARINE_AMMO3]\nType=1\nVersion=1\nForeTubes=4\nAftTubes=1\n"
+          "ForeResIntern=4\nForeResExtern=1\nForeResExtra=2\nAftResIntern=1\nAftResExtern=1\nNbYears=2\n"
+          "Year0=1939\nZ01_00=5\nM01_00=1\nA01_00=8\nYear1=1943\nZ01_10=6\nM01_10=-1\nA01_10=6\nA02_10=6\n"
+          "[Z01]\nIdx7=7\nDummy7=Tower3\nIdx8=8\nDummy8=Tower4\n"
+          "[CONING_TYPE7]\nIdx=7\nSubNb=1\nSubType0=1\nSubVersion0=1\nM01=1\nA01=7\nA02=7\nS01=4\n"
+          "[CONING_TYPE8]\nIdx=8\nSubNb=1\nSubType0=1\nSubVersion0=1\nS01=4\nS02=5\nS03=5\n"
+          "[M01]\nIdx1=1\nDummy1=Deck\n[A01]\nIdx2=7\nDummy2=Single\n[A02]\nIdx2=7\nDummy2=Single\n"
+          "[S01]\nIdx0=4\nDummy0=Heavy\nIdx1=5\nDummy1=Quad\n[S02]\nIdx1=5\nDummy1=Quad\n"
+          "[S03]\nIdx0=4\nDummy0=Heavy\n[AMMO_TYPE1]\nIdx=1\n[AMMO_TYPE4]\nIdx=4\n"
+          "[AMMO_TYPE5]\nIdx=5\n[AMMO_TYPE7]\nIdx=7\n");
+    write(crew/"conning_barracks_7.cfg", "[M01]\nGunIdx1=1\n[A01]\nGunIdx1=7\n[A02]\nGunIdx1=7\n[S01]\nGunIdx3=5\n");
+    write(crew/"conning_barracks_8.cfg", "[S01]\nGunIdx2=4\n[S02]\nGunIdx3=5\n[S03]\nGunIdx2=4\n");
+    patrol::Boat host{"U-707","SSTypeVIIC",{"Tower3","Deck","Single","Single","Quad","NULL","NULL"}};
+    patrol::Boat guest{"U-707","SSTypeVIIC",{"Tower4","NULL","NULL","NULL","Heavy","Quad","Heavy"}};
+    const auto a = patrol::armamentPlan(root, patrol::profilePlan({host, guest}, 0).front());
+    const auto b = patrol::armamentPlan(root, patrol::profilePlan({host, guest}, 1).front());
+    check(a.local == patrol::Mounts{7,1,7,7,5,-100,-100} &&
+          b.local == patrol::Mounts{8,-100,-100,-100,4,5,4}, "Host/guest stations mixed up");
+    check(a.hulls.size() == 1 && a.hulls.front().stock.at(1) == patrol::Mounts{6,-1,6,6,-100,-100,-100},
+          "Wrong stock mounts");
+    patrol::LobbyArmament::testRestoration(root/"armament.log", a.local);
+    host.equipment[1] = "NULL";
+    check(patrol::armamentPlan(root, host).local[1] == -1, "Removed gun confused with absent station");
+    guest.equipment[4] = "Quad";
+    rejects([&]{patrol::armamentPlan(root, guest);}, "Missing crew station was accepted");
+    host.equipment[2] = "Unknown";
+    rejects([&]{patrol::armamentPlan(root, host);}, "Unknown mount was accepted");
+}
+
 void renownDebug(const fs::path& root) {
     const auto game = root / "renown-game";
     const auto config = game / "data/Cfg/Flotilla.cfg";
@@ -1036,6 +1069,12 @@ struct CareerPanelFixture {
                   read(cfg / "PlayerSettings.cfg") == (panel == &host ? first : second),
                   "Same class and hull name mixed up two captains");
         }
+        for (auto panel : {&host, &guest}) {
+            const auto journal = read(panel->nativeStartup_.status().journal);
+            check(journal.find("armament skipped unsupported game image") != std::string::npos &&
+                  journal.find("armament generated_local=different fields=Z01") != std::string::npos,
+                  "Unsupported build or stock mount mismatch was not reported");
+        }
         auto restart = [&] {
             for (auto file : {"PlayerSettings.cfg", "PlayerSettings0.cfg", "PlayerSettings1.cfg"})
                 write(guest.cfgPath_ / file, (base + "Z01=data/objects/Turm7c_2_hd\nR01=NULL\n").c_str());
@@ -1060,7 +1099,16 @@ int main(int argc, char** argv) {
         return 0;
     }
     try {
+        if (argc == 4 && std::string_view(argv[1]) == "--check-armament") {
+            std::cout << patrol::checkArmament(std::stoul(argv[2]), patrol::readBoat(argv[3])) << '\n';
+            return 0;
+        }
         Workspace workspace;
+        if (argc == 2 && std::string_view(argv[1]) == "--crew") {
+            crewArmament(workspace.directory());
+            std::cout << "Crew presets and restoration passed\n";
+            return 0;
+        }
         if (argc == 2 && std::string_view(argv[1]) == "--port-lobby") {
             CareerPanelFixture::run(workspace.directory(), true);
             std::cout << "Port-only lobby preparation passed\n";

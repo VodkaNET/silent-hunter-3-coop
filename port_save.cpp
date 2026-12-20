@@ -1,4 +1,5 @@
 #include "port_save.h"
+#include "armament.h"
 
 #include <algorithm>
 #include <charconv>
@@ -9,6 +10,7 @@
 
 namespace sh3::patrol {
 namespace {
+constexpr const char* mounts[]{"Z01","M01","A01","A02","S01","S02","S03"};
 using Path = std::filesystem::path;
 using Fields = std::map<std::string, std::string>;
 using Config = std::map<std::string, Fields>;
@@ -79,7 +81,6 @@ Boat resolve(const Config& catalog, const Fields& gear, const Fields& patrol, bo
     Boat b{field(patrol, "SubName"), "SSType" + model.substr(0, model.find('/')), {}};
     auto& e = b.equipment;
     e.fill("NULL");
-    const char* mounts[]{"Z01","M01","A01","A02","S01","S02","S03"};
     for (size_t i = 0; i < 7; ++i) e[i] = equipment(catalog, gear, mounts[i], mounts[i], type, true);
     e[7] = field(gear, "E01");
     e[8] = field(gear, "E02");
@@ -130,6 +131,79 @@ std::string date(const Fields& row, const std::string& prefix, int days = 0) {
 
 std::string suffix(int index) { return std::to_string(1000 + index).substr(1); }
 } // namespace
+
+ArmamentPlan armamentPlan(const Path& game, const Boat& local) {
+    const auto catalog = parse(game / "data/Cfg/Basic.cfg");
+    ArmamentPlan plan{};
+    plan.local.fill(-100);
+    for (size_t i = 0; i < plan.local.size(); ++i) {
+        const auto& wanted = local.equipment[i];
+        if (wanted.empty()) throw std::runtime_error("incomplete boat profile");
+        if (wanted == "NULL") continue;
+        const auto& group = catalog.at(mounts[i]);
+        for (auto [key, name] : group) {
+            if (key.rfind("Dummy", 0)) continue;
+            std::replace(name.begin(), name.end(), '\\', '/');
+            if (_stricmp(name.c_str(), wanted.c_str())) continue;
+            const auto idx = number(group, "Idx" + key.substr(5));
+            if (idx < 0 || idx > (i ? 10 : 12) || plan.local[i] != -100)
+                throw std::runtime_error("ambiguous or unsupported mount");
+            plan.local[i] = idx;
+        }
+        if (plan.local[i] < 0) throw std::runtime_error(std::string("unknown mount ") + mounts[i]);
+    }
+    const auto tower = std::to_string(plan.local[0]);
+    const auto& layout = catalog.at("CONING_TYPE" + tower);
+    if (number(layout, "Idx") != plan.local[0]) throw std::runtime_error("unknown tower");
+    const auto crew = parse(game / "data/Menu/cfg/game" / ("conning_barracks_" + tower + ".cfg"));
+    for (size_t i = 1; i < plan.local.size(); ++i) {
+        const auto id = plan.local[i];
+        if (id == -100) {
+            if (layout.count(mounts[i])) plan.local[i] = -1;
+            continue;
+        }
+        const auto& station = crew.at(mounts[i]);
+        const auto& ammo = catalog.at("AMMO_TYPE" + std::to_string(id));
+        if (number(ammo, "Idx") != id || !std::any_of(station.begin(), station.end(), [id](const auto& pair) {
+                return !pair.first.rfind("GunIdx", 0) && pair.second == std::to_string(id);
+            })) throw std::runtime_error("gun missing from crew layout or ammo catalog");
+    }
+    constexpr const char* keys[]{"Type","Version","ForeTubes","AftTubes","ForeResIntern",
+        "ForeResExtern","ForeResExtra","AftResIntern","AftResExtern","NbYears"};
+    for (unsigned index = 0; index < 11; ++index) {
+        const auto row = catalog.find("SUBMARINE_AMMO" + std::to_string(index));
+        if (row == catalog.end()) continue;
+        const auto& hull = row->second;
+        const int type = number(hull, "Type"), version = number(hull, "Version");
+        const auto& model = field(catalog.at("SUBMARINE" + std::to_string(type)), "Name" + std::to_string(version));
+        if ("SSType" + model.substr(0, model.find('/')) != local.type) continue;
+        bool compatible = false;
+        for (int i = 0; i < number(layout, "SubNb") && i < 16; ++i) {
+            if (number(layout, "SubType" + std::to_string(i)) == type &&
+                number(layout, "SubVersion" + std::to_string(i)) == version) compatible = true;
+        }
+        if (!compatible) continue;
+        HullPresets presets{};
+        presets.index = index;
+        for (size_t i = 0; i < presets.header.size(); ++i) presets.header[i] = number(hull, keys[i]);
+        const auto count = presets.header.back();
+        if (count < 1 || count > 10) throw std::runtime_error("unsupported year count");
+        for (int j = 0; j < count; ++j) {
+            const auto year = number(hull, "Year" + std::to_string(j));
+            if (year < 1939 || year > 1945) throw std::runtime_error("unsupported preset year");
+            presets.years.push_back(year);
+            Mounts stock{};
+            for (size_t i = 0; i < stock.size(); ++i) {
+                const auto key = std::string(mounts[i]) + "_" + std::to_string(j) + "0";
+                stock[i] = hull.count(key) ? number(hull, key) : -100;
+            }
+            presets.stock.push_back(stock);
+        }
+        plan.hulls.push_back(std::move(presets));
+    }
+    if (plan.hulls.empty()) throw std::runtime_error("tower incompatible with hull");
+    return plan;
+}
 
 std::vector<PortSave> portSaves(const Path& root, const Path& game) {
     if (game.empty()) throw std::runtime_error("Сначала запусти SH3.");
