@@ -149,10 +149,11 @@ PlayerPanel::PlayerPanel(const std::filesystem::path& directory, bool guest)
       local_(sh3::loadPlayer(path_, guest)) {}
 
 void PlayerPanel::fillScoreAvatars(OverlayContent& content, const PanelGraphics& graphics,
-                                   const sh3::PlayerProfile* peer) {
+                                   const sh3::Roster& roster) {
     if (!ImGui::GetIO().Fonts->TexID) return;
     for (size_t i = 0; i < scoreAvatars_.size(); ++i) {
-        const auto* player = (i == 1) == guest_ ? &local_ : peer;
+        const auto* player = i < roster.size() ? roster[i].profile.get() :
+            (roster.empty() && i == (guest_ ? 1u : 0u) ? &local_ : nullptr);
         auto& cached = scoreAvatars_[i];
         if (!player) {
             cached = {};
@@ -198,22 +199,23 @@ bool PlayerPanel::drawProfile(HWND window, const PanelGraphics& graphics, float 
 }
 
 void PlayerPanel::drawRoster(const PanelGraphics& graphics, float scale, bool connected,
-                             const std::shared_ptr<const sh3::PlayerProfile>& peer) {
-    if (peer_ != peer) {
-        peer_ = peer;
-        remoteImage_ = {};
-        if (peer && peer->avatar == Avatar::custom)
-            remoteImage_.upload(graphics, peer->rgba, sh3::avatarSize, sh3::avatarSize);
-    }
-
+                             const sh3::Roster& roster) {
     ImGui::BeginChild("players", {0,0}, ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
-    ImGui::TextColored(accent, "Игроки  ·  %d / 2", connected ? 2 : 1);
-    const auto row = [&](bool guest) {
-        const bool self = guest_ == guest;
-        const auto* player = self ? &local_ : peer.get();
+    const auto count = connected ? roster.size() : size_t{1};
+    ImGui::TextColored(accent, "Игроки  ·  %u / 8", static_cast<unsigned>(count));
+    for (size_t i = 0; i < count; ++i) {
+        const bool self = !connected || roster[i].self;
+        const bool guest = connected ? i != 0 : guest_;
+        const auto* player = self ? &local_ : roster[i].profile.get();
+        if (!self && peers_[i] != roster[i].profile) {
+            peers_[i] = roster[i].profile;
+            remoteImages_[i] = {};
+            if (player && player->avatar == Avatar::custom)
+                remoteImages_[i].upload(graphics, player->rgba, sh3::avatarSize, sh3::avatarSize);
+        }
         const auto pos = ImGui::GetCursorScreenPos();
-        const float side = 50*scale;
-        if (player) badge(player->avatar, pos, side, self ? localImage_.id() : remoteImage_.id());
+        const float side = (count > 5 ? 40.f : 50.f)*scale;
+        if (player) badge(player->avatar, pos, side, self ? localImage_.id() : remoteImages_[i].id());
         else ImGui::GetWindowDrawList()->AddRectFilled(pos, {pos.x+side,pos.y+side}, IM_COL32(38,53,58,255), 8*scale);
         ImGui::Dummy({side,side});
         ImGui::SameLine();
@@ -227,11 +229,9 @@ void PlayerPanel::drawRoster(const PanelGraphics& graphics, float scale, bool co
                 ImGui::GetCursorScreenPos(), ImGui::GetColorU32(ImGuiCol_Text), name);
             ImGui::Dummy({space, ImGui::GetTextLineHeight()});
         } else ImGui::TextUnformatted(name);
-        ImGui::TextColored(self ? muted : accent, "%s%s", guest ? "Гость" : "Хост", self ? "  ·  вы" : "  ·  в сети");
+        ImGui::TextColored(self ? muted : accent, "%u · %s%s", static_cast<unsigned>(i + 1), guest ? "Гость" : "Хост", self ? "  ·  вы" : "  ·  в сети");
         ImGui::EndGroup();
-    };
-    if (!guest_ || connected) row(false);
-    if (guest_ || connected) row(true);
+    }
     if (!connected) ImGui::TextDisabled("%s", guest_ ? "Ожидание хоста…" : "Ожидание гостя…");
     ImGui::EndChild();
 }

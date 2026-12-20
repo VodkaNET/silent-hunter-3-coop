@@ -7,6 +7,7 @@
 #include "native_patrol.h"
 #include "patrol_share.h"
 #include "lan_score_image.h"
+#include "player_profile.h"
 
 #include <array>
 #include <chrono>
@@ -26,7 +27,8 @@ std::filesystem::path selectFile(HWND owner, FileMode mode, const std::filesyste
 class CareerPanel {
 public:
     CareerPanel(std::filesystem::path directory, const sh3::LanSettings& room);
-    void update(const sh3::LiveState& live, const std::string& received, std::uint32_t address);
+    void update(const sh3::LiveState& live, const std::string& received, const sh3::Roster& room);
+    const sh3::Roster& patrolRoster() const { return departureRoster_; }
     void draw(HWND window, const PanelGraphics& graphics);
     void scoreShortcut(bool confirm, bool automatic = false);
     void overlay(OverlayContent& content, bool tab) const;
@@ -114,6 +116,13 @@ private:
     bool nativeInMission_ = false;
     std::optional<sh3::career::Manifest> nativeMission_;
     std::optional<sh3::patrol::Boat> nativeBoat_, installedGuest_;
+    sh3::Roster roomRoster_, departureRoster_;
+    sh3::patrol::Fleet fleet_, preparedFleet_;
+    std::vector<std::uint64_t> preparedIds_;
+    size_t localSlot_ = 0;
+    void readFleet();
+    void freezeFleet();
+    std::string captainLabel(size_t slot) const;
     std::optional<sh3::patrol::Exchange> nativePeer_, nativeReturn_;
     std::string nativeDate_;
     std::filesystem::path scoreImageJournal_;
@@ -125,7 +134,9 @@ private:
     bool scoresAcknowledged_ = false;
     std::string lastAutoError_;
     std::chrono::steady_clock::time_point noticeUntil_{}, nextCapture_{}, previewUntil_{};
-    int scoreHostRow_ = -1;
+    std::vector<int> scoreRows_;
+    bool scoreReady() const;
+    sh3::patrol::Scoreboard matchedScores() const;
     std::chrono::steady_clock::time_point nextReturnWrite_{};
     std::string nativeMessage_, lastNativeClock_, multiplayerId_;
     std::filesystem::path nativeJournal_, nativeSource_;

@@ -140,7 +140,9 @@ std::wstring captainText(const Word& row, float column, const std::vector<Word>&
 }
 
 std::optional<ScoreImage> readRows(Reading& source, const std::vector<Word>& english,
-                                   const std::vector<Word>& localized, const Word& top, const Word& bottom) {
+                                   const std::vector<Word>& localized, const std::vector<Word>& pointsRows) {
+    const auto& top = pointsRows[0];
+    const auto& bottom = pointsRows[1];
     const float h = (top.height + bottom.height) / 2;
     const float spacing = bottom.middle() - top.middle();
     if (std::abs(top.x - bottom.x) > h || spacing < h * 1.15f || spacing > h * 4.5f) return {};
@@ -148,7 +150,8 @@ std::optional<ScoreImage> readRows(Reading& source, const std::vector<Word>& eng
     std::vector<Word> cells;
     for (const auto* items : {&english, &localized}) {
         for (const auto& word : *items) {
-            if ((sameRow(word, top) || sameRow(word, bottom)) && right - word.x > 4 * h &&
+            if (std::any_of(pointsRows.begin(), pointsRows.end(), [&](const Word& point) {return sameRow(word, point);}) &&
+                right - word.x > 4 * h &&
                 right - word.x < 38 * h && tonnage(word.text) &&
                 std::none_of(cells.begin(), cells.end(), [&](const Word& known) {
                     return std::abs(word.x - known.x) < h * 0.5f && sameRow(word, known);
@@ -187,10 +190,15 @@ std::optional<ScoreImage> readRows(Reading& source, const std::vector<Word>& eng
                 if (!validScore(score)) return {};
                 return ScoreRow{std::move(captain), score};
             };
-            const auto first = row(top), second = row(bottom);
-            if (!first || !second || first->captain == second->captain) continue;
+            ScoreImage image;
+            for (const auto& points : pointsRows) {
+                auto parsed = row(points);
+                if (!parsed) break;
+                image.rows.push_back(std::move(*parsed));
+            }
+            if (image.rows.size() != pointsRows.size()) continue;
             if (accepted) return {};
-            accepted = ScoreImage{{*first, *second}};
+            accepted = std::move(image);
         }
     }
     return accepted;
@@ -271,7 +279,8 @@ imaging::SoftwareBitmap fromFile(const std::filesystem::path& file) {
             imaging::ColorManagementMode::DoNotColorManage).get();
 }
 
-ScoreImage recognize(const std::filesystem::path& file, DWORD pid) {
+ScoreImage recognize(const std::filesystem::path& file, DWORD pid, size_t count) {
+    if (count < 2 || count > 8) throw std::runtime_error("Неизвестен состав похода.");
     try {
         winrt::init_apartment();
         struct Apartment { ~Apartment() { winrt::uninit_apartment(); } } apartment;
@@ -285,16 +294,27 @@ ScoreImage recognize(const std::filesystem::path& file, DWORD pid) {
         std::optional<ScoreImage> score;
         for (const auto& top : english) {
             if (!renown(top.text)) continue;
-            for (const auto& bottom : english) {
-                if (!renown(bottom.text)) continue;
-                if (auto rows = readRows(source, english, localized, top, bottom)) {
-                    if (score) throw std::runtime_error("Найдено несколько таблиц. Обрежь снимок до итогов матча.");
-                    score = std::move(rows);
-                }
+            std::vector<Word> points;
+            for (const auto& cell : english) {
+                if (renown(cell.text) && std::abs(cell.x - top.x) <= top.height)
+                    points.push_back(cell);
+            }
+            if (points.size() != count) continue;
+            std::sort(points.begin(), points.end(), [](const Word& a, const Word& b){ return a.middle() < b.middle(); });
+            if (points.front().middle() != top.middle()) continue;
+            bool consistent = true;
+            for (size_t i = 1; i < count; ++i) {
+                const auto spacing = points[i].middle() - points[i-1].middle();
+                if (spacing < top.height || spacing > top.height * 4.5f) consistent = false;
+            }
+            if (!consistent) continue;
+            if (auto rows = readRows(source, english, localized, points)) {
+                if (score) throw std::runtime_error("Найдено несколько таблиц. Обрежь снимок до итогов матча.");
+                score = std::move(rows);
             }
         }
         if (score) return *score;
-        throw std::runtime_error("Не удалось уверенно прочитать две строки. Нужна вся таблица персональных результатов.");
+        throw std::runtime_error("Не удалось уверенно прочитать строки всех игроков. Нужна вся таблица персональных результатов.");
     } catch (const winrt::hresult_error& error) {
         throw std::runtime_error("Распознавание Windows не открыло снимок: " + winrt::to_string(error.message()));
     }
@@ -302,26 +322,32 @@ ScoreImage recognize(const std::filesystem::path& file, DWORD pid) {
 
 } // namespace
 
-ScoreImage readScoreImage(const std::filesystem::path& file) {
-    return recognize(file, 0);
+ScoreImage readScoreImage(const std::filesystem::path& file, size_t count) {
+    return recognize(file, 0, count);
 }
 
-ScoreImage readScoreWindow(DWORD pid) {
+ScoreImage readScoreWindow(DWORD pid, size_t count) {
     if (!pid) throw std::runtime_error("SH3 не подключена.");
-    return recognize({}, pid);
+    return recognize({}, pid, count);
 }
 
 std::string scoreCaptainLabel(std::wstring_view captain) {
     return winrt::to_string(captain);
 }
 
-int findHostRow(const ScoreImage& image, std::wstring_view lanName) {
+int findScoreRow(const ScoreImage& image, std::wstring_view lanName) {
     const auto expected = nameKey(lanName);
     if (expected.empty()) return -1;
-    const int first = distance(expected, nameKey(image.rows[0].captain));
-    const int second = distance(expected, nameKey(image.rows[1].captain));
-    if (first == second || std::min(first, second) > static_cast<int>(expected.size() / 4)) return -1;
-    return first < second ? 0 : 1;
+    int best = static_cast<int>(expected.size() / 4) + 1;
+    int index = -1;
+    for (size_t i = 0; i < image.rows.size(); ++i) {
+        const int difference = distance(expected, nameKey(image.rows[i].captain));
+        if (difference < best) {
+            best = difference;
+            index = static_cast<int>(i);
+        } else if (difference == best) index = -1;
+    }
+    return index;
 }
 
 } // namespace sh3::patrol

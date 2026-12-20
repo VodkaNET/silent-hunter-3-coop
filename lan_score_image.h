@@ -10,12 +10,12 @@ struct ScoreRow {
 };
 
 struct ScoreImage {
-    std::array<ScoreRow, 2> rows;
+    std::vector<ScoreRow> rows;
 };
 
-ScoreImage readScoreImage(const std::filesystem::path& file);
-ScoreImage readScoreWindow(DWORD pid);
-int findHostRow(const ScoreImage& image, std::wstring_view lanName);
+ScoreImage readScoreImage(const std::filesystem::path& file, size_t count);
+ScoreImage readScoreWindow(DWORD pid, size_t count);
+int findScoreRow(const ScoreImage& image, std::wstring_view lanName);
 std::string scoreCaptainLabel(std::wstring_view captain);
 
 } // namespace sh3::patrol

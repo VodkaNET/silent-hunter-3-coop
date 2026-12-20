@@ -69,7 +69,6 @@ struct View {
     bool pending = false;
     bool stopped = false;
     std::string careerFrame;
-    std::uint32_t peerAddress = 0;
 };
 
 class Controller {
@@ -246,7 +245,6 @@ private:
                 view_.live = session_.state();
                 if (link_) {
                     view_.link = link_->view();
-                    view_.peerAddress = link_->peerAddress();
                     view_.careerFrame = link_->careerFrame();
                 }
                 view_.pending = command_.has_value();
@@ -325,7 +323,7 @@ PanelSettings readSettings() {
         result.logs = result.shared / L"logs";
         std::filesystem::create_directories(result.shared);
     } else if (count != 1) {
-        throw std::runtime_error("Usage: sh3_sync_panel_v15 [--host SHARED_FOLDER | --guest SHARED_FOLDER]");
+        throw std::runtime_error("Usage: sh3_sync_panel_v16 [--host SHARED_FOLDER | --guest SHARED_FOLDER]");
     } else if (_wcsicmp(executable.filename().c_str(), L"SH3-LAN-Host.exe") == 0) {
         result.lan.emplace();
         result.lan->roomCode = sh3::newRoomCode();
@@ -555,7 +553,7 @@ public:
             if (!career_) career_.emplace(settings_.profile.parent_path() / "career", *settings_.lan);
             const auto names = playerNames();
             career_->playerNames(names.host, names.guest);
-            career_->update(view_.live, view_.careerFrame, view_.peerAddress);
+            career_->update(view_.live, view_.careerFrame, view_.link.roster);
             if (const auto output = career_->outgoing(); output != lastCareerFrame_) {
                 lastCareerFrame_ = output;
                 controller_->submitCareerFrame(output);
@@ -717,7 +715,7 @@ private:
         if (ImGui::Button("Копировать код")) ImGui::SetClipboardText(lan.roomCode.c_str());
         ImGui::EndChild();
 
-        players_.drawRoster(graphics_, scale_, view_.link.connected, view_.link.player);
+        players_.drawRoster(graphics_, scale_, view_.link.connected, view_.link.roster);
         ImGui::TableNextColumn();
         beginCard("addressCard", "IPv4 хоста");
         if (!guest_ && addresses_.empty()) {
@@ -972,20 +970,29 @@ private:
         if (tabHeld_) {
             content = scoreContent(career_ ? career_->score() : std::nullopt);
         } else if (view_.link.mapStopPending) {
-            content.caption = L"Карта · обе игры переходят к ×1";
+            content.caption = L"Карта · все игры переходят к ×1";
         } else if (view_.link.mapReadyToEdit) {
             content.caption = L"Карта · ×1, повтори действие";
         } else if (view_.link.preview) {
             content.caption = L"Выбрано ×" + std::to_wstring(view_.link.preview);
         }
         if (career_ && (tabHeld_ || content.caption.empty())) career_->overlay(content, tabHeld_);
-        // The career preview may replace the Tab report, including both player rows.
         if (content.score) {
+            const auto& roster = career_ && !career_->patrolRoster().empty() && content.patrol
+                ? career_->patrolRoster() : view_.link.roster;
+            if (!content.patrol && roster.size() > 2) {
+                content.count = static_cast<int>(roster.size());
+                content.caption = L"Участники · ожидание итогов";
+                for (auto& row : content.rows) row.fill(L"—");
+            }
             const auto names = playerNames();
-            content.rows[0][0] = wide(names.host);
-            content.rows[1][0] = wide(names.guest);
-            content.rows[2][0] = L"Общее";
-            players_.fillScoreAvatars(content, graphics_, view_.link.player.get());
+            for (int i = 0; i < content.count; ++i) {
+                const auto name = static_cast<size_t>(i) < roster.size() && roster[i].profile ?
+                    roster[i].profile->name : !i ? names.host : names.guest;
+                content.rows[i][0] = std::to_wstring(i+1) + L" · " + wide(name);
+            }
+            content.rows[content.count][0] = L"Общее";
+            players_.fillScoreAvatars(content, graphics_, roster);
         }
         overlay_.update(game, std::move(content));
     }
