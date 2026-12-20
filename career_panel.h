@@ -2,6 +2,7 @@
 
 #include <windows.h>
 #include "career.h"
+#include "panel_images.h"
 #include "live_session.h"
 #include "native_patrol.h"
 #include "patrol_share.h"
@@ -29,7 +30,8 @@ public:
     void draw(HWND window, const PanelGraphics& graphics);
     void scoreShortcut(bool confirm);
     void overlay(OverlayContent& content, bool tab) const;
-    void drawMultiplayer(HWND window);
+    void drawMultiplayer(HWND window, const PanelGraphics& graphics);
+    void playerNames(std::string host, std::string guest);
     bool ordinaryInvite() const { return nativePeer_ && nativePeer_->date.empty(); }
     std::string outgoing() const;
     std::optional<sh3::career::PortView> score() const;
@@ -53,7 +55,8 @@ private:
     void drawShare();
     void resetShare();
     void selectNativeMode(bool career);
-    void drawNative(HWND window, bool career);
+    void drawNative(HWND window, bool career, const PanelGraphics& graphics);
+    void drawBoat(const PanelGraphics& graphics);
     void updateScores();
     void saveScores(sh3::patrol::Exchange local);
     void notify(std::wstring text, int seconds = 5);
@@ -124,6 +127,12 @@ private:
     std::string nativeMessage_, lastNativeClock_, multiplayerId_;
     std::filesystem::path nativeJournal_, nativeSource_;
     sh3::career::SavedLoadout nativeLoadout_;
+    std::filesystem::path specsGame_;
+    std::string specsType_, hostName_ = "Хост", guestName_ = "Гость";
+    sh3::career::BoatSpecs specs_;
+    std::array<std::string, 19> previewEquipment_{};
+    std::vector<sh3::career::BoatLayer> previewLayers_;
+    PanelImage boatImage_, towerImage_, gunImage_;
     bool nativeEnabled_ = false;
     bool nativeNeedsNewRevision_ = false;
     sh3::patrol::Startup nativeStartup_;

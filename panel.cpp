@@ -13,6 +13,7 @@
 #include "career_renown.h"
 #include "game_overlay.h"
 #include "panel_graphics.h"
+#include "player_panel.h"
 #include "panel_assets.h"
 #include "panel_tabs.h"
 #include "imgui.h"
@@ -138,6 +139,14 @@ public:
         changed_.notify_one();
     }
 
+    void submitPlayer(const sh3::PlayerProfile& player) {
+        {
+            std::lock_guard lock(mutex_);
+            player_ = player;
+        }
+        changed_.notify_one();
+    }
+
     void submitCareerFrame(std::string frame) {
         {
             std::lock_guard lock(mutex_);
@@ -165,13 +174,14 @@ private:
             std::optional<Command> command;
             std::optional<sh3::HostOptions> options;
             std::optional<std::string> career;
+            std::optional<sh3::PlayerProfile> player;
             std::vector<std::pair<int, bool>> steps;
             bool mapStop = false;
             {
                 std::unique_lock lock(mutex_);
                 const bool fast = link_ && sh3::highScale(link_->view().target);
                 changed_.wait_for(lock, fast ? 16ms : link_ ? 45ms : 250ms,
-                                  [this] { return command_.has_value() || !steps_.empty() || mapStop_ || options_.has_value() || career_.has_value() || shutdown_; });
+                                  [this] { return command_.has_value() || !steps_.empty() || mapStop_ || options_.has_value() || career_.has_value() || player_.has_value() || shutdown_; });
                 if (shutdown_) {
                     lock.unlock();
                     try { disconnect(); } catch (const std::exception&) {}
@@ -180,12 +190,14 @@ private:
                 command.swap(command_);
                 options.swap(options_);
                 career.swap(career_);
+                player.swap(player_);
                 steps.swap(steps_);
                 mapStop = std::exchange(mapStop_, false);
             }
 
             bool stopped = false;
             try {
+                if (player && link_) link_->setPlayer(*player);
                 if (career && link_) link_->setCareerFrame(std::move(*career));
                 if (options && link_) {
                     link_->setHostOptions(*options);
@@ -254,6 +266,7 @@ private:
     std::optional<Command> command_;
     std::optional<sh3::HostOptions> options_;
     std::optional<std::string> career_;
+    std::optional<sh3::PlayerProfile> player_;
     std::vector<std::pair<int, bool>> steps_;
     bool mapStop_ = false;
     bool shutdown_ = false;
@@ -313,7 +326,7 @@ PanelSettings readSettings() {
         result.logs = result.shared / L"logs";
         std::filesystem::create_directories(result.shared);
     } else if (count != 1) {
-        throw std::runtime_error("Usage: sh3_sync_panel_v10 [--host SHARED_FOLDER | --guest SHARED_FOLDER]");
+        throw std::runtime_error("Usage: sh3_sync_panel_v11 [--host SHARED_FOLDER | --guest SHARED_FOLDER]");
     } else if (_wcsicmp(executable.filename().c_str(), L"SH3-LAN-Host.exe") == 0) {
         result.lan.emplace();
         result.lan->roomCode = sh3::newRoomCode();
@@ -333,7 +346,7 @@ PanelSettings readSettings() {
 
 std::string scaleText(float scale) {
     char value[32]{};
-    std::snprintf(value, sizeof(value), "×%.3g", static_cast<double>(scale));
+    std::snprintf(value, sizeof(value), "×%.4g", static_cast<double>(scale));
     return value;
 }
 
@@ -342,6 +355,7 @@ ImFont* setupStyle(float scale) {
     auto& style = ImGui::GetStyle();
     style.WindowPadding = {22, 19};
     style.ChildRounding = 7;
+    style.PopupRounding = 7;
     style.ChildBorderSize = 1;
     style.FramePadding = {10, 7};
     style.FrameRounding = 4;
@@ -360,6 +374,9 @@ ImFont* setupStyle(float scale) {
     colors[ImGuiCol_Button] = {0.15f, 0.26f, 0.29f, 1};
     colors[ImGuiCol_ButtonHovered] = {0.20f, 0.36f, 0.38f, 1};
     colors[ImGuiCol_ButtonActive] = {0.23f, 0.43f, 0.43f, 1};
+    colors[ImGuiCol_TitleBgActive] = colors[ImGuiCol_Button];
+    colors[ImGuiCol_TitleBg] = colors[ImGuiCol_FrameBg];
+    colors[ImGuiCol_ModalWindowDimBg] = {0, 0, 0, .54f};
     colors[ImGuiCol_Header] = colors[ImGuiCol_Button];
     colors[ImGuiCol_HeaderHovered] = colors[ImGuiCol_ButtonHovered];
     colors[ImGuiCol_HeaderActive] = colors[ImGuiCol_ButtonActive];
@@ -456,7 +473,10 @@ public:
         : settings_(std::move(settings)), guest_(settings_.role == sh3::LinkRole::guest),
           paired_(settings_.lanGuest || settings_.lan || !settings_.shared.empty()) {
         if (!settings_.lanGuest) controller_ = std::make_unique<Controller>(settings_);
-        if (settings_.lan && !guest_) addresses_ = sh3::localIpv4Addresses();
+        if (settings_.lan && !guest_) {
+            addresses_ = sh3::localIpv4Addresses();
+            controller_->submitPlayer(players_.local());
+        }
         std::array<wchar_t, 32768> game{};
         if (GetPrivateProfileStringW(L"Debug", L"GameDirectory", L"", game.data(),
                                      static_cast<DWORD>(game.size()), settings_.profile.c_str())) {
@@ -529,13 +549,17 @@ public:
         if (!closing_ && !view_.pending && !view_.live.pid) {
             if (ids_.empty()) {
                 autoPid_ = 0;
-            } else if (ids_.size() == 1 && autoPid_ != ids_.front()) {
+            } else if (ids_.size() == 1 && (autoPid_ != ids_.front() || std::chrono::steady_clock::now() >= retryAttach_)) {
                 autoPid_ = ids_.front();
+                retryAttach_ = std::chrono::steady_clock::now() + 5s;
                 controller_->submit({Action::attach, autoPid_, {}});
             }
         }
         if (settings_.lan && !closing_) {
             if (!career_) career_.emplace(settings_.profile.parent_path() / "career", *settings_.lan);
+            const auto& nick = players_.local().name;
+            const auto other = view_.link.player ? view_.link.player->name : guest_ ? "Хост" : "Гость";
+            career_->playerNames(guest_ ? other : nick, guest_ ? nick : other);
             career_->update(view_.live, view_.careerFrame, view_.peerAddress);
             if (const auto output = career_->outgoing(); output != lastCareerFrame_) {
                 lastCareerFrame_ = output;
@@ -562,10 +586,7 @@ public:
         ImGui::SetNextWindowSize(viewport->WorkSize);
         ImGui::Begin("##panel", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
                      ImGuiWindowFlags_NoSavedSettings);
-        graphics_.drawLogo(std::min(228.0f * scale_, ImGui::GetContentRegionAvail().x));
-        ImGui::TextColored(muted, "%s", !paired_ ? "Диагностика SH3" :
-                                    guest_ ? "CO-OP   /   Гость" : "CO-OP   /   Хост");
-        ImGui::Spacing();
+        drawHeader();
         if (ImGui::BeginTabBar("mainTabs")) {
             if ((!controller_ || settings_.lan) &&
                 beginPanelTab("Комната", PanelTabIcon::hydrophone, animateIcons_ != FALSE)) {
@@ -586,7 +607,7 @@ public:
                 const auto multiplayerFlags = openInvite && multiplayerInvite ?
                     ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
                 if (beginPanelTab("Мультиплеер", PanelTabIcon::multiplayer, false, multiplayerFlags)) {
-                    career_->drawMultiplayer(window_);
+                    career_->drawMultiplayer(window_, graphics_);
                     ImGui::EndTabItem();
                 }
                 const auto careerFlags = openInvite && !multiplayerInvite ?
@@ -642,9 +663,7 @@ private:
     void refresh() {
         refreshAt_ = std::chrono::steady_clock::now() + 1s;
         try { ids_ = sh3::gameProcesses(); } catch (const std::exception&) { return; }
-        if (std::find(ids_.begin(), ids_.end(), selectedPid_) == ids_.end()) {
-            selectedPid_ = ids_.empty() ? 0 : ids_.front();
-        }
+
     }
 
 
@@ -663,6 +682,7 @@ private:
     }
 
     void drawJoin() {
+        players_.draw(window_, graphics_, scale_, true, false, {});
         beginCard("join", "Подключение по LAN");
         ImGui::SetNextItemWidth(-1);
         const bool enterAddress = ImGui::InputTextWithHint("##ip", "IPv4 хоста",
@@ -679,6 +699,7 @@ private:
             } else {
                 settings_.lan = sh3::LanSettings{std::move(address), code};
                 controller_ = std::make_unique<Controller>(settings_);
+                controller_->submitPlayer(players_.local());
                 expandJoinedWindow();
                 refreshAt_ = {};
                 update();
@@ -691,7 +712,7 @@ private:
     void drawConnection() {
         const auto& lan = *settings_.lan;
         if (!ImGui::BeginTable("roomLayout", 2, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_NoPadOuterX)) return;
-        ImGui::TableSetupColumn("Код комнаты", ImGuiTableColumnFlags_WidthFixed, 248.0f * scale_);
+        ImGui::TableSetupColumn("Код комнаты", ImGuiTableColumnFlags_WidthFixed, 276.0f * scale_);
         ImGui::TableSetupColumn("IPv4 хоста", ImGuiTableColumnFlags_WidthStretch);
         ImGui::TableNextColumn();
         beginCard("roomCodeCard", "Код комнаты");
@@ -701,6 +722,8 @@ private:
         if (ImGui::Button("Копировать код")) ImGui::SetClipboardText(lan.roomCode.c_str());
         ImGui::EndChild();
 
+        if (players_.draw(window_, graphics_, scale_, false, view_.link.connected, view_.link.player))
+            controller_->submitPlayer(players_.local());
         ImGui::TableNextColumn();
         beginCard("addressCard", "IPv4 хоста");
         if (!guest_ && addresses_.empty()) {
@@ -712,18 +735,25 @@ private:
             else for (const auto& address : addresses_) copyAddressRow(utf8(address));
             ImGui::EndTable();
         }
-        ImGui::TextColored(muted, "UDP %u", static_cast<unsigned>(lan.port));
+        ImGui::TextColored(muted, "UDP / TCP  %u", static_cast<unsigned>(lan.port));
         ImGui::EndChild();
         ImGui::EndTable();
     }
 
     void drawHostOptions() {
-        beginCard("options", "Настройки хоста");
+        ImGui::BeginChild("options", {0, 0}, ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+        const auto start = ImGui::GetCursorScreenPos();
+        drawPanelTabIcon(*ImGui::GetWindowDrawList(), PanelTabIcon::torpedo,
+                         {start.x, start.y - 3*scale_}, 22*scale_);
+        ImGui::Dummy({22*scale_, ImGui::GetTextLineHeight()});
+        ImGui::SameLine();
+        ImGui::TextColored(teal, "Экспериментальные опции");
         auto& options = settings_.hostOptions;
-        bool changed = ImGui::Checkbox("Разрешить управлять картой при большом ускорении времени",
+        bool changed = ImGui::Checkbox("Свободная карта",
                                         &options.allowFastMap);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Разрешить работу с картой на большом ускорении.");
         ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted("Время для накопления нажатий");
+        ImGui::TextUnformatted("Ожидание до ускорения");
         ImGui::SameLine();
         ImGui::SetNextItemWidth(116 * scale_);
         constexpr std::array delays{500, 1000, 2000};
@@ -746,44 +776,63 @@ private:
         ImGui::EndChild();
     }
 
-    void drawGame() {
-        beginCard("game", "Игра");
-        ImGui::BeginDisabled(!available());
-        const auto selected = selectedPid_ ? "sh3.exe  ·  PID " + std::to_string(selectedPid_) : "Ожидаю sh3.exe";
-        ImGui::SetNextItemWidth(230 * scale_);
-        if (ImGui::BeginCombo("##process", selected.c_str())) {
-            for (const auto pid : ids_) {
-                const auto label = "sh3.exe  ·  PID " + std::to_string(pid);
-                if (ImGui::Selectable(label.c_str(), selectedPid_ == pid)) selectedPid_ = pid;
-            }
-            ImGui::EndCombo();
-        }
-        ImGui::SameLine();
-        ImGui::BeginDisabled(!selectedPid_ || selectedPid_ == view_.live.pid);
-        if (ImGui::Button("Подключить")) {
-            autoPid_ = selectedPid_;
-            controller_->submit({Action::attach, selectedPid_, {}});
-        }
-        ImGui::EndDisabled();
-        ImGui::SameLine();
-        if (ImGui::Button("Обновить")) refresh();
-        ImGui::EndDisabled();
-
+    void drawHeader() {
+        const float width = ImGui::GetContentRegionAvail().x;
+        const float logo = std::min(218.f*scale_, width * .31f);
+        ImGui::BeginGroup();
+        graphics_.drawLogo(logo);
+        ImGui::TextColored(muted, "%s", !paired_ ? "Диагностика SH3" :
+                                    guest_ ? "CO-OP   /   Гость" : "CO-OP   /   Хост");
+        ImGui::EndGroup();
+        if (!controller_) { ImGui::Spacing(); return; }
+        ImGui::SameLine(0, 24*scale_);
+        ImGui::BeginGroup();
         const auto& live = view_.live;
-        if (ImGui::BeginTable("metrics", 3, ImGuiTableFlags_SizingStretchSame)) {
-            auto metric = [](const char* label, const std::string& value) {
+        const auto dot = ImGui::GetCursorScreenPos();
+        ImGui::GetWindowDrawList()->AddCircleFilled({dot.x+4*scale_,dot.y+ImGui::GetTextLineHeight()/2},
+            3.5f*scale_,ImGui::GetColorU32(live.pid ? teal : muted));
+        ImGui::Dummy({8*scale_, ImGui::GetTextLineHeight()});
+        ImGui::SameLine();
+        if (ids_.size() > 1) {
+            const auto selected = live.pid ? "sh3.exe  ·  PID " + std::to_string(live.pid) : "Выбери процесс SH3";
+            ImGui::BeginDisabled(!available());
+            ImGui::SetNextItemWidth(200*scale_);
+            if (ImGui::BeginCombo("##game-process", selected.c_str())) {
+                for (auto pid : ids_) {
+                    const auto label = "sh3.exe  ·  PID " + std::to_string(pid);
+                    if (ImGui::Selectable(label.c_str(), live.pid == pid) && live.pid != pid)
+                        controller_->submit({Action::attach, pid, {}});
+                }
+                ImGui::EndCombo();
+            }
+            ImGui::EndDisabled();
+        } else if (live.pid) ImGui::TextColored(teal, "sh3.exe  ·  PID %lu", live.pid);
+        else ImGui::TextColored(muted, "%s", view_.pending ? "Подключение к SH3…" : "Ожидаю sh3.exe");
+        if (ImGui::BeginTable("metrics", 3, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_NoPadOuterX)) {
+            ImGui::TableSetupColumn("applied", ImGuiTableColumnFlags_WidthStretch, .8f);
+            ImGui::TableSetupColumn("limit", ImGuiTableColumnFlags_WidthStretch, 1.15f);
+            ImGui::TableSetupColumn("gmt", ImGuiTableColumnFlags_WidthStretch, 1.5f);
+            const auto metric = [](const char* label, const std::string& value) {
                 ImGui::TableNextColumn();
                 ImGui::TextColored(muted, "%s", label);
                 ImGui::TextUnformatted(value.c_str());
             };
             metric("Применено", live.scale ? scaleText(live.scale->appliedScale) : "—");
-            metric("Выбрано / предел", view_.link.preview ?
+            metric("Выбор / предел", view_.link.preview ?
                    scaleText(static_cast<float>(view_.link.preview)) :
                    live.scale ? scaleText(live.scale->selectedScale) + " / " + scaleText(live.scale->previousLimit) : "—");
-            metric("Игровое время GMT", live.missionTime.empty() ? "—" : live.missionTime);
+            const auto& time = live.missionTime;
+            metric("Время GMT", time.size() < 19 ? "—" :
+                time.substr(8,2) + "." + time.substr(5,2) + "." + time.substr(0,4) + "  " + time.substr(11,8));
             ImGui::EndTable();
         }
+        ImGui::EndGroup();
+        ImGui::Spacing();
+    }
 
+    void drawGame() {
+        beginCard("game", "Состояние сеанса");
+        const auto& live = view_.live;
         const auto status = closing_ ? std::string("Сохраняю журнал и возвращаю ×1…") :
                             view_.pending ? std::string("Обрабатываю команду…") : utf8(live.message);
         ImGui::TextWrapped("%s", status.c_str());
@@ -927,6 +976,7 @@ private:
     bool paired_;
     std::unique_ptr<Controller> controller_;
     PanelGraphics graphics_;
+    PlayerPanel players_{settings_.profile.parent_path(), guest_};
     GameOverlay overlay_{graphics_};
     sh3::GameInput input_;
     HWND window_ = nullptr;
@@ -938,7 +988,8 @@ private:
     bool platformReady_ = false, renderReady_ = false, minimized_ = false;
     bool closing_ = false, closePosted_ = false, saveFailed_ = false;
     bool hotkeyReady_ = false;
-    DWORD selectedPid_ = 0, autoPid_ = 0;
+    DWORD autoPid_ = 0;
+    std::chrono::steady_clock::time_point retryAttach_{};
     std::chrono::steady_clock::time_point refreshAt_{};
     std::vector<DWORD> ids_;
     std::vector<std::wstring> addresses_;
@@ -1018,7 +1069,7 @@ int runPanel(HINSTANCE instance, int show) {
     const auto dpi = GetDpiForSystem();
     RECT usable{};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &usable, 0);
-    const auto height = std::min<LONG>(MulDiv(panel.joining() ? 425 : 820, dpi, 96), usable.bottom - usable.top - 24);
+    const auto height = std::min<LONG>(MulDiv(panel.joining() ? 570 : 820, dpi, 96), usable.bottom - usable.top - 24);
     const auto window = CreateWindowExW(0, panelClass, title, WS_OVERLAPPEDWINDOW,
         CW_USEDEFAULT, CW_USEDEFAULT, MulDiv(780, dpi, 96), height, nullptr, nullptr, instance, &panel);
     if (!window) throw std::runtime_error("Could not open the panel window.");

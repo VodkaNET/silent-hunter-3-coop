@@ -593,7 +593,111 @@ void CareerPanel::drawShare() {
     }
 }
 
-void CareerPanel::drawNative(HWND window, bool career) {
+void CareerPanel::playerNames(std::string host, std::string guest) {
+    hostName_ = std::move(host);
+    guestName_ = std::move(guest);
+}
+
+void CareerPanel::drawBoat(const PanelGraphics& graphics) {
+    const auto& boat = *nativeBoat_;
+    if (specsGame_ != gamePath_ || specsType_ != boat.type || previewEquipment_ != boat.equipment) {
+        specsGame_ = gamePath_;
+        specsType_ = boat.type;
+        specs_ = sh3::career::boatSpecs(gamePath_, boat.type);
+        boatImage_ = {};
+        previewEquipment_ = boat.equipment;
+        previewLayers_.clear();
+        if (!specs_.preview.empty() && boatImage_.loadTga(graphics, specs_.preview)) {
+            previewLayers_ = sh3::career::boatLayers(gamePath_, boat.type, boat.equipment);
+            const auto atlas = gamePath_ / "data/Menu/Data/Damage";
+            if (!previewLayers_.empty()) {
+                towerImage_.loadTga(graphics, atlas / "Coning.tga");
+                gunImage_.loadTga(graphics, atlas / "Guns.tga");
+            }
+        }
+    }
+    constexpr ImVec4 accent{.42f, .81f, .77f, 1};
+    ImGui::BeginChild("boatSummary", {0,0}, ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+    ImGui::TextColored(accent, "%s   /   Тип %s", boat.name.c_str(), boat.type.c_str() + 6);
+    ImGui::SameLine();
+    ImGui::TextDisabled("·  %s", nativeSource_.filename().u8string().c_str());
+    if (boatImage_.id()) {
+        const float width = ImGui::GetContentRegionAvail().x;
+        // The barracks layout uses a 1024-wide hull, with its bottom-origin reference at 605.
+        const float unit = width / 1024.f;
+        const float top = previewLayers_.empty() ? 8.f : 74.f;
+        const float height = (top + 140.f) * unit;
+        const auto start = ImGui::GetCursorScreenPos();
+        auto& draw = *ImGui::GetWindowDrawList();
+        const auto point = [&](float x, float y) {
+            return ImVec2{start.x + x * unit, start.y + (top + y) * unit};
+        };
+        draw.AddRectFilled(start, {start.x+width,start.y+height}, IM_COL32(29,43,47,255), 6.f);
+        draw.AddImage(boatImage_.id(), point(0,0), point(1024,128));
+        for (const auto& layer : previewLayers_) {
+            const auto image = layer.tower ? towerImage_.id() : gunImage_.id();
+            if (!image) continue;
+            const auto& pos = layer.position;
+            const auto& uv = layer.crop;
+            draw.AddImage(image, point(pos[0],605-pos[1]), point(pos[0]+pos[2],605-pos[1]+pos[3]),
+                          {uv[0],uv[1]}, {uv[0]+uv[2],uv[1]+uv[3]});
+        }
+        ImGui::Dummy({width,height});
+    } else if (gamePath_.empty()) {
+        ImGui::TextDisabled("Запусти SH3 для просмотра миниатюры и характеристик.");
+    }
+    const auto field = [](const char* title, const std::string& value) {
+        ImGui::TableNextColumn();
+        ImGui::TextDisabled("%s", title);
+        ImGui::TextWrapped("%s", value.empty() ? "—" : value.c_str());
+    };
+    const auto units = [](const std::string& value, const char* suffix) {
+        return value.empty() ? std::string{} : value + suffix;
+    };
+    if (ImGui::BeginTable("boatStats", 4, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoPadOuterX)) {
+        field("Длина", units(specs_.length, " м"));
+        field("Ширина", units(specs_.width, " м"));
+        field("Над водой", units(specs_.surface, " уз."));
+        field("Под водой", units(specs_.submerged, " уз."));
+        field("Макс. глубина", units(specs_.depth, " м"));
+        field("Перископная", units(specs_.periscope, " м"));
+        field("Торпеды в сейве", nativeLoadout_.torpedoes ? std::to_string(*nativeLoadout_.torpedoes) : "");
+        field("Экипаж в сейве", nativeLoadout_.crew ? std::to_string(nativeLoadout_.crew->aboard) : "");
+        ImGui::EndTable();
+    }
+    if (ImGui::TreeNode("Оснащение из сохранения")) {
+        const auto gear = [&](std::initializer_list<size_t> indices) {
+            std::string result;
+            for (auto index : indices) {
+                auto name = boat.equipment[index];
+                if (name.empty() || name == "NULL") continue;
+                name = name.substr(name.find_last_of('/') + 1);
+                if (name.size() >= 5 && name.compare(name.size()-5, 5, "_High") == 0) name.resize(name.size()-5);
+                std::replace(name.begin(), name.end(), '_', ' ');
+                if (!result.empty()) result += "  /  ";
+                result += name;
+            }
+            return result;
+        };
+        if (ImGui::BeginTable("equipment", 3, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoPadOuterX)) {
+            field("Рубка", gear({0}));
+            field("Палубное орудие", gear({1}));
+            field("ПВО", gear({2,3,4,5,6}));
+            field("Гидроакустика", gear({11,12,13}));
+            field("Радар", gear({14}));
+            field("Детектор", gear({15}));
+            field("Шноркель", gear({9}));
+            field("Защита", gear({16,17,18}));
+            field("Эмблемы", gear({7,8}));
+            ImGui::EndTable();
+        }
+        ImGui::TextWrapped("В матче торпеды и экипаж выдаёт SH3. Значения из сейва показаны для сверки.");
+        ImGui::TreePop();
+    }
+    ImGui::EndChild();
+}
+
+void CareerPanel::drawNative(HWND window, bool career, const PanelGraphics& graphics) {
     const auto state = nativeStartup_.status();
     const bool working = state.state == sh3::patrol::State::waiting || state.state == sh3::patrol::State::applied;
     if (career && !guest_) {
@@ -618,7 +722,8 @@ void CareerPanel::drawNative(HWND window, bool career) {
         if (!nativeMessage_.empty()) ImGui::TextWrapped("%s", nativeMessage_.c_str());
         return;
     }
-    ImGui::Text("Твоя лодка · %s · %s", nativeBoat_->name.c_str(), nativeBoat_->type.c_str());
+    if (!career) drawBoat(graphics);
+    else ImGui::Text("Твоя лодка · %s · %s", nativeBoat_->name.c_str(), nativeBoat_->type.c_str());
 
     if (career && ImGui::TreeNode("Торпеды и экипаж в выбранном сейве")) {
         if (nativeLoadout_.torpedoes) {
@@ -680,7 +785,7 @@ void CareerPanel::drawNative(HWND window, bool career) {
 
     const auto local = showGuestReturn ? nativeReturn_ : nativeExchange();
     const bool matched = local && nativePeer_ && sh3::patrol::samePatrol(*local, *nativePeer_);
-    if (matched) ImGui::Text("%s · %s · %s", guest_ ? "Хост" : "Гость",
+    if (matched) ImGui::Text("%s · %s · %s", guest_ ? hostName_.c_str() : guestName_.c_str(),
                                 nativePeer_->boat.name.c_str(), nativePeer_->boat.type.c_str());
     else if (!showGuestReturn) ImGui::TextUnformatted(guest_ ? "Ожидаю профиль хоста из комнаты LAN." :
                                                          "Ожидаю профиль гостя из комнаты LAN.");
@@ -801,8 +906,8 @@ void CareerPanel::drawNativeScores(HWND window, const sh3::patrol::Exchange& loc
         if (ImGui::BeginTable("lanFinalScores", 5, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg)) {
             for (const char* title : {"Игрок", "Торговый, т", "Военный, т", "Всего, т", "Заслуги"}) ImGui::TableSetupColumn(title);
             ImGui::TableHeadersRow();
-            row("Хост", a);
-            row("Гость", b);
+            row(hostName_.c_str(), a);
+            row(guestName_.c_str(), b);
             row("Всего", {a.merchantTonnage + b.merchantTonnage, a.warshipTonnage + b.warshipTonnage,
                           a.renownHundredths + b.renownHundredths});
             ImGui::EndTable();
@@ -971,9 +1076,9 @@ void CareerPanel::overlay(OverlayContent& content, bool tab) const {
                        a.renownHundredths + b.renownHundredths});
 }
 
-void CareerPanel::drawMultiplayer(HWND window) {
+void CareerPanel::drawMultiplayer(HWND window, const PanelGraphics& graphics) {
     try {
-        drawNative(window, false);
+        drawNative(window, false, graphics);
     } catch (const std::exception& error) {
         nativeMessage_ = error.what();
         ImGui::TextWrapped("%s", nativeMessage_.c_str());
@@ -984,7 +1089,7 @@ void CareerPanel::draw(HWND window, const PanelGraphics& graphics) {
     if (!ImGui::BeginTabBar("careerTabs")) return;
     if (ImGui::BeginTabItem("Выход вдвоём")) {
         try {
-            drawNative(window, true);
+            drawNative(window, true, graphics);
         } catch (const std::exception& error) {
             nativeMessage_ = error.what();
             ImGui::TextWrapped("%s", nativeMessage_.c_str());
