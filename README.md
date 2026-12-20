@@ -18,7 +18,7 @@ Try a classic wolf pack attack. Approach a convoy from opposite sides and time y
 
 *Let's see how brave that lone destroyer feels now.*
 
-**How does it work?** Version 16 supports **2–8 captains** in a LAN room, one host and up to seven guests. SH3 runs the battle through its built-in multiplayer mode. The tools turn a career save into a shared patrol, synchronize time compression, and send every captain the patrol results. You can also take your boats into a standard LAN mission.
+**How does it work?** Version 17 supports **2–8 captains** in a LAN room, one host and up to seven guests. SH3 runs the battle through its built-in multiplayer mode. The tools turn a career save into a shared patrol, synchronize time compression, and send every captain the patrol results. You can also take your boats into a standard LAN mission.
 
 **Career progress**<br>
 Results stay in the co-op logs. You can't yet resume a LAN patrol at sea or carry awards and progress back into your SH3 career.
@@ -27,7 +27,7 @@ Results stay in the co-op logs. You can't yet resume a LAN patrol at sea or carr
 
 **1.** Install the same Windows build of Silent Hunter III and the same mods on every PC. Back up your careers in `Documents\SH3\data\cfg\Careers`.
 
-**2.** All players need **v16**. Earlier versions use a different LAN protocol. Extract your copy to a writable folder outside the game directory. If you have the source code, [build both executables](#build-from-source) first.
+**2.** Use **v17** on each PC for Discord Rich Presence. Versions before v16 use a different LAN protocol. Extract your copy to a writable folder outside the game directory. If you have the source code, [build both executables](#build-from-source) first.
 
 **3.** Connect all PCs to the same LAN or a trusted VPN that supports SH3's LAN lobby. Allow the tools through the firewall on **UDP and TCP port 36312**. Career and mission transfers are unencrypted.
 
@@ -53,6 +53,11 @@ Run `SH3-LAN-Host.exe` and open **Комната** (Room). Share the 12-characte
 Run `SH3-LAN-Guest.exe`, enter the host's address and code, and click **Подключиться** (Connect).
 
 **4.** Wait until everyone appears in **Комната**. The host is #1. Guests take slots #2–8 in connection order. Click the pencil on your avatar to change your nickname or picture.
+
+**Discord Rich Presence**<br>
+Run the Discord desktop app alongside the host or guest panel. The **Discord Rich Presence** checkbox in **Комната** is on by default. Turn it off there to hide the activity. No extra files are needed.
+
+While you wait, Discord shows *Waiting U-BOAT Ready...* and the room count. At sea it switches to *Hunts in the Atlantic Ocean* and shows your assigned grid, such as *Patrol: BD-39*, when available. The timer tracks real time, even at ×1024. Your room code and IP stay out of the activity.
 
 Once you're connected, choose one of the two setups below. Both use SH3's **Multiplayer → LAN** lobby.
 
@@ -122,8 +127,8 @@ Run these commands in PowerShell from the repository root.
 ```powershell
 cmake -S . -B build -G "Visual Studio 17 2022" -A Win32 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
 cmake --build build --config Release --target sh3_panel
-Copy-Item .\build\Release\sh3_sync_panel_v16.exe .\build\Release\SH3-LAN-Host.exe
-Copy-Item .\build\Release\sh3_sync_panel_v16.exe .\build\Release\SH3-LAN-Guest.exe
+Copy-Item .\build\Release\sh3_sync_panel_v17.exe .\build\Release\SH3-LAN-Host.exe
+Copy-Item .\build\Release\sh3_sync_panel_v17.exe .\build\Release\SH3-LAN-Guest.exe
 ```
 
 The two copies use their filenames to select the host and guest roles. Keep those names when sharing the executables. To work in Visual Studio, open `build\SilentHunter3Coop.sln` and select **Release | Win32**.
