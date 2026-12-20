@@ -80,6 +80,9 @@ public:
     void observePeer(const std::optional<Exchange>& peer);
     bool armedFor(const Exchange& mission) const;
     bool appliedFor(const Exchange& mission) const;
+    std::string appliedGrid() const {
+        return plan_ && applied_ && status().state == State::applied ? plan_->grid : std::string{};
+    }
     bool peerReady() const { return peerReady_; }
     void cancel();
     Status status() const;

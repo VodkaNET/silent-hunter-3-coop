@@ -9,6 +9,7 @@
 
 
 #include "live_link.h"
+#include "discord_presence.h"
 #include "career_panel.h"
 #include "career_renown.h"
 #include "game_overlay.h"
@@ -323,7 +324,7 @@ PanelSettings readSettings() {
         result.logs = result.shared / L"logs";
         std::filesystem::create_directories(result.shared);
     } else if (count != 1) {
-        throw std::runtime_error("Usage: sh3_sync_panel_v16 [--host SHARED_FOLDER | --guest SHARED_FOLDER]");
+        throw std::runtime_error("Usage: sh3_sync_panel_v17 [--host SHARED_FOLDER | --guest SHARED_FOLDER]");
     } else if (_wcsicmp(executable.filename().c_str(), L"SH3-LAN-Host.exe") == 0) {
         result.lan.emplace();
         result.lan->roomCode = sh3::newRoomCode();
@@ -466,6 +467,10 @@ public:
     explicit Panel(PanelSettings settings)
         : settings_(std::move(settings)), guest_(settings_.role == sh3::LinkRole::guest),
           paired_(settings_.lanGuest || settings_.lan || !settings_.shared.empty()) {
+        if (settings_.lanGuest || settings_.lan) {
+            discordEnabled_ = GetPrivateProfileIntW(L"Discord", L"Enabled", 1, settings_.profile.c_str()) != 0;
+            discord_.emplace();
+        }
         if (!settings_.lanGuest) controller_ = std::make_unique<Controller>(settings_);
         if (settings_.lan && !guest_) {
             addresses_ = sh3::localIpv4Addresses();
@@ -528,6 +533,7 @@ public:
 
     void update() {
         if (!controller_) {
+            if (discord_) discord_->update(discordEnabled_, 0, false, {}, 1);
             if (closing_) DestroyWindow(window_);
             return;
         }
@@ -554,6 +560,8 @@ public:
             const auto names = playerNames();
             career_->playerNames(names.host, names.guest);
             career_->update(view_.live, view_.careerFrame, view_.link.roster);
+            discord_->update(discordEnabled_, view_.live.pid, career_->inMission(),
+                             career_->patrolGrid(), view_.link.roster.size());
             if (const auto output = career_->outgoing(); output != lastCareerFrame_) {
                 lastCareerFrame_ = output;
                 controller_->submitCareerFrame(output);
@@ -675,6 +683,16 @@ private:
                      SWP_NOZORDER | SWP_NOACTIVATE);
     }
 
+    void drawDiscord() {
+        if (!discord_) return;
+        if (ImGui::Checkbox("Discord Rich Presence", &discordEnabled_)) {
+            discordSaveFailed_ = !WritePrivateProfileStringW(L"Discord", L"Enabled",
+                discordEnabled_ ? L"1" : L"0", settings_.profile.c_str());
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Показывать в Discord статус, квадрат патруля, число игроков и время.");
+        if (discordSaveFailed_) ImGui::TextColored(warning, "Настройка действует до закрытия панели.");
+    }
+
     void drawJoin() {
         beginCard("join", "Подключение по LAN");
         ImGui::SetNextItemWidth(-1);
@@ -698,6 +716,7 @@ private:
                 update();
             }
         }
+        drawDiscord();
         if (!joinError_.empty()) ImGui::TextColored(warning, "%s", joinError_.c_str());
         ImGui::EndChild();
     }
@@ -844,6 +863,7 @@ private:
         if (!view_.link.message.empty()) ImGui::TextWrapped("%s", utf8(view_.link.message).c_str());
         if (!view_.link.lastTrial.empty()) ImGui::TextColored(muted, "%s", utf8(view_.link.lastTrial).c_str());
 
+        drawDiscord();
         if (!paired_ && !guest_) {
             ImGui::BeginDisabled(!available() || !canToggle());
             if (ImGui::Button(live.accelerated ? "Вернуть ×1" : "Включить ×2")) shortcut();
@@ -1001,6 +1021,8 @@ private:
     bool guest_;
     bool paired_;
     std::unique_ptr<Controller> controller_;
+    std::optional<sh3::discord::Presence> discord_;
+    bool discordEnabled_ = true, discordSaveFailed_ = false;
     PanelGraphics graphics_;
     PlayerPanel players_{settings_.profile.parent_path(), guest_};
     GameOverlay overlay_{graphics_};

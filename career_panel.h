@@ -28,6 +28,10 @@ class CareerPanel {
 public:
     CareerPanel(std::filesystem::path directory, const sh3::LanSettings& room);
     void update(const sh3::LiveState& live, const std::string& received, const sh3::Roster& room);
+    bool inMission() const { return nativeInMission_; }
+    std::string patrolGrid() const {
+        return nativeReturn_ ? std::string{} : nativeStartup_.appliedGrid();
+    }
     const sh3::Roster& patrolRoster() const { return departureRoster_; }
     void draw(HWND window, const PanelGraphics& graphics);
     void scoreShortcut(bool confirm, bool automatic = false);
