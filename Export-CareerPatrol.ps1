@@ -123,7 +123,13 @@ if ($heading -lt 0 -or $heading -ge 360 -or [math]::Abs($departureLong) -gt 2500
 $guestName = 'Coop Guest'
 if ($boatName -eq $guestName) { $guestName = 'Second Boat' }
 $angle = $heading * [math]::PI / 180
-$gap = 160.0
+$gap = 80.0
+$hull = Read-IniSection (@($playableClass)[0].FullName) 'Unit'
+if ($hull['Length']) {
+    $hull['Length'] = $hull['Length'].Split(';')[0]
+    $length = Read-Number $hull 'Length'
+    if ($length -gt 0 -and $length -lt 500) { $gap = [math]::Max($gap, $length + 3.0) }
+}
 $sections = [ordered]@{
     Mission = [ordered]@{
         Title = 'Coop Career Departure'
