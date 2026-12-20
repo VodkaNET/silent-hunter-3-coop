@@ -354,7 +354,9 @@ void CareerPanel::importBoat(HWND window) {
     if (payload.empty() || payload.size() > 640) {
         throw std::runtime_error("Комплектация лодки слишком велика для обмена по LAN.");
     }
+    auto loadout = sh3::career::readSavedLoadout(source);
     nativeBoat_ = std::move(boat);
+    nativeLoadout_ = std::move(loadout);
     nativeSource_ = source;
     if (!guest_) selectNativeMode(false);
     nativeMessage_ = "Профиль лодки импортирован.";
@@ -375,6 +377,22 @@ void CareerPanel::drawNative(HWND window, bool career) {
         return;
     }
     ImGui::Text("Твоя лодка · %s · %s", nativeBoat_->name.c_str(), nativeBoat_->type.c_str());
+
+    if (career && ImGui::TreeNode("Торпеды и экипаж в выбранном сейве")) {
+        if (nativeLoadout_.torpedoes) {
+            ImGui::Text("Торпеды по конфигурации в порту · %d", *nativeLoadout_.torpedoes);
+        }
+        if (nativeLoadout_.crew) {
+            const auto& crew = *nativeLoadout_.crew;
+            ImGui::Text("Экипаж на борту · %d из %d в списке", crew.aboard, crew.roster);
+            ImGui::Text("Награды в списке экипажа · %d", crew.medals);
+        }
+        if (!nativeLoadout_.torpedoes && !nativeLoadout_.crew) {
+            ImGui::TextWrapped("У этого .psc нет доступных файлов торпедной конфигурации и экипажа.");
+        }
+        ImGui::TextWrapped("Эти данные показаны для сверки. LAN использует свои торпеды и экипаж.");
+        ImGui::TreePop();
+    }
 
     bool active = guest_ ? nativePeer_ && (ordinaryInvite() != career) :
                            nativeEnabled_ && nativeMission_.has_value() == career;
@@ -432,7 +450,7 @@ void CareerPanel::drawNative(HWND window, bool career) {
         auto second = prepared;
         second.boat = nativePeer_->boat.name;
         second.boatClass = nativePeer_->boat.type;
-        sh3::career::installMission(prepared, gamePath_, german_ ? "German" : "English", &second);
+        sh3::career::installMission(prepared, gamePath_, german_ ? "German" : "English", &second, nativeSource_);
         nativeMission_ = std::move(prepared);
         nativeNeedsNewRevision_ = false;
         installedGuest_ = nativePeer_->boat;
@@ -444,6 +462,9 @@ void CareerPanel::drawNative(HWND window, bool career) {
     const bool ready = matched && (guest_ ? nativePeer_->installed : !career || installedGuest_.has_value());
     if (career && local) {
         ImGui::Text("Старт · %s   ·   Квадрат %s", dateText(local->date).c_str(), local->grid.c_str());
+        ImGui::BulletText("Выйти в квадрат %s", local->grid.c_str());
+        ImGui::BulletText("Патрулировать квадрат %s в течение 24 часов", local->grid.c_str());
+        ImGui::TextDisabled("Учёт выполнения приказов в LAN пока недоступен.");
         if (ready) {
             const auto name = "Coop_" + local->id + "_1_R" + std::to_string(local->revision);
             ImGui::Text("Миссия SH3 · %s", name.c_str());

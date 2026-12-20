@@ -30,6 +30,16 @@ struct Manifest {
     std::optional<PatrolZone> zone;
 };
 
+struct SavedLoadout {
+    std::optional<int> torpedoes;
+    struct Crew {
+        int roster = 0;
+        int aboard = 0;
+        int medals = 0;
+    };
+    std::optional<Crew> crew;
+};
+
 struct ShipCounts {
     int merchant = 0;
     int warship = 0;
@@ -83,6 +93,7 @@ bool validDate(std::string_view date);
 bool validResult(const Result& result);
 bool validSettings(const Manifest& manifest);
 Campaign importSave(const std::filesystem::path& save, std::string id);
+SavedLoadout readSavedLoadout(const std::filesystem::path& save);
 std::optional<Campaign> load(const std::filesystem::path& file);
 void save(const std::filesystem::path& file, const Campaign& campaign);
 Campaign prepare(const Campaign& campaign, const GuestUpdate& request);
@@ -92,7 +103,7 @@ PortView view(const Campaign& campaign);
 std::string missionName(const Manifest& manifest);
 std::string boatDisplayName(const Manifest& manifest, const std::filesystem::path& game);
 void installMission(const Manifest& manifest, const std::filesystem::path& game, std::string_view language,
-                    const Manifest* guest = nullptr);
+                    const Manifest* guest = nullptr, const std::filesystem::path& careerSave = {});
 std::string encode(const PortView& view);
 std::string encode(const GuestUpdate& guest);
 std::optional<PortView> decodeHost(std::string_view text);

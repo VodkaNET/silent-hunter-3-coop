@@ -4,6 +4,8 @@
 #include "career.h"
 
 #include <algorithm>
+#include <array>
+#include <charconv>
 #include <cmath>
 #include <fstream>
 #include <iomanip>
@@ -59,9 +61,10 @@ std::string trim(std::string text) {
     return text.substr(start, text.find_last_not_of(" \t\r") - start + 1);
 }
 
-std::map<std::string, std::string> ini(const std::filesystem::path& path, const std::string& section) {
+std::map<std::string, std::string> ini(const std::filesystem::path& path, const std::string& section,
+                                                  bool required = true) {
     std::ifstream input(path);
-    if (!input) throw std::runtime_error("Cannot open the selected SH3 file.");
+    if (!input && required) throw std::runtime_error("Cannot open the selected SH3 file.");
     std::map<std::string, std::string> fields;
     bool reading = false;
     for (std::string line; std::getline(input, line);) {
@@ -74,6 +77,7 @@ std::map<std::string, std::string> ini(const std::filesystem::path& path, const 
             if (eq == std::string::npos) continue;
             const auto key = trim(line.substr(0, eq));
             if (!fields.emplace(key, trim(line.substr(eq + 1))).second) {
+                if (!required) return {};
                 throw std::runtime_error("The SH3 file contains duplicate fields.");
             }
         }
@@ -92,6 +96,112 @@ T number(const std::map<std::string, std::string>& fields, const char* key) {
         throw std::runtime_error(std::string("Invalid SH3 field: ") + key);
     }
     return result;
+}
+
+std::ostringstream writer() {
+    std::ostringstream stream;
+    stream.imbue(std::locale::classic());
+    return stream;
+}
+
+std::string value(const std::map<std::string, std::string>& fields, std::string_view key) {
+    const auto item = fields.find(std::string(key));
+    return item != fields.end() ? item->second : std::string{};
+}
+
+template<class T>
+std::optional<T> parseNumber(std::string_view text) {
+    if (text.empty()) return {};
+    T result{};
+    const auto end = text.data() + text.size();
+    const auto parsed = std::from_chars(text.data(), end, result);
+    if (parsed.ec != std::errc{} || parsed.ptr != end) return {};
+    return result;
+}
+
+std::map<std::string, std::string> careerSection(const std::filesystem::path& save, bool patrol) {
+    const auto folder = save.parent_path();
+    const auto label = folder.filename().wstring();
+    if (label.empty() || label.size() > 4 || label.find_first_not_of(L"0123456789") != std::wstring::npos) return {};
+    const auto index = std::stoi(label);
+    const auto file = folder.parent_path() / (patrol ? "Patrols_0.cfg" : "Careers_0.cfg");
+    auto name = writer();
+    name << (patrol ? "PATROL " : "CAREER ") << std::setfill('0') << std::setw(3) << index;
+    return ini(file, name.str(), false);
+}
+
+std::map<std::string, std::string> menuStrings(const std::filesystem::path& game, std::string_view language) {
+    // Preserve the installed game's legacy text encoding in the generated .mis.
+    std::ifstream input(game / "data/Menu" / (language == "German" ? "de_menu.txt" : "en_menu.txt"));
+    std::map<std::string, std::string> strings;
+    for (std::string line; std::getline(input, line);) {
+        const auto equals = line.find('=');
+        if (equals != std::string::npos && digits(std::string_view(line).substr(0, equals))) {
+            strings.emplace(line.substr(0, equals), trim(line.substr(equals + 1)));
+        }
+    }
+    return strings;
+}
+
+std::string nativeBriefing(const Manifest& m, const std::filesystem::path& game,
+                           std::string_view language, const std::filesystem::path& save) {
+    const auto menu = menuStrings(game, language);
+    const auto local = [&](std::string_view key, std::string_view fallback) {
+        auto text = value(menu, key);
+        return text.empty() ? std::string(fallback) : text;
+    };
+    const auto patrol = careerSection(save, true);
+    const auto preparation = careerSection(save, false);
+    std::string start = "?", end = "?";
+    if (value(patrol, "PatrolArea") == m.grid && value(patrol, "SubName") == m.boat) {
+        start = local(value(patrol, "StartLocation"), "?");
+        end = local(value(patrol, "EndLocation"), "?");
+    }
+
+    auto x = m.longitude, y = m.latitude, heading = m.heading;
+    // The career loading screen displays the preparation coordinates, which can be zero.
+    // The scenario units retain the actual departure coordinates from the patrol save.
+    const auto px = parseNumber<double>(value(preparation, "DeparturePointLong"));
+    const auto py = parseNumber<double>(value(preparation, "DeparturePointLat"));
+    const auto preparedHeading = parseNumber<double>(value(preparation, "DeparturePointHeading"));
+    if (px && py && preparedHeading && std::abs(*px) <= 25000000 && std::abs(*py) <= 25000000 &&
+        *preparedHeading >= 0 && *preparedHeading < 360) {
+        x = *px;
+        y = *py;
+        heading = *preparedHeading;
+    }
+    const auto coordinate = [&](double position, const char* axis, const char* axisName, const char* direction, const char* fallback) {
+        constexpr double metresPerMinute = 2000;
+        const auto minutes = std::lround(std::abs(position) / metresPerMinute);
+        auto text = writer();
+        text << local(axis, axisName)
+             << ' ' << std::setw(4) << minutes / 60 << "\xb0 " << std::setfill('0')
+             << std::setw(2) << minutes % 60 << "' " << local(direction, fallback);
+        return text.str();
+    };
+    const auto position = coordinate(x, "4270", "Longitude", x > 0 ? "2114" : "2122", x > 0 ? "East" : "West")
+        + ", " + coordinate(y, "4271", "Latitude", y > 0 ? "2110" : "2118", y > 0 ? "North" : "South");
+    auto course = writer();
+    course << std::fixed << std::setprecision(0) << heading;
+    const std::string fallback = "Submarine Class: %s|Departure coordinates: %s, heading %.0f\xb0|"
+                                 "Patrol grid: %s|Departing from: %s|Returning to: %s";
+    const auto format = [&](const std::string& pattern) {
+        const std::array<std::string, 6> arguments{m.boatClass.substr(6), position, course.str(), m.grid, start, end};
+        const std::array<std::string_view, 6> tokens{"%s", "%s", "%.0f", "%s", "%s", "%s"};
+        std::string result;
+        size_t cursor = 0;
+        for (size_t i = 0; i < arguments.size(); ++i) {
+            const auto token = pattern.find('%', cursor);
+            if (token == std::string::npos || pattern.compare(token, tokens[i].size(), tokens[i]) != 0) return std::string{};
+            result += pattern.substr(cursor, token - cursor);
+            result += arguments[i];
+            cursor = token + tokens[i].size();
+        }
+        if (pattern.find('%', cursor) != std::string::npos) return std::string{};
+        return result + pattern.substr(cursor);
+    };
+    const auto translated = format(local("46", fallback));
+    return translated.empty() ? format(fallback) : translated;
 }
 
 void atomicWrite(const std::filesystem::path& file, const std::string& content, bool replace) {
@@ -186,12 +296,6 @@ void writeGuestId(std::ostream& out, const std::string& id) {
     out << (id.empty() ? "-" : id);
 }
 
-std::ostringstream writer() {
-    std::ostringstream stream;
-    stream.imbue(std::locale::classic());
-    return stream;
-}
-
 std::istringstream reader(std::string_view text) {
     std::istringstream stream{std::string(text)};
     stream.imbue(std::locale::classic());
@@ -245,6 +349,56 @@ Campaign importSave(const std::filesystem::path& file, std::string id) {
         number<double>(fields, "DeparturePointLat"), number<double>(fields, "DeparturePointHeading"), 1, 1000, -1, {}};
     if (!valid(campaign.next)) throw std::runtime_error("The career save has invalid departure data.");
     return campaign;
+}
+
+SavedLoadout readSavedLoadout(const std::filesystem::path& save) {
+    SavedLoadout result;
+    const auto configuration = careerSection(save, false);
+    const std::array capacities{"ForeTubes", "AftTubes", "ForeResIntern", "ForeResExtern",
+                                "ForeResExtra", "AftResIntern", "AftResExtern"};
+    int configured = 0;
+    bool complete = !configuration.empty();
+    for (const std::string_view key : capacities) {
+        const auto capacity = parseNumber<int>(value(configuration, key));
+        if (!capacity || *capacity < 0 || *capacity > 64) {
+            complete = false;
+            break;
+        }
+        // The bow tube's indexed fields use the singular prefix.
+        const std::string slot = key == "ForeTubes" ? "ForeTube" : std::string(key);
+        for (int i = 0; i < *capacity; ++i) {
+            const auto type = parseNumber<int>(value(configuration, slot + std::to_string(i)));
+            if (!type) complete = false;
+            else if (*type >= 0) ++configured;
+        }
+    }
+    if (complete) result.torpedoes = configured;
+
+    const auto stem = save.stem().wstring();
+    if (stem.empty() || stem.find_first_not_of(L"0123456789") != std::wstring::npos) return result;
+    std::ifstream crewFile(save.parent_path() / (L"crew_config_" + stem + L".cfg"));
+    if (!crewFile) return result;
+    SavedLoadout::Crew crew;
+    bool member = false;
+    for (std::string line; std::getline(crewFile, line);) {
+        line = trim(std::move(line));
+        if (line.empty()) continue;
+        if (line.front() == '[') {
+            member = line.rfind("[CREW_MEMBER_", 0) == 0;
+            if (member) ++crew.roster;
+        } else if (member) {
+            const auto eq = line.find('=');
+            if (eq == std::string::npos) continue;
+            const auto field = trim(line.substr(0, eq));
+            const auto n = parseNumber<int>(trim(line.substr(eq + 1)));
+            if (n && *n >= 0) {
+                if (field == "NrComp") ++crew.aboard;
+                if (field.rfind("MedalsInx", 0) == 0) ++crew.medals;
+            }
+        }
+    }
+    if (crew.roster) result.crew = crew;
+    return result;
 }
 
 std::optional<Campaign> load(const std::filesystem::path& file) {
@@ -342,7 +496,7 @@ std::string boatDisplayName(const Manifest& m, const std::filesystem::path& game
 }
 
 void installMission(const Manifest& m, const std::filesystem::path& game, std::string_view language,
-                    const Manifest* guest) {
+                    const Manifest* guest, const std::filesystem::path& careerSave) {
     if (!valid(m) || (guest && !valid(*guest)) || (language != "English" && language != "German") ||
         !std::filesystem::is_regular_file(game / L"sh3.exe")) {
         throw std::runtime_error("Select the correct SH3 installation.");
@@ -371,9 +525,15 @@ void installMission(const Manifest& m, const std::filesystem::path& game, std::s
         << "\r\nMinute=" << std::stoi(m.date.substr(10, 2)) << "\r\n"
         << "Fog=0\r\nFogRand=0\r\nClouds=1\r\nCloudsRand=0\r\nPrecip=0\r\nPrecipRand=0\r\n"
         << "WindHeading=0\r\nWindSpeed=4.000000\r\nWeatherRndInterval=5\r\nSeaType=0\r\n"
-        << "Briefing=CO-OP Career||Patrol grid: " << m.grid << "|Required submarine: " << m.boatClass
-        << (guest ? "|Guest submarine: " + guest->boatClass : "")
-        << "|See Orders for the objectives.\r\n\r\n";
+        << "Briefing=";
+    if (careerSave.empty()) {
+        out << "CO-OP Career||Patrol grid: " << m.grid << "|Required submarine: " << m.boatClass
+            << (guest ? "|Guest submarine: " + guest->boatClass : "")
+            << "|See Orders for the objectives.";
+    } else {
+        out << nativeBriefing(m, game, language, careerSave);
+    }
+    out << "\r\n\r\n";
     const auto boat = [&](int slot, const std::string& name, const std::string& boatClass,
                           double longitude, double latitude) {
         out << "[Unit " << slot << "]\r\nName=" << name << "\r\nClass=" << boatClass
@@ -390,14 +550,14 @@ void installMission(const Manifest& m, const std::filesystem::path& game, std::s
     boat(2, guestName, guest ? guest->boatClass : m.boatClass,
          m.longitude + 160 * std::sin(heading), m.latitude + 160 * std::cos(heading));
     int objective = 1;
-    if (m.zone) {
+    if (careerSave.empty() && m.zone) {
         out << "[MapZone 1]\r\nName=CoopPatrolZone\r\nRadius=" << m.zone->radiusKm
             << "\r\nMaxHeight=1000.000000\r\nMinHeight=-1000.000000\r\nLong=" << m.zone->longitude
             << "\r\nLat=" << m.zone->latitude << "\r\nHeight=0.000000\r\n\r\n"
             << "[Objective " << objective++ << "]\r\nObjName=Reach patrol area " << m.grid
             << "\r\nObj=1\r\nObjType=0\r\nRenownAwarded=0\r\nZoneName=CoopPatrolZone\r\n\r\n";
     }
-    if (m.tonnageGoal) {
+    if (careerSave.empty() && m.tonnageGoal) {
         out << "[Objective " << objective << "]\r\nObjName=Sink " << m.tonnageGoal
             << " tons of enemy shipping\r\nObj=2\r\nObjType=0\r\nRenownAwarded=0\r\nTonnage="
             << m.tonnageGoal << "\r\nTonnageType=0\r\n\r\n";

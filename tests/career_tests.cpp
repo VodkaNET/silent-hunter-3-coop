@@ -245,6 +245,35 @@ void nativeDeparture(const fs::path& root) {
           content.find("Hour=10\r\nMinute=40") != std::string::npos,
           "Host mission time and both intended boats must be emitted");
 
+    const auto careerFolder = root / "native-career";
+    const auto careerSave = careerFolder / "0/1.psc";
+    fs::create_directories(careerSave.parent_path());
+    fs::copy_file(hostSave, careerSave);
+    write(careerFolder / "Patrols_0.cfg", "[PATROL 000]\nPatrolArea=AL36\nSubName=U-45\n"
+          "StartLocation=754\nEndLocation=755\n[PATROL 001]\nPatrolArea=AF87\nStartLocation=900\n");
+    write(careerFolder / "Careers_0.cfg", "[CAREER 000]\nDeparturePointLong=0\nDeparturePointLat=0\n"
+          "DeparturePointHeading=0\nForeTubes=2\nForeTube0=0\nForeTube1=-1\nAftTubes=1\nAftTubes0=3\n"
+          "ForeResIntern=0\nForeResExtern=0\nForeResExtra=0\nAftResIntern=0\nAftResExtern=0\n");
+    write(careerSave.parent_path() / "crew_config_1.cfg", "[CREW_MEMBER_0]\nNrComp=0\nMedalsInx0=4\nMedalsInx1=-1\n"
+          "[CREW_MEMBER_1]\nNrComp=-1\nMedalsInx0=-1\n");
+    write(game / "data/Menu/en_menu.txt", "46=Boat Series: %s|Departure: %s, heading %.0f\xb0|"
+          "Patrol sector %s|Departing from: %s|Returning to: %s\n"
+          "4270=Longitude\n4271=Latitude\n2122=West\n2118=South\n754=Saint-Nazaire\n755=Lorient\n900=Wrong Port\n");
+    ++mission.revision;
+    career::installMission(mission, game, "English", &guestMission, careerSave);
+    const auto stock = career::missionName(mission);
+    const auto briefing = read(game / "data/MultiMissions/English" / stock / (stock + ".mis"));
+    check(briefing.find("Briefing=Boat Series: VIIB|Departure: Longitude    0\xb0 00' West, Latitude    0\xb0 00' South, "
+                        "heading 0\xb0|Patrol sector AL36|Departing from: Saint-Nazaire|Returning to: Lorient\r\n")
+              != std::string::npos && briefing.find("[Objective ") == std::string::npos &&
+          briefing.find("Long=1218729.000000") != std::string::npos,
+          "Career briefing must use localized stock labels, the selected patrol's ports and preparation coordinates");
+    const auto loadout = career::readSavedLoadout(careerSave);
+    check(loadout.torpedoes == 2 && loadout.crew && loadout.crew->roster == 2 && loadout.crew->aboard == 1 &&
+          loadout.crew->medals == 1, "The dated crew snapshot and saved torpedo slots must be counted separately");
+    const auto detached = career::readSavedLoadout(hostSave);
+    check(!detached.torpedoes && !detached.crew, "A detached .psc must not acquire another patrol's gear");
+
     const std::string config = "[PLAYER_SUBMARINE]\r\nClassName=SSTypeIIA\r\nUnitName=Coop Guest\r\n"
                                "Z01=data/objects/Original\r\nH01=Other\r\nCrtMin=44\r\n"
                                "TemporaryFlag=keep\r\n\r\n[Other]\r\nValue=Keep\r\n";

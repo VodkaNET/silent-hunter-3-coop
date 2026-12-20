@@ -85,6 +85,7 @@ private:
     std::optional<sh3::patrol::Exchange> nativePeer_;
     std::string nativeMessage_, lastNativeClock_, multiplayerId_;
     std::filesystem::path nativeJournal_, nativeSource_;
+    sh3::career::SavedLoadout nativeLoadout_;
     bool nativeEnabled_ = false;
     bool nativeNeedsNewRevision_ = false;
     sh3::patrol::Startup nativeStartup_;
