@@ -18,7 +18,7 @@ Try a classic wolf pack attack. Approach a convoy from opposite sides and time y
 
 *Let's see how brave that lone destroyer feels now.*
 
-**How does it work?** Version 19 supports **2–8 captains** in a LAN room, one host and up to seven guests. SH3 runs the battle through its built-in multiplayer mode. The tools turn a career save into a shared patrol, synchronize time compression, and send every captain the patrol results. You can also take your boats into a standard LAN mission.
+**How does it work?** Version 20 supports **2–8 captains** in a LAN room, one host and up to seven guests. SH3 runs the battle through its built-in multiplayer mode. The tools turn a career save into a shared patrol, synchronize time compression, and send every captain the patrol results. You can also take your boats into a standard LAN mission.
 
 **Career progress**<br>
 Results stay in the co-op logs. You can't yet resume a LAN patrol at sea or carry awards and progress back into your SH3 career.
@@ -27,7 +27,7 @@ Results stay in the co-op logs. You can't yet resume a LAN patrol at sea or carr
 
 **1.** Install the same Windows build of Silent Hunter III and the same mods on every PC. Back up your careers in `Documents\SH3\data\cfg\Careers`.
 
-**2.** Use **v19** on every PC so all panels understand the guest's boat selection. Extract your copy to a writable folder outside the game directory. If you have the source code, [build both executables](#build-from-source) first.
+**2.** Use **v20** on every PC so all panels understand the guest's boat selection. Extract your copy to a writable folder outside the game directory. If you have the source code, [build both executables](#build-from-source) first.
 
 **3.** Connect all PCs to the same LAN or a trusted VPN that supports SH3's LAN lobby. Allow the tools through the firewall on **UDP and TCP port 36312**. Career and mission transfers are unencrypted.
 
@@ -87,12 +87,13 @@ Open **Мультиплеер** (Multiplayer). Select your own **Из базы S
 
 **1.** The **host** creates a game in **Multiplayer → LAN** and selects the mission. Guests join **in the order shown in the tools room**. If the roster changes before launch, check the new slot numbers and regenerate the career mission.
 
-**2.** Each captain selects the exact boat class shown for their slot. Every guest clicks **Ready** in SH3.
+**2.** Wait for profile preparation before clicking **Ready**. For a shared career, selecting the matching LAN mission starts preparation after every guest has installed it. For standard missions, or if automatic detection fails, the host clicks **Подготовить все панели** (Prepare all panels).
 
-**3. Host**<br>
-For a shared career, selecting the matching LAN mission starts profile preparation automatically after every guest has installed it. For standard missions, or if automatic detection fails, click **Подготовить все панели** (Prepare all panels) on the mission tab. Wait for **Все панели готовы** (All panels ready) before starting in SH3.
+**3.** When the host sees **Все панели готовы** (All panels ready), each captain selects the exact boat class shown for their slot. If it was already selected, switch away and back to refresh the loadout. Guests click **Ready** and the host starts the game.
 
-**4.** At **×1**, check every boat, the date, and the time. The tools transfer boat names and supported upgrades. SH3's LAN mode still supplies the crews and torpedoes. The grid in Discord is your assignment. The tools cannot yet verify entry or 24 hours on station in LAN.
+**Experimental crew stations.** On the supported SH3 1.4 build, each panel temporarily sets the local hull’s tower and gun presets in memory during LAN preparation. The panel checks the installed equipment catalog and crew layout first. It restores the presets when the simulation starts, preparation is cancelled or the loading timeout expires. It leaves Basic.cfg untouched. On unsupported builds only profile substitution is available. If you leave the lobby before launch, cancel preparation in the tools before starting another mission.
+
+**4.** At **×1**, check every boat, the date and the time. Open crew management, assign gunners to every AA station and verify ammunition before accelerating. The tools transfer boat names and supported upgrades. SH3's LAN mode still supplies the crews and torpedoes. The grid in Discord is your assignment. The tools cannot yet verify entry or 24 hours on station in LAN.
 
 ## On patrol
 
@@ -127,8 +128,8 @@ Run these commands in PowerShell from the repository root.
 ```powershell
 cmake -S . -B build -G "Visual Studio 17 2022" -A Win32 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
 cmake --build build --config Release --target sh3_panel
-Copy-Item .\build\Release\sh3_sync_panel_v19.exe .\build\Release\SH3-LAN-Host.exe
-Copy-Item .\build\Release\sh3_sync_panel_v19.exe .\build\Release\SH3-LAN-Guest.exe
+Copy-Item .\build\Release\sh3_sync_panel_v20.exe .\build\Release\SH3-LAN-Host.exe
+Copy-Item .\build\Release\sh3_sync_panel_v20.exe .\build\Release\SH3-LAN-Guest.exe
 ```
 
 The two copies use their filenames to select the host and guest roles. Keep those names when sharing the executables. To work in Visual Studio, open `build\SilentHunter3Coop.sln` and select **Release | Win32**.
