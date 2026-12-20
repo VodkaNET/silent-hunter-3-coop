@@ -295,6 +295,20 @@ Scenario parseScenario(std::string_view packet, const patrol::Exchange& offer, c
 }
 } // namespace
 
+bool lobbyMatches(const Path& cfg, std::string_view packet) {
+    if (cfg.empty() || packet.empty()) return false;
+    try {
+        const auto language = take(packet);
+        if (language != "English" && language != "German") return false;
+        const auto data = take(packet, 32768);
+        const auto map = cfg / "themap.map";
+        return packet.empty() && !data.empty() && fs::file_size(map) == data.size() && read(map) == data;
+    } catch (const std::exception&) {
+        // A missing or partially written lobby file is not a match.
+        return false;
+    }
+}
+
 void archiveDeparture(std::string_view packet, const Path& logs, const patrol::Exchange& offer,
                       const patrol::Boat& guest, const patrol::Fleet& fleet) {
     const auto scenario = parseScenario(packet, offer, guest, fleet);

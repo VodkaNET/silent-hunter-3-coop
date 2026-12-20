@@ -3,6 +3,7 @@
 #include "native_patrol.h"
 #include "time_control.h"
 #include "lan_transport.h"
+#include "patrol_share.h"
 
 #include <algorithm>
 #include <fstream>
@@ -438,7 +439,7 @@ void Startup::publish(State state, std::string detail) {
 
 bool Startup::followHost(DWORD pid, const Path& config, const Path& logFolder,
                          const std::optional<Exchange>& host, const std::optional<Boat>& guest,
-                         const Fleet& boats, size_t localSlot) {
+                         const Fleet& boats, size_t localSlot, const std::string& missionPacket) {
     if (!host) return false;
     if (!host->installed || !host->armed || !host->returnDate.empty()) {
         guestRequest_.reset();
@@ -447,8 +448,8 @@ bool Startup::followHost(DWORD pid, const Path& config, const Path& logFolder,
     const auto state = status().state;
     if (!pid || !guest || state == State::waiting || state == State::applied ||
         (guestRequest_ && samePatrol(*guestRequest_, *host))) return false;
+    arm(pid, config, logFolder, *host, *guest, true, boats, localSlot, missionPacket);
     guestRequest_ = *host;
-    arm(pid, config, logFolder, *host, *guest, true, boats, localSlot);
     observePeer(host);
     return true;
 }
@@ -483,7 +484,7 @@ Fleet profilePlan(const Fleet& boats, size_t localSlot) {
 }
 
 void Startup::arm(DWORD pid, const Path& config, const Path& logFolder, const Exchange& host,
-                  const Boat& guest, bool guestSide, const Fleet& roster, size_t localSlot) {
+                  const Boat& guest, bool guestSide, const Fleet& roster, size_t localSlot, const std::string& missionPacket) {
     if (status().state == State::waiting || status().state == State::applied) {
         throw std::runtime_error("Подстановка для этой игры уже запущена.");
     }
@@ -529,7 +530,9 @@ void Startup::arm(DWORD pid, const Path& config, const Path& logFolder, const Ex
         const std::lock_guard lock(mutex_);
         status_ = {State::waiting, "Ожидаю запись профилей всех лодок при старте LAN.", journal};
     }
-    worker_ = std::thread([this, pid, host, boats, targets = std::move(targets), evidence, journal]() mutable {
+    const bool verifiedLobby = share::lobbyMatches(config, missionPacket);
+    worker_ = std::thread([this, pid, host, boats, targets = std::move(targets), evidence, journal,
+                           config, missionPacket, verifiedLobby]() mutable {
         try {
             Handle game(OpenProcess(SYNCHRONIZE, FALSE, pid));
             if (!game.get()) throw std::runtime_error("SH3 закрыта или недоступна.");
@@ -577,6 +580,8 @@ void Startup::arm(DWORD pid, const Path& config, const Path& logFolder, const Ex
                 throw std::runtime_error("Не все панели подтвердили профили для этого похода. "
                                          "Подготовь их у всех игроков и запусти матч заново.");
             }
+            if (verifiedLobby && !share::lobbyMatches(config, missionPacket))
+                throw std::runtime_error("Выбран другой сценарий SH3. Подготовка отменена.");
             for (auto& target : targets) {
                 replace(target.temporary, target.file, &target.rollback);
                 target.changed = true;
@@ -590,7 +595,32 @@ void Startup::arm(DWORD pid, const Path& config, const Path& logFolder, const Ex
                 write(evidence / (target.file.filename().wstring() + L".applied"), target.installed);
             }
             std::vector<bool> rewriteLogged(targets.size());
+            const bool canReload = !missionPacket.empty() && std::any_of(targets.begin(), targets.end(),
+                [](const Target& t){ return t.generated != t.installed; });
+            bool reportedMismatch = false;
             while (!stop_ && gameOpen()) {
+                // Restarting the same LAN match regenerates the entire stock profile set.
+                // Never overwrite one changed field, a different lobby or another fleet.
+                if (canReload && peerReady_ &&
+                    std::all_of(targets.begin(), targets.end(), [](const Target& t) {
+                        return bytes(t.file) == std::optional{t.generated};
+                    })) {
+                    if (share::lobbyMatches(config, missionPacket)) {
+                        for (const auto& target : targets) write(target.temporary, target.installed);
+                        for (const auto& target : targets) {
+                            if (stop_ || !peerReady_ || bytes(target.file) != std::optional{target.generated})
+                                throw std::runtime_error("Состав изменился при повторной загрузке.");
+                            replace(target.temporary, target.file);
+                        }
+                        rewriteLogged.assign(targets.size(), false);
+                        reportedMismatch = false;
+                        log(journal, "reapplied matching_lobby all_profiles");
+                        publish(State::applied, "Повторный старт той же миссии. Профили восстановлены.");
+                    } else if (!reportedMismatch) {
+                        log(journal, "reload_skipped different_lobby");
+                        reportedMismatch = true;
+                    }
+                }
                 for (size_t i = 0; i < targets.size(); ++i) {
                     const auto& target = targets[i];
                     if (rewriteLogged[i]) continue;
@@ -608,7 +638,7 @@ void Startup::arm(DWORD pid, const Path& config, const Path& logFolder, const Ex
                         // A file that is still being written can be checked on the next pass.
                     }
                 }
-                std::this_thread::sleep_for(150ms);
+                std::this_thread::sleep_for(80ms);
             }
             if (!gameOpen()) {
                 for (auto& target : targets) {

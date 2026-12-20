@@ -73,10 +73,12 @@ class Startup {
 public:
     ~Startup();
     void arm(DWORD pid, const std::filesystem::path& config, const std::filesystem::path& log,
-             const Exchange& host, const Boat& guest, bool guestSide, const Fleet& boats = {}, size_t localSlot = 1);
+             const Exchange& host, const Boat& guest, bool guestSide, const Fleet& boats = {}, size_t localSlot = 1,
+             const std::string& missionPacket = {});
     bool followHost(DWORD pid, const std::filesystem::path& config, const std::filesystem::path& log,
                     const std::optional<Exchange>& host, const std::optional<Boat>& guest,
-                    const Fleet& boats = {}, size_t localSlot = 1);
+                    const Fleet& boats = {}, size_t localSlot = 1,
+                    const std::string& missionPacket = {});
     void observePeer(const std::optional<Exchange>& peer);
     bool armedFor(const Exchange& mission) const;
     bool appliedFor(const Exchange& mission) const;
