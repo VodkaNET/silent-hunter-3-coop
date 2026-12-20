@@ -2,9 +2,12 @@
 #define NOMINMAX
 #include "player_panel.h"
 #include "panel_tabs.h"
+#include "game_overlay.h"
+#include "imgui_impl_dx11.h"
 
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 
 namespace {
 using sh3::Avatar;
@@ -12,8 +15,7 @@ constexpr ImVec4 accent{.42f, .81f, .77f, 1};
 constexpr ImVec4 muted{.62f, .71f, .76f, 1};
 constexpr const char* labels[]{"Лодка", "Капитан", "Торпеда", "Волк", "Кабан", "Акула"};
 
-void badge(Avatar avatar, ImVec2 origin, float size, ImTextureID custom = {}) {
-    auto& d = *ImGui::GetWindowDrawList();
+void drawBadge(ImDrawList& d, Avatar avatar, ImVec2 origin, float size, ImTextureID custom = {}) {
     const float s = size / 50;
     const auto p = [&](float x, float y) { return ImVec2{origin.x + x * s, origin.y + y * s}; };
     const ImU32 white = IM_COL32(241, 247, 241, 255), ink = IM_COL32(17, 33, 40, 255);
@@ -71,6 +73,65 @@ void badge(Avatar avatar, ImVec2 origin, float size, ImTextureID custom = {}) {
     d.AddRect(origin,p(50,50),IM_COL32(255,255,255,36),8*s);
 }
 
+void badge(Avatar avatar, ImVec2 origin, float size, ImTextureID custom = {}) {
+    drawBadge(*ImGui::GetWindowDrawList(), avatar, origin, size, custom);
+}
+
+// Render the same rounded badge as the room to a small, independent GDI-compatible image.
+// No window or back buffer is sampled. Only changed avatars require a GPU readback.
+std::shared_ptr<const OverlayAvatar> renderAvatar(const PanelGraphics& graphics, const sh3::PlayerProfile& player) {
+    using Microsoft::WRL::ComPtr;
+    constexpr int side = OverlayAvatar::side;
+    PanelImage custom;
+    if (player.avatar == Avatar::custom &&
+        !custom.upload(graphics, player.rgba, sh3::avatarSize, sh3::avatarSize)) return {};
+
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = desc.Height = side;
+    desc.ArraySize = desc.MipLevels = desc.SampleDesc.Count = 1;
+    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+    ComPtr<ID3D11Texture2D> target, staging;
+    ComPtr<ID3D11RenderTargetView> view;
+    auto* device = graphics.device();
+    if (FAILED(device->CreateTexture2D(&desc, nullptr, &target)) ||
+        FAILED(device->CreateRenderTargetView(target.Get(), nullptr, &view))) return {};
+    desc.BindFlags = 0;
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    if (FAILED(device->CreateTexture2D(&desc, nullptr, &staging))) return {};
+
+    ImDrawList list(ImGui::GetDrawListSharedData());
+    list._ResetForNewFrame();
+    list.PushTextureID(ImGui::GetIO().Fonts->TexID);
+    list.PushClipRect({0,0}, {side,side});
+    drawBadge(list, player.avatar, {0,0}, side, custom.id());
+    list.PopClipRect();
+    list.PopTextureID();
+    ImDrawData data;
+    data.DisplaySize = {side,side};
+    data.FramebufferScale = {1,1};
+    data.AddDrawList(&list);
+    data.Valid = true;
+
+    auto* context = graphics.context();
+    ComPtr<ID3D11RenderTargetView> previous;
+    context->OMGetRenderTargets(1, &previous, nullptr);
+    context->OMSetRenderTargets(1, view.GetAddressOf(), nullptr);
+    constexpr float black[4]{};
+    context->ClearRenderTargetView(view.Get(), black);
+    ImGui_ImplDX11_RenderDrawData(&data);
+    context->OMSetRenderTargets(1, previous.GetAddressOf(), nullptr);
+    context->CopyResource(staging.Get(), target.Get());
+    auto image = std::make_shared<OverlayAvatar>();
+    D3D11_MAPPED_SUBRESOURCE pixels{};
+    if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &pixels))) return {};
+    for (int y = 0; y < side; ++y)
+        std::memcpy(image->bgra.data() + y*side, static_cast<const BYTE*>(pixels.pData) + y*pixels.RowPitch, side*4);
+    context->Unmap(staging.Get(), 0);
+    return image;
+}
+
 int limitName(ImGuiInputTextCallbackData* edit) {
     int length = 0;
     for (int i = 0; i < edit->BufTextLen; ++i) {
@@ -86,6 +147,23 @@ int limitName(ImGuiInputTextCallbackData* edit) {
 PlayerPanel::PlayerPanel(const std::filesystem::path& directory, bool guest)
     : guest_(guest), path_(directory / (guest ? "guest.profile" : "host.profile")),
       local_(sh3::loadPlayer(path_, guest)) {}
+
+void PlayerPanel::fillScoreAvatars(OverlayContent& content, const PanelGraphics& graphics,
+                                   const sh3::PlayerProfile* peer) {
+    if (!ImGui::GetIO().Fonts->TexID) return;
+    for (size_t i = 0; i < scoreAvatars_.size(); ++i) {
+        const auto* player = (i == 1) == guest_ ? &local_ : peer;
+        auto& cached = scoreAvatars_[i];
+        if (!player) {
+            cached = {};
+            continue;
+        }
+        if (!cached.image || cached.kind != player->avatar || cached.rgba != player->rgba) {
+            cached = {player->avatar, player->rgba, renderAvatar(graphics, *player)};
+        }
+        content.avatars[i] = cached.image;
+    }
+}
 
 bool PlayerPanel::drawProfile(HWND window, const PanelGraphics& graphics, float scale) {
     if (local_.avatar == Avatar::custom && !localImage_.id())

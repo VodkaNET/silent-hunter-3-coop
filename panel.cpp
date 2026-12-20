@@ -325,7 +325,7 @@ PanelSettings readSettings() {
         result.logs = result.shared / L"logs";
         std::filesystem::create_directories(result.shared);
     } else if (count != 1) {
-        throw std::runtime_error("Usage: sh3_sync_panel_v12 [--host SHARED_FOLDER | --guest SHARED_FOLDER]");
+        throw std::runtime_error("Usage: sh3_sync_panel_v13 [--host SHARED_FOLDER | --guest SHARED_FOLDER]");
     } else if (_wcsicmp(executable.filename().c_str(), L"SH3-LAN-Host.exe") == 0) {
         result.lan.emplace();
         result.lan->roomCode = sh3::newRoomCode();
@@ -407,7 +407,6 @@ ImFont* setupStyle(float scale) {
 OverlayContent scoreContent(const std::optional<sh3::career::PortView>& state) {
     OverlayContent result;
     result.score = true;
-    result.rows[2][0] = L"Вместе";
     for (auto& row : result.rows) {
         for (size_t column = 1; column < row.size(); ++column) row[column] = L"—";
     }
@@ -985,6 +984,8 @@ private:
             const auto names = playerNames();
             content.rows[0][0] = wide(names.host);
             content.rows[1][0] = wide(names.guest);
+            content.rows[2][0] = L"Общее";
+            players_.fillScoreAvatars(content, graphics_, view_.link.player.get());
         }
         overlay_.update(game, std::move(content));
     }

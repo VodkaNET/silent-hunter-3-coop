@@ -3,13 +3,21 @@
 #include <windows.h>
 #include <array>
 #include <string>
+#include <memory>
+#include <cstdint>
 
 class PanelGraphics;
+
+struct OverlayAvatar {
+    static constexpr int side = 50;
+    std::array<std::uint32_t, side * side> bgra{};
+};
 
 struct OverlayContent {
     std::wstring caption;
     bool score = false;
     bool patrol = false;
+    std::array<std::shared_ptr<const OverlayAvatar>, 2> avatars{};
     std::array<std::array<std::wstring, 6>, 3> rows{};
 };
 

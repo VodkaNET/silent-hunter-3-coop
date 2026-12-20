@@ -1074,7 +1074,6 @@ void CareerPanel::overlay(OverlayContent& content, bool tab) const {
     row(1, b);
     row(2, {a.merchantTonnage + b.merchantTonnage, a.warshipTonnage + b.warshipTonnage,
             a.renownHundredths + b.renownHundredths});
-    content.rows[2][0] = L"Вместе";
 }
 
 void CareerPanel::drawMultiplayer(HWND window, const PanelGraphics& graphics) {

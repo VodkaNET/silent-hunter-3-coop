@@ -12,11 +12,28 @@ namespace {
 constexpr wchar_t windowClass[] = L"SH3CoopOverlayV8";
 constexpr COLORREF white = RGB(245, 246, 247);
 constexpr COLORREF soft = RGB(188, 198, 201);
+constexpr COLORREF accent = RGB(109, 207, 196);
 constexpr COLORREF outline = RGB(79, 91, 94);
 
 void text(HDC dc, const wchar_t* value, RECT bounds, COLORREF color, UINT alignment = DT_LEFT) {
     SetTextColor(dc, color);
     DrawTextW(dc, value, -1, &bounds, alignment | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+}
+
+void drawAvatar(HDC dc, const OverlayAvatar& avatar, int x, int y, int side) {
+    constexpr int size = OverlayAvatar::side;
+    BITMAPINFO dib{};
+    dib.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    dib.bmiHeader.biWidth = size;
+    dib.bmiHeader.biHeight = -size;
+    dib.bmiHeader.biPlanes = 1;
+    dib.bmiHeader.biBitCount = 32;
+    const auto oldMode = SetStretchBltMode(dc, HALFTONE);
+    POINT oldOrigin{};
+    SetBrushOrgEx(dc, 0, 0, &oldOrigin);
+    StretchDIBits(dc, x, y, side, side, 0, 0, size, size, avatar.bgra.data(), &dib, DIB_RGB_COLORS, SRCCOPY);
+    SetBrushOrgEx(dc, oldOrigin.x, oldOrigin.y, nullptr);
+    SetStretchBltMode(dc, oldMode);
 }
 
 } // namespace
@@ -52,14 +69,14 @@ void GameOverlay::update(HWND game, OverlayContent content) {
     const int dpi = static_cast<int>(GetDpiForWindow(game));
     const auto px = [dpi](int value) { return MulDiv(value, dpi, 96); };
     const int margin = px(15);
-    const int width = std::min<int>(area.right - 2 * margin, px(content.score ? 636 : 366));
-    const int height = px(content.score ? 177 : 88);
+    const int width = std::min<int>(area.right - 2 * margin, px(content.score ? 664 : 366));
+    const int height = px(content.score ? 216 : 88);
     if (width < px(200) || area.bottom < height + margin) {
         ShowWindow(window_, SW_HIDE);
         return;
     }
     const bool changed = content_.caption != content.caption || content_.score != content.score ||
-                         content_.patrol != content.patrol || content_.rows != content.rows;
+                         content_.avatars != content.avatars || content_.patrol != content.patrol || content_.rows != content.rows;
     content_ = std::move(content);
     RECT bounds{};
     GetWindowRect(window_, &bounds);
@@ -114,18 +131,26 @@ void GameOverlay::paint(HDC dc) const {
     text(dc, content_.caption.c_str(), {px(12), px(59), bounds.right - px(12), px(83)}, white);
     if (content_.score) {
         const auto headings = content_.patrol ? std::array{L"Игрок", L"Всего, т", L"", L"Торг., т", L"Воен., т", L"Заслуги"} :
-            std::array{L"Капитан", L"Тоннаж", L"Всего", L"Торговые", L"Боевые", L"Прочие"};
-        const auto fractions = content_.patrol ? std::array{0, 36, 52, 52, 68, 84, 100} : std::array{0, 36, 50, 60, 75, 87, 100};
+            std::array{L"Игрок", L"Тоннаж", L"Всего", L"Торговые", L"Боевые", L"Прочие"};
+        const auto fractions = content_.patrol ? std::array{0, 39, 54, 54, 69, 84, 100} : std::array{0, 39, 53, 62, 76, 88, 100};
         const int contentWidth = bounds.right - 2 * px(12);
+        constexpr int rowStart = 105, rowHeight = 36, avatarSide = 28;
+        constexpr int ruleY = rowStart + 2*rowHeight + 3;
+        const RECT rule{px(12), px(ruleY), bounds.right - px(12), px(ruleY + 1)};
+        FillRect(dc, &rule, brush);
         for (size_t column = 0; column < headings.size(); ++column) {
             if (!headings[column][0]) continue;
             const int left = px(12) + MulDiv(contentWidth, fractions[column], 100);
             const int right = px(12) + MulDiv(contentWidth, fractions[column + 1], 100) - px(3);
             text(dc, headings[column], {left, px(83), right, px(104)}, soft);
-            for (size_t row = 0; row < content_.rows.size(); ++row) {
-                const int y = 104 + static_cast<int>(row) * 21;
-                text(dc, content_.rows[row][column].c_str(), {left, px(y), right, px(y + 21)}, white);
+            for (size_t row = 0; row < content_.avatars.size(); ++row) {
+                const int y = rowStart + static_cast<int>(row) * rowHeight;
+                if (column == 0 && content_.avatars[row])
+                    drawAvatar(dc, *content_.avatars[row], left, px(y + (rowHeight-avatarSide)/2), px(avatarSide));
+                const int start = column == 0 ? left + px(avatarSide + 8) : left;
+                text(dc, content_.rows[row][column].c_str(), {start, px(y), right, px(y + rowHeight)}, white);
             }
+            text(dc, content_.rows[2][column].c_str(), {left, px(ruleY + 4), right, px(ruleY + 30)}, accent);
         }
     }
     SelectObject(dc, previous);
