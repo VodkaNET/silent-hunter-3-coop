@@ -4,13 +4,13 @@
 
 # Silent Hunter 3 CO-OP Tools
 
-**Welcome to cooperative Silent Hunter III!** Take a friend on patrol in this timeless submarine simulator. Each of you commands a U-boat. You share a patrol grid, a clock, and a very good reason to keep the nearest destroyer busy.
+**Welcome to cooperative Silent Hunter III!** Take up to seven friends on patrol in this timeless submarine simulator. Each of you commands a U-boat. You share a patrol grid, a clock, and a very good reason to keep the nearest destroyer busy.
 
 [Installation](#installation) · [First patrol](#sail-a-career-patrol) · [Controls](#on-patrol) · [Build from source](#build-from-source)
 
 ![Two U-boats setting out on patrol](https://i.ibb.co/G3rZpJfs/sh3start.gif)
 
-## A solo experience, shared with a friend
+## A solo experience, shared with friends
 
 Try a classic wolf pack attack. Approach a convoy from opposite sides and time your first salvo together. Or draw the escorts away while your friend slips in for a second attack. How close you sail and who takes the first shot are up to you.
 
@@ -18,24 +18,24 @@ Try a classic wolf pack attack. Approach a convoy from opposite sides and time y
 
 *Let's see how brave that lone destroyer feels now.*
 
-**How does it work?** Version 15 pairs two captains, a host and a guest. SH3 runs the battle through its built-in multiplayer mode. The tools turn a career save into a shared patrol, synchronize time compression, and send both captains their results. You can also take your boats into a standard LAN mission.
+**How does it work?** Version 16 supports **2–8 captains** in a LAN room, one host and up to seven guests. SH3 runs the battle through its built-in multiplayer mode. The tools turn a career save into a shared patrol, synchronize time compression, and send every captain the patrol results. You can also take your boats into a standard LAN mission.
 
 **Career progress**<br>
 Results stay in the co-op logs. You can't yet resume a LAN patrol at sea or carry awards and progress back into your SH3 career.
 
 ## Installation
 
-**1.** Install the same Windows build of Silent Hunter III and the same mods on both PCs. Back up your careers in `Documents\SH3\data\cfg\Careers`.
+**1.** Install the same Windows build of Silent Hunter III and the same mods on every PC. Back up your careers in `Documents\SH3\data\cfg\Careers`.
 
-**2.** Both players need the same version of CO-OP Tools. Extract your copy to a writable folder outside the game directory. If you have the source code, [build both executables](#build-from-source) first.
+**2.** All players need **v16**. Earlier versions use a different LAN protocol. Extract your copy to a writable folder outside the game directory. If you have the source code, [build both executables](#build-from-source) first.
 
-**3.** Connect both PCs to the same LAN or a trusted VPN that supports SH3's LAN lobby. Allow the tools through the firewall on **UDP and TCP port 36312**. Career and mission transfers are unencrypted.
+**3.** Connect all PCs to the same LAN or a trusted VPN that supports SH3's LAN lobby. Allow the tools through the firewall on **UDP and TCP port 36312**. Career and mission transfers are unencrypted.
 
 ### Mod support
 
 The tools run alongside the 32-bit `sh3.exe` and need no `d3d9.dll` wrapper. Mods that change the executable or the memory layout of `Utils.dll` can interfere with time compression.
 
-For career patrols, both PCs need write access to `data\MultiMissions\English` or `data\MultiMissions\German`. The host selects the mission language. The tools install generated scenarios there and temporarily update the LAN boat profiles. **Close SH3 before closing the tools** so they can restore the original profiles.
+For career patrols, each PC needs write access to `data\MultiMissions\English` or `data\MultiMissions\German`. The host selects the mission language. The tools install generated scenarios there and temporarily update the LAN boat profiles. **Close SH3 before closing the tools** so they can restore the original profiles.
 
 ## Join a room
 
@@ -43,49 +43,51 @@ For career patrols, both PCs need write access to `data\MultiMissions\English` o
 
 The panel is in Russian. Look for the bold labels below.
 
-**1. Both captains**<br>
+**1. All captains**<br>
 Launch SH3 and leave it at the main menu. The tools detect the game automatically.
 
 **2. Host**<br>
-Run `SH3-LAN-Host.exe` and open **Комната** (Room). Share the 12-character room code and the IPv4 address of the adapter you both use.
+Run `SH3-LAN-Host.exe` and open **Комната** (Room). Share the 12-character room code and the IPv4 address of the shared LAN or VPN adapter.
 
-**3. Guest**<br>
+**3. Each guest**<br>
 Run `SH3-LAN-Guest.exe`, enter the host's address and code, and click **Подключиться** (Connect).
 
-**4.** Check that both names appear in the room. Click the pencil on your avatar to change your nickname or picture.
+**4.** Wait until everyone appears in **Комната**. The host is #1. Guests take slots #2–8 in connection order. Click the pencil on your avatar to change your nickname or picture.
 
 Once you're connected, choose one of the two setups below. Both use SH3's **Multiplayer → LAN** lobby.
 
 ## Choose your mission
 
+> **Experimental support for 3–8 players** — The tools assign numbered boat profiles in room order. Check that SH3 uses the same order and that all boats have a clear path out of port. Each additional boat starts 160 m farther along the host's heading. The legacy **Архив кампании** tab is for two players only.
+
 ### Sail a career patrol
 
 **1. Host**<br>
-Create or load a career in SH3. For the first transfer, use a name the guest hasn't used. Equip your boat, leave port, save at sea, and return to the main menu.
+Create or load a career in SH3. For the first transfer, pick a name that none of the guests already use. Equip your boat, leave port, save at sea, and return to the main menu.
 
 **2. Host**<br>
-Open **Карьера → Выход вдвоём** (Career → Sail together). Click **Выбрать .psc и отправить карьеру** and select the new `.psc` in `Documents\SH3\data\cfg\Careers\<career>\<patrol>`. This sends a copy of the **entire career**, including its saves.
+Open **Карьера → Совместный выход** (Career → Sail together). Click **Выбрать .psc и отправить карьеру** and select the new `.psc` in `Documents\SH3\data\cfg\Careers\<career>\<patrol>`. This sends a copy of the **entire career**, including its saves.
 
-**3. Guest**<br>
+**3. Each guest**<br>
 Wait for **Карьера доступна** (Career available). Reopen the career list in SH3, load the shared career in port, and outfit your boat. Leave port, make a fresh save at sea, and return to the menu. The panel sends your boat profile back automatically. On later visits, it reuses your local career copy.
 
 **4. Host**<br>
-Check the guest's boat class. Click **Создать и отправить миссию** (Create and send mission). Wait for the guest panel to confirm installation and note the `Coop_…` mission name.
+Check each captain's boat class and slot. Click **Создать и отправить миссию** (Create and send mission). Wait for every guest to confirm installation and note the `Coop_…` mission name.
 
 ### Bring your boats into a standard mission
 
-Both captains open **Мультиплеер** (Multiplayer), click **Импортировать мою лодку (.psc)**, and select their own career saves. Choose a standard two-player LAN mission in SH3. It supplies the date, starting positions, and orders.
+All captains open **Мультиплеер** (Multiplayer), click **Импортировать мою лодку (.psc)**, and select their own career saves. Choose a LAN mission with enough playable submarines for everyone in SH3. It supplies the date, starting positions, and orders.
 
 ### Start the match
 
-**1.** The **host** creates a game in **Multiplayer → LAN** and selects the mission. The **guest** joins through SH3.
+**1.** The **host** creates a game in **Multiplayer → LAN** and selects the mission. Guests join **in the order shown in the tools room**. If the roster changes before launch, check the new slot numbers and regenerate the career mission.
 
-**2.** Both players select the exact boat class shown in their panels. The **guest** clicks **Ready** in SH3.
+**2.** Each captain selects the exact boat class shown for their slot. Every guest clicks **Ready** in SH3.
 
 **3. Host**<br>
-Return to the tab where you prepared the mission. Click **Подготовить обе панели** (Prepare both panels). When you see **Обе панели готовы** (Both panels ready), start the match in SH3.
+Return to the tab where you prepared the mission. Click **Подготовить все панели** (Prepare all panels). When you see **Все панели готовы** (All panels ready), start the match in SH3.
 
-**4.** At **×1**, check both boats, the date, and the time. The tools transfer boat names and supported upgrades. SH3's LAN mode still supplies the crews and torpedoes.
+**4.** At **×1**, check every boat, the date, and the time. The tools transfer boat names and supported upgrades. SH3's LAN mode still supplies the crews and torpedoes.
 
 ## On patrol
 
@@ -95,21 +97,21 @@ Return to the tab where you prepared the mission. Click **Подготовить
 | :---: | :---: |
 | Change time compression | Host presses **Numpad +** or **Numpad −** in SH3. Tap several times to select a speed from **×1 to ×1024**. |
 | Adjust the delay after the last tap | Host opens **Опции → Ожидание до ускорения** and picks **0.5, 1, or 2 seconds**. |
-| Plot a course at high speed | By default, interacting with the map above ×32 requests ×1 for both boats. Repeat the action at ×1. The host can disable this safeguard under **Опции → Свободная карта**. |
+| Plot a course at high speed | By default, interacting with the map above ×32 requests ×1 for the entire group. Repeat the action at ×1. The host can disable this safeguard under **Опции → Свободная карта**. |
 | Check shared results | Hold **Tab** in SH3 after the host confirms the scores. |
 
-Above ×32, keep SH3 in focus on both PCs. The tools switch both players to the map. If either game's clock stops updating for a second at high speed, the tools request ×1.
+Above ×32, keep SH3 in focus on every PC. The tools switch all players to the map. The host waits for all players to acknowledge the speed change. A lost connection or a clock stall of one second at high speed triggers a request for ×1.
 
 ### Record a career patrol
 
 **1. Host**<br>
-Open **Personal Results** in SH3 with both rows visible. If the preview doesn't appear automatically, press **Ctrl + Shift + F8**.
+Open **Personal Results** in SH3 with all players visible. If the preview doesn't appear automatically, press **Ctrl + Shift + F8**.
 
-**2.** Check both players' tonnage and renown. If the host's row is wrong, select it under **Карьера → Выход вдвоём** and click **Сохранить итоги и отправить гостю** instead of using the shortcut.
+**2.** Check each captain's tonnage and renown. If names differ between SH3 and the tools, match each captain to one row under **Карьера → Совместный выход** and click **Сохранить итоги и отправить гостям** instead of using the shortcut.
 
-**3.** To confirm the preview in SH3, press **Ctrl + Shift + F9** while it's visible. Wait for **Гость сохранил итоги** (Guest saved the results) before closing the game.
+**3.** To confirm the preview in SH3, press **Ctrl + Shift + F9** while it's visible. Wait for **Все гости сохранили итоги** (All guests saved the results) before closing the game.
 
-**Сохранить только дату возвращения** saves only the return date. Confirm the results table even if neither captain sank a ship.
+**Сохранить только дату возвращения** saves only the return date. Confirm the results table even if no one sank a ship.
 
 ## Build from source
 
@@ -120,8 +122,8 @@ Run these commands in PowerShell from the repository root.
 ```powershell
 cmake -S . -B build -G "Visual Studio 17 2022" -A Win32 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
 cmake --build build --config Release --target sh3_panel
-Copy-Item .\build\Release\sh3_sync_panel_v15.exe .\build\Release\SH3-LAN-Host.exe
-Copy-Item .\build\Release\sh3_sync_panel_v15.exe .\build\Release\SH3-LAN-Guest.exe
+Copy-Item .\build\Release\sh3_sync_panel_v16.exe .\build\Release\SH3-LAN-Host.exe
+Copy-Item .\build\Release\sh3_sync_panel_v16.exe .\build\Release\SH3-LAN-Guest.exe
 ```
 
 The two copies use their filenames to select the host and guest roles. Keep those names when sharing the executables. To work in Visual Studio, open `build\SilentHunter3Coop.sln` and select **Release | Win32**.
