@@ -119,7 +119,8 @@ PortView view(const Campaign& campaign);
 std::string missionName(const Manifest& manifest);
 std::string boatDisplayName(const Manifest& manifest, const std::filesystem::path& game);
 void installMission(const Manifest& manifest, const std::filesystem::path& game, std::string_view language,
-                    const Manifest* guest = nullptr, const std::filesystem::path& careerSave = {});
+                    const Manifest* guest = nullptr, const std::filesystem::path& careerSave = {},
+                    const std::vector<Manifest>& additional = {});
 std::string encode(const PortView& view);
 std::string encode(const GuestUpdate& guest);
 std::optional<PortView> decodeHost(std::string_view text);

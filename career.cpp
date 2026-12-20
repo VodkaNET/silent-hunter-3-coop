@@ -590,14 +590,20 @@ std::string boatDisplayName(const Manifest& m, const std::filesystem::path& game
 }
 
 void installMission(const Manifest& m, const std::filesystem::path& game, std::string_view language,
-                    const Manifest* guest, const std::filesystem::path& careerSave) {
+                    const Manifest* guest, const std::filesystem::path& careerSave,
+                    const std::vector<Manifest>& additional) {
+    if (additional.size() > 6 || (!guest && !additional.empty()) ||
+        std::any_of(additional.begin(), additional.end(), [](const auto& entry) {return !valid(entry);}))
+        throw std::runtime_error("Invalid submarine roster.");
     if (!valid(m) || (guest && !valid(*guest)) || (language != "English" && language != "German") ||
         !std::filesystem::is_regular_file(game / L"sh3.exe")) {
         throw std::runtime_error("Select the correct SH3 installation.");
     }
     const auto missions = game / "data" / "MultiMissions" / std::string(language);
     if (!std::filesystem::is_directory(missions)) throw std::runtime_error("The SH3 multiplayer folder is missing.");
-    bool boatFound = false, guestFound = !guest;
+    std::vector<std::string> missing{m.boatClass};
+    if (guest) missing.push_back(guest->boatClass);
+    for (const auto& boat : additional) missing.push_back(boat.boatClass);
     for (const auto& entry : std::filesystem::recursive_directory_iterator(game / "data" / "Submarine")) {
         const auto name = entry.path().filename().wstring();
         if (!entry.is_regular_file() || name.rfind(L"NSS_Uboat", 0) != 0 || entry.path().extension() != L".cfg") continue;
@@ -607,11 +613,11 @@ void installMission(const Manifest& m, const std::filesystem::path& game, std::s
             return field != unit.end() && field->second == value;
         };
         if (!has("HumanPlayable", "YES") || !has("UnitType", "200")) continue;
-        boatFound = boatFound || has("ClassName", m.boatClass);
-        guestFound = guestFound || (guest && has("ClassName", guest->boatClass));
-        if (boatFound && guestFound) break;
+        missing.erase(std::remove_if(missing.begin(), missing.end(),
+            [&](const auto& type){ return has("ClassName", type); }), missing.end());
+        if (missing.empty()) break;
     }
-    if (!boatFound || !guestFound) throw std::runtime_error("This boat class is unavailable in the selected SH3 installation.");
+    if (!missing.empty()) throw std::runtime_error("This boat class is unavailable in the selected SH3 installation.");
     auto out = writer();
     out << "\r\n[Mission]\r\nTitle=" << missionName(m) << "\r\nMissionType=1\r\nMissionDataType=0\r\n"
         << "Year=" << m.date.substr(0, 4) << "\r\nMonth=" << std::stoi(m.date.substr(4, 2))
@@ -643,6 +649,12 @@ void installMission(const Manifest& m, const std::filesystem::path& game, std::s
     const auto guestName = guest ? guest->boat : m.boat == "Coop Guest" ? "Second Boat" : "Coop Guest";
     boat(2, guestName, guest ? guest->boatClass : m.boatClass,
          m.longitude + 160 * std::sin(heading), m.latitude + 160 * std::cos(heading));
+    for (size_t i = 0; i < additional.size(); ++i) {
+        const auto& extra = additional[i];
+        const double spacing = 160.0 * (i + 2);
+        boat(static_cast<int>(i + 3), extra.boat, extra.boatClass,
+             m.longitude + spacing * std::sin(heading), m.latitude + spacing * std::cos(heading));
+    }
     int objective = 1;
     if (careerSave.empty() && m.zone) {
         out << "[MapZone 1]\r\nName=CoopPatrolZone\r\nRadius=" << m.zone->radiusKm

@@ -427,6 +427,15 @@ void sharePatrol(const fs::path& root, const fs::path& careerSave, const fs::pat
     check(patrol::readBoat(next) == guest, "Reconnect replaced guest customization");
     server.setMission(mission.revision, scenario);
     rejects([&] { sh3::share::fetch(guestRoom, mission.id, 1, progress); }, "Outdated mission sent");
+    std::vector<std::future<std::string>> downloads;
+    for (int i = 0; i < 7; ++i) {
+        downloads.push_back(std::async(std::launch::async, [&, i] {
+            sh3::share::Progress received{0};
+            return sh3::share::fetch(guestRoom, mission.id, i % 2 ? mission.revision : 0, received);
+        }));
+    }
+    for (size_t i = 0; i < downloads.size(); ++i)
+        check(downloads[i].get() == (i % 2 ? scenario : snapshot), "Parallel download mixed two file types");
     const auto packet = sh3::share::fetch(guestRoom, mission.id, mission.revision, progress);
     rejects([&] { sh3::share::installMission(packet, guestGame, shared, hostBoat); }, "Wrong guest boat installed");
     sh3::share::installMission(packet, guestGame, shared, guest);
@@ -554,6 +563,54 @@ void nativeDeparture(const fs::path& root) {
           briefing.find("Long=1218729.000000") != std::string::npos,
           "Career briefing must use localized stock labels, the selected patrol's ports and preparation coordinates");
     sharePatrol(root, careerSave, guestSave, mission, launch, briefing);
+    auto expanded = mission;
+    ++expanded.revision;
+    patrol::Fleet boats{hostBoat, guest};
+    std::vector<career::Manifest> extra;
+    for (int i = 2; i < 8; ++i) {
+        auto slot = guestMission;
+        slot.boat = "U-" + std::to_string(90+i);
+        extra.push_back(slot);
+        boats.push_back(guest);
+        boats.back().name = slot.boat;
+    }
+    career::installMission(expanded, game, "English", &guestMission, careerSave, extra);
+    auto eight = launch;
+    eight.revision = expanded.revision;
+    const auto packet = sh3::share::packMission(game, expanded, false);
+    check(packet.find("[Unit 8]\r\nName=U-97") != packet.npos &&
+          packet.find("[Unit 9]") == packet.npos, "Wrong number of playable slots");
+    const auto eightGame = root / "guest-game";
+    auto wrongFleet = boats;
+    std::swap(wrongFleet[3], wrongFleet[7]);
+    rejects([&]{ sh3::share::installMission(packet, eightGame, eight, boats[1], wrongFleet); },
+            "Reordered profiles accepted");
+    for (size_t i = 1; i < boats.size(); ++i) {
+        sh3::share::installMission(packet, eightGame, eight, boats[i], boats);
+        const auto plan = patrol::profilePlan(boats, i);
+        check(plan.size() == 9 && plan.front() == boats[i] && plan.at(8) == boats[7],
+              "Wrong local or numbered profile");
+    }
+    const auto archive = root / "group-log";
+    fs::create_directory(archive);
+    sh3::share::archiveDeparture(packet, archive, eight, boats[7], boats);
+    const auto last = patrol::decode(read(archive / "departure/guest-7.state"));
+    check(last && last->boat == boats[7], "Last profile not archived");
+    extra.push_back(guestMission);
+    rejects([&]{career::installMission(expanded, game, "English", &guestMission, careerSave, extra);},
+            "A ninth captain was allowed to sail");
+    eight.returnDate = "193909032025";
+    eight.scores = patrol::Scoreboard{{100,0,500}, {200,300,0}};
+    for (int i = 2; i < 8; ++i) eight.scores->others.push_back({i, 1, -25});
+    const auto totals = eight.scores->total();
+    const auto parsed = patrol::decode(patrol::encode(eight));
+    check(parsed && parsed->scores == eight.scores && totals.merchantTonnage == 327 &&
+          totals.warshipTonnage == 306 && totals.renownHundredths == 350, "Fleet totals or encoding incorrect");
+    patrol::recordScores(archive, eight);
+    check(read(archive / "results.state").find("SH3COOP-SCORES-2 8 ") == 0,
+          "Missing eight-player receipt");
+    eight.scores->others.push_back({});
+    check(patrol::encode(eight).empty(), "Oversized scoreboard accepted");
     const auto loadout = career::readSavedLoadout(careerSave);
     check(loadout.torpedoes == 2 && loadout.crew && loadout.crew->roster == 2 && loadout.crew->aboard == 1 &&
           loadout.crew->medals == 1, "The dated crew snapshot and saved torpedo slots must be counted separately");
@@ -659,8 +716,17 @@ void nativeDeparture(const fs::path& root) {
     write(localCfg, config.c_str());
     write(guestCfg, config.c_str());
     write(hostCfg, stockHost);
+    patrol::Startup fleetWatcher;
+    const auto groupCfg = root / "group-cfg";
+    write(groupCfg / "PlayerSettings.cfg", "slot eight original");
+    check(fleetWatcher.followHost(process.dwProcessId, groupCfg, root / "eight-logs",
+                                  launch, boats.back(), boats, 7), "Last captain failed to arm");
+    write(groupCfg / "PlayerSettings.cfg", config.c_str());
+    for (int i = 0; i < 8; ++i)
+        write(groupCfg / ("PlayerSettings" + std::to_string(i) + ".cfg"), i ? config.c_str() : stockHost);
     const auto end = std::chrono::steady_clock::now() + 2100ms;
-    while (watcher.status().state == patrol::State::waiting && std::chrono::steady_clock::now() < end) {
+    while ((watcher.status().state == patrol::State::waiting || fleetWatcher.status().state == patrol::State::waiting) &&
+           std::chrono::steady_clock::now() < end) {
         std::this_thread::sleep_for(20ms);
     }
     const auto result = watcher.status();
@@ -668,6 +734,11 @@ void nativeDeparture(const fs::path& root) {
     check(read(localCfg) == installed && read(guestCfg) == installed &&
           read(hostCfg).find("ClassName=SSTypeVIIB") != std::string::npos &&
           read(hostCfg).find("CrtMin=40") != std::string::npos, "Both numbered profiles and local alias must agree");
+    check(fleetWatcher.status().state == patrol::State::applied &&
+          read(groupCfg / "PlayerSettings.cfg") == read(groupCfg / "PlayerSettings7.cfg") &&
+          read(groupCfg / "PlayerSettings.cfg").find("UnitName=U-97") != std::string::npos &&
+          read(groupCfg / "PlayerSettings3.cfg").find("UnitName=U-93") != std::string::npos,
+          "Eight-player substitution did not match join order");
     const auto loadedHost = read(hostCfg);
     check(loadedHost.find("Z01=data/objects/Turm7b_2_hd\r\n") != std::string::npos &&
           loadedHost.find("E01=data/emblems/subemblems/Das Schwein.tga\r\n") != std::string::npos &&
@@ -686,9 +757,13 @@ void nativeDeparture(const fs::path& root) {
     write(localCfg, installed.c_str());
     check(WaitForSingleObject(gameHandle.get(), 6000) == WAIT_OBJECT_0, "Fixture did not exit");
     const auto restore = std::chrono::steady_clock::now() + 2s;
-    while (watcher.status().state == patrol::State::applied && std::chrono::steady_clock::now() < restore) {
+    while ((watcher.status().state == patrol::State::applied || fleetWatcher.status().state == patrol::State::applied) &&
+           std::chrono::steady_clock::now() < restore) {
         std::this_thread::sleep_for(20ms);
     }
+    check(fleetWatcher.status().state == patrol::State::finished &&
+          read(groupCfg / "PlayerSettings.cfg") == "slot eight original" &&
+          !fs::exists(groupCfg / "PlayerSettings7.cfg"), "Eight-player restoration failed");
     check(watcher.status().state == patrol::State::finished && read(localCfg) == "original local" &&
           read(hostCfg) == "original host" && read(guestCfg) == "original guest", "Restoration must keep original profiles");
 }

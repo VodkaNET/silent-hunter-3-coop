@@ -87,7 +87,8 @@ bool validDeparture(std::string_view date, std::string_view grid) {
 }
 
 void writeScores(std::ostream& out, const Scoreboard& scores) {
-    for (const auto& score : {scores.host, scores.guest}) {
+    for (size_t i = 0; i < scores.size(); ++i) {
+        const auto& score = scores.at(i);
         out << ' ' << score.merchantTonnage << ' ' << score.warshipTonnage << ' ' << score.renownHundredths;
     }
 }
@@ -99,7 +100,8 @@ bool validExchange(const Exchange& data) {
         validDeparture(data.date, data.grid) && validBoat(data.boat) &&
         (data.returnDate.empty() || (!data.date.empty() && career::validDate(data.returnDate) &&
                                      data.returnDate >= data.date)) &&
-        (!data.scores || (!data.returnDate.empty() && validScore(data.scores->host) && validScore(data.scores->guest)));
+        (!data.scores || (!data.returnDate.empty() && validScore(data.scores->host) && validScore(data.scores->guest) &&
+         data.scores->size() <= maxCaptains && std::all_of(data.scores->others.begin(), data.scores->others.end(), validScore)));
 }
 
 std::string_view trimmed(std::string_view line) {
@@ -250,7 +252,17 @@ bool Score::operator==(const Score& other) const {
 }
 
 bool Scoreboard::operator==(const Scoreboard& other) const {
-    return host == other.host && guest == other.guest;
+    return host == other.host && guest == other.guest && others == other.others;
+}
+
+Score Scoreboard::total() const {
+    Score result{};
+    for (size_t i = 0; i < size(); ++i) {
+        result.merchantTonnage += at(i).merchantTonnage;
+        result.warshipTonnage += at(i).warshipTonnage;
+        result.renownHundredths += at(i).renownHundredths;
+    }
+    return result;
 }
 
 bool validScore(const Score& score) {
@@ -279,7 +291,10 @@ std::string encode(const Exchange& data) {
         else out << value;
     }
     if (!data.returnDate.empty()) out << ' ' << data.returnDate;
-    if (data.scores) writeScores(out, *data.scores);
+    if (data.scores) {
+        if (data.scores->size() > 2) out << " N " << data.scores->size();
+        writeScores(out, *data.scores);
+    }
     const auto frame = out.str();
     return frame.size() <= maxCareerFrameSize ? frame : std::string{};
 }
@@ -304,7 +319,14 @@ std::optional<Exchange> decode(std::string_view text) {
         if (!(in >> exchange.returnDate)) return {};
         if (!(in >> std::ws).eof()) {
             auto& scores = exchange.scores.emplace();
-            for (auto* score : {&scores.host, &scores.guest}) {
+            size_t count = 2;
+            if (in.peek() == 'N') {
+                in.get();
+                if (!(in >> count) || count < 3 || count > maxCaptains) return {};
+            }
+            scores.others.resize(count - 2);
+            for (size_t i = 0; i < count; ++i) {
+                auto* score = !i ? &scores.host : i == 1 ? &scores.guest : &scores.others[i-2];
                 if (!(in >> score->merchantTonnage >> score->warshipTonnage >> score->renownHundredths)) return {};
             }
         }
@@ -347,7 +369,9 @@ void recordScores(const Path& directory, const Exchange& patrol) {
     }
     recordReturn(directory, patrol);
     std::ostringstream line;
-    line << "SH3COOP-SCORES-1 " << patrol.id << ' ' << patrol.revision << ' ' << patrol.grid << ' '
+    if (patrol.scores->size() > 2) line << "SH3COOP-SCORES-2 " << patrol.scores->size() << ' ';
+    else line << "SH3COOP-SCORES-1 ";
+    line << patrol.id << ' ' << patrol.revision << ' ' << patrol.grid << ' '
          << patrol.date << ' ' << patrol.returnDate;
     writeScores(line, *patrol.scores);
     line << '\n';
@@ -413,7 +437,8 @@ void Startup::publish(State state, std::string detail) {
 }
 
 bool Startup::followHost(DWORD pid, const Path& config, const Path& logFolder,
-                         const std::optional<Exchange>& host, const std::optional<Boat>& guest) {
+                         const std::optional<Exchange>& host, const std::optional<Boat>& guest,
+                         const Fleet& boats, size_t localSlot) {
     if (!host) return false;
     if (!host->installed || !host->armed || !host->returnDate.empty()) {
         guestRequest_.reset();
@@ -423,7 +448,7 @@ bool Startup::followHost(DWORD pid, const Path& config, const Path& logFolder,
     if (!pid || !guest || state == State::waiting || state == State::applied ||
         (guestRequest_ && samePatrol(*guestRequest_, *host))) return false;
     guestRequest_ = *host;
-    arm(pid, config, logFolder, *host, *guest, true);
+    arm(pid, config, logFolder, *host, *guest, true, boats, localSlot);
     observePeer(host);
     return true;
 }
@@ -448,8 +473,17 @@ void Startup::cancel() {
     if (worker_.joinable()) worker_.join();
 }
 
+Fleet profilePlan(const Fleet& boats, size_t localSlot) {
+    if (boats.size() < 2 || boats.size() > maxCaptains || localSlot >= boats.size() ||
+        !std::all_of(boats.begin(), boats.end(), [](const Boat& b){ return validBoat(b); }))
+        throw std::runtime_error("Проверь состав команды и место в лобби SH3.");
+    Fleet result{boats[localSlot]};
+    result.insert(result.end(), boats.begin(), boats.end());
+    return result;
+}
+
 void Startup::arm(DWORD pid, const Path& config, const Path& logFolder, const Exchange& host,
-                  const Boat& guest, bool guestSide) {
+                  const Boat& guest, bool guestSide, const Fleet& roster, size_t localSlot) {
     if (status().state == State::waiting || status().state == State::applied) {
         throw std::runtime_error("Подстановка для этой игры уже запущена.");
     }
@@ -457,6 +491,9 @@ void Startup::arm(DWORD pid, const Path& config, const Path& logFolder, const Ex
     if (!validExchange(host) || !validBoat(guest) || !std::filesystem::is_directory(config)) {
         throw std::runtime_error("Проверь профили лодок и папку документов SH3.");
     }
+    const auto boats = profilePlan(roster.empty() ? Fleet{host.boat, guest} : roster, guestSide ? localSlot : 0);
+    if (!(boats[1] == host.boat) || !(boats[guestSide ? 0 : 2] == guest))
+        throw std::runtime_error("Лодки изменились. Подготовь выход заново.");
     cancel();
     stop_ = false;
     applied_ = false;
@@ -467,8 +504,9 @@ void Startup::arm(DWORD pid, const Path& config, const Path& logFolder, const Ex
     const auto evidence = logFolder / tag;
     std::filesystem::create_directory(evidence);
     const auto journal = evidence / "launch.log";
-    const std::array boats{guestSide ? guest : host.boat, host.boat, guest};
-    const std::array names{L"PlayerSettings.cfg", L"PlayerSettings0.cfg", L"PlayerSettings1.cfg"};
+    std::vector<std::wstring> names{L"PlayerSettings.cfg"};
+    for (size_t i = 1; i < boats.size(); ++i)
+        names.push_back(L"PlayerSettings" + std::to_wstring(i-1) + L".cfg");
     std::vector<Target> targets;
     for (size_t i = 0; i < names.size(); ++i) {
         Target target;
@@ -489,7 +527,7 @@ void Startup::arm(DWORD pid, const Path& config, const Path& logFolder, const Ex
     peerBoat_ = guestSide ? host.boat : guest;
     {
         const std::lock_guard lock(mutex_);
-        status_ = {State::waiting, "Ожидаю запись трёх профилей при старте LAN.", journal};
+        status_ = {State::waiting, "Ожидаю запись профилей всех лодок при старте LAN.", journal};
     }
     worker_ = std::thread([this, pid, host, boats, targets = std::move(targets), evidence, journal]() mutable {
         try {
@@ -501,7 +539,7 @@ void Startup::arm(DWORD pid, const Path& config, const Path& logFolder, const Ex
             const auto deadline = Clock::now() + 10min;
             bool matched = false;
             while (!stop_ && gameOpen() && Clock::now() < deadline) {
-                std::array<std::string, 3> written;
+                std::vector<std::string> written(targets.size());
                 for (size_t i = 0; i < targets.size(); ++i) written[i] = generatedClass(targets[i]);
                 if (std::all_of(written.begin(), written.end(), [](const auto& type) { return !type.empty(); })) {
                     for (size_t i = 0; i < targets.size(); ++i) {
@@ -521,7 +559,7 @@ void Startup::arm(DWORD pid, const Path& config, const Path& logFolder, const Ex
                     log(journal, "cancelled");
                     return;
                 }
-                throw std::runtime_error("Старт с ожидаемыми классами в трёх файлах не обнаружен.");
+                throw std::runtime_error("Старт с ожидаемыми классами во всех файлах не обнаружен.");
             }
             for (size_t i = 0; i < targets.size(); ++i) {
                 auto& target = targets[i];
@@ -536,8 +574,8 @@ void Startup::arm(DWORD pid, const Path& config, const Path& logFolder, const Ex
             if (stop_) throw std::runtime_error("Подстановка отменена.");
             if (!peerReady_) {
                 log(journal, "startup_blocked peer_not_armed");
-                throw std::runtime_error("Вторая панель не подтвердила профили для этого похода. "
-                                         "Подготовь их на обеих сторонах и запусти матч заново.");
+                throw std::runtime_error("Не все панели подтвердили профили для этого похода. "
+                                         "Подготовь их у всех игроков и запусти матч заново.");
             }
             for (auto& target : targets) {
                 replace(target.temporary, target.file, &target.rollback);
@@ -551,7 +589,7 @@ void Startup::arm(DWORD pid, const Path& config, const Path& logFolder, const Ex
                 write(evidence / (target.file.filename().wstring() + L".generated"), target.generated);
                 write(evidence / (target.file.filename().wstring() + L".applied"), target.installed);
             }
-            std::array<bool, 3> rewriteLogged{};
+            std::vector<bool> rewriteLogged(targets.size());
             while (!stop_ && gameOpen()) {
                 for (size_t i = 0; i < targets.size(); ++i) {
                     const auto& target = targets[i];

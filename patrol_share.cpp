@@ -272,7 +272,7 @@ struct Scenario {
     std::string_view language, data;
 };
 
-Scenario parseScenario(std::string_view packet, const patrol::Exchange& offer, const patrol::Boat& guest) {
+Scenario parseScenario(std::string_view packet, const patrol::Exchange& offer, const patrol::Boat& guest, const patrol::Fleet& fleet) {
     require(!patrol::encode(offer).empty() && !offer.date.empty() && offer.installed);
     const auto language = take(packet);
     require(language == "English" || language == "German");
@@ -281,36 +281,47 @@ Scenario parseScenario(std::string_view packet, const patrol::Exchange& offer, c
     const auto unit = [](int slot, const patrol::Boat& boat) {
         return "\r\n[Unit " + std::to_string(slot) + "]\r\nName=" + boat.name + "\r\nClass=" + boat.type + "\r\nType=200\r\n";
     };
+    const auto boats = fleet.empty() ? patrol::Fleet{offer.boat, guest} : fleet;
+    require(boats.size() >= 2 && boats.size() <= maxCaptains && boats.front() == offer.boat &&
+            std::find(boats.begin()+1, boats.end(), guest) != boats.end());
+    for (size_t i = 0; i < boats.size(); ++i)
+        require(data.find(unit(static_cast<int>(i + 1), boats[i])) != data.npos,
+                "Миссия не совпадает с составом лодок.");
     require(packet.empty() && data.find('\0') == data.npos &&
             data.rfind("\r\n[Mission]\r\nTitle=" + name + "\r\nMissionType=1\r\n", 0) == 0 &&
-            data.find(unit(1, offer.boat)) != data.npos && data.find(unit(2, guest)) != data.npos &&
             data.find("\r\nCfgDate=" + offer.date.substr(0, 8) + "\r\n") != data.npos &&
-            std::count(data.begin(), data.end(), '[') == 3, "Миссия не совпадает с лодками и датой похода.");
+            std::count(data.begin(), data.end(), '[') == static_cast<int>(boats.size() + 1), "Миссия не совпадает с лодками и датой похода.");
     return {name, language, data};
 }
 } // namespace
 
 void archiveDeparture(std::string_view packet, const Path& logs, const patrol::Exchange& offer,
-                      const patrol::Boat& guest) {
-    const auto scenario = parseScenario(packet, offer, guest);
+                      const patrol::Boat& guest, const patrol::Fleet& fleet) {
+    const auto scenario = parseScenario(packet, offer, guest, fleet);
     require(offer.returnDate.empty());
     auto profile = offer;
     profile.installed = profile.armed = false;
     const auto hostData = patrol::encode(profile);
-    profile.boat = guest;
+    profile.boat = fleet.empty() ? guest : fleet.at(1);
     const auto guestData = patrol::encode(profile);
     require(!hostData.empty() && !guestData.empty());
     Staging stage(logs);
     writeNew(stage.path / (scenario.name + ".mis"), scenario.data);
     writeNew(stage.path / "host.state", hostData);
     writeNew(stage.path / "guest.state", guestData);
+    for (size_t i = 2; i < fleet.size(); ++i) {
+        profile.boat = fleet[i];
+        const auto bytes = patrol::encode(profile);
+        require(!bytes.empty());
+        writeNew(stage.path / ("guest-" + std::to_string(i) + ".state"), bytes);
+    }
     writeNew(stage.path / "language.txt", scenario.language);
     stage.publish(logs / "departure");
 }
 
 void installMission(std::string_view packet, const Path& game, const patrol::Exchange& offer,
-                    const patrol::Boat& guest) {
-    const auto [name, language, data] = parseScenario(packet, offer, guest);
+                    const patrol::Boat& guest, const patrol::Fleet& fleet) {
+    const auto [name, language, data] = parseScenario(packet, offer, guest, fleet);
     const auto root = missionRoot(game, language);
     const auto destination = root / name;
     const auto filename = name + ".mis";
@@ -387,7 +398,11 @@ struct Publisher::Server {
     Winsock winsock;
     Socket listener;
     std::atomic<bool> stop{false};
-    std::atomic<uint32_t> peer{0};
+    std::vector<uint32_t> peers;
+    bool allowed(uint32_t address) {
+        const std::lock_guard lock(mutex);
+        return address && std::find(peers.begin(), peers.end(), address) != peers.end();
+    }
     std::mutex mutex;
     std::shared_ptr<const std::string> career, mission;
     const LanSettings settings;
@@ -404,34 +419,47 @@ struct Publisher::Server {
         require(room.host() && !setsockopt(listener.handle, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
                 reinterpret_cast<const char*>(&exclusive), sizeof(exclusive)) &&
                 !bind(listener.handle, reinterpret_cast<sockaddr*>(&address), sizeof(address)) &&
-                !listen(listener.handle, 2), "Не удалось открыть TCP-порт комнаты SH3. Проверь вторую панель хоста.");
+                !listen(listener.handle, 8), "Не удалось открыть TCP-порт комнаты SH3. Проверь вторую панель хоста.");
         thread = std::thread([this] {
+            std::vector<std::future<void>> transfers;
             while (!stop) {
                 if (!readable(listener.handle)) continue;
                 try {
                     sockaddr_in from{};
                     int length = sizeof(from);
-                    Socket client(accept(listener.handle, reinterpret_cast<sockaddr*>(&from), &length));
-                    if (!peer || peer != from.sin_addr.s_addr) continue;
-                    timeouts(client.handle);
-                    const auto seed = request(settings, id, 0);
-                    const auto key = receive(client.handle, seed.size());
-                    std::shared_ptr<const std::string> data;
-                    {
-                        const std::lock_guard lock(mutex);
-                        if (key == seed) data = career;
-                        else if (mission && key == request(settings, id, revision)) data = mission;
-                    }
-                    if (!data || stop || peer != from.sin_addr.s_addr) continue;
-                    const auto bytes = htonl(static_cast<u_long>(data->size()));
-                    sendAll(client.handle, {reinterpret_cast<const char*>(&bytes), 4});
-                    sendAll(client.handle, *data, &stop);
-                    shutdown(client.handle, SD_SEND);
+                    auto client = std::make_shared<Socket>(accept(listener.handle, reinterpret_cast<sockaddr*>(&from), &length));
+                    transfers.erase(std::remove_if(transfers.begin(), transfers.end(), [](auto& task) {
+                        return task.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+                    }), transfers.end());
+                    const auto ip = from.sin_addr.s_addr;
+                    if (transfers.size() >= maxCaptains - 1 || !allowed(ip)) continue;
+                    transfers.push_back(std::async(std::launch::async, [this, client, ip]() mutable {
+                        const auto connection = std::move(client);
+                        serve(connection->handle, ip);
+                    }));
                 } catch (const std::exception&) {
-                    // A client that timed out can reconnect and fetch the same immutable snapshot.
+                    // A client can retry the same immutable snapshot.
                 }
             }
+            // Futures join here, before the server releases its settings and buffers.
         });
+    }
+
+    void serve(SOCKET client, uint32_t ip) {
+        timeouts(client);
+        const auto seed = request(settings, id, 0);
+        const auto key = receive(client, seed.size());
+        std::shared_ptr<const std::string> data;
+        {
+            const std::lock_guard lock(mutex);
+            if (key == seed) data = career;
+            else if (mission && key == request(settings, id, revision)) data = mission;
+        }
+        if (!data || stop || !allowed(ip)) return;
+        const auto bytes = htonl(static_cast<u_long>(data->size()));
+        sendAll(client, {reinterpret_cast<const char*>(&bytes), 4});
+        sendAll(client, *data, &stop);
+        shutdown(client, SD_SEND);
     }
     ~Server() {
         stop = true;
@@ -442,7 +470,11 @@ struct Publisher::Server {
 Publisher::Publisher(const LanSettings& room, std::string id, std::string data)
     : server_(std::make_unique<Server>(room, std::move(id), std::move(data))) {}
 Publisher::~Publisher() = default;
-void Publisher::setPeer(uint32_t address) { server_->peer = address; }
+void Publisher::setPeer(uint32_t address) { setPeers({address}); }
+void Publisher::setPeers(std::vector<uint32_t> addresses) {
+    const std::lock_guard lock(server_->mutex);
+    server_->peers = std::move(addresses);
+}
 void Publisher::setMission(int revision, std::string data) {
     const std::lock_guard lock(server_->mutex);
     server_->mission = std::make_shared<const std::string>(std::move(data));

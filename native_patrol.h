@@ -27,6 +27,10 @@ struct Score {
 
 struct Scoreboard {
     Score host, guest;
+    std::vector<Score> others{};
+    size_t size() const { return 2 + others.size(); }
+    const Score& at(size_t i) const { return !i ? host : i == 1 ? guest : others.at(i - 2); }
+    Score total() const;
 
     bool operator==(const Scoreboard& other) const;
 };
@@ -61,13 +65,18 @@ struct Status {
     std::filesystem::path journal;
 };
 
+// Index zero is the host. PlayerSettings.cfg is local, numbered files follow LAN join order.
+using Fleet = std::vector<Boat>;
+Fleet profilePlan(const Fleet& boats, size_t localSlot);
+
 class Startup {
 public:
     ~Startup();
     void arm(DWORD pid, const std::filesystem::path& config, const std::filesystem::path& log,
-             const Exchange& host, const Boat& guest, bool guestSide);
+             const Exchange& host, const Boat& guest, bool guestSide, const Fleet& boats = {}, size_t localSlot = 1);
     bool followHost(DWORD pid, const std::filesystem::path& config, const std::filesystem::path& log,
-                    const std::optional<Exchange>& host, const std::optional<Boat>& guest);
+                    const std::optional<Exchange>& host, const std::optional<Boat>& guest,
+                    const Fleet& boats = {}, size_t localSlot = 1);
     void observePeer(const std::optional<Exchange>& peer);
     bool armedFor(const Exchange& mission) const;
     bool appliedFor(const Exchange& mission) const;

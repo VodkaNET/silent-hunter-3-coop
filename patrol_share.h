@@ -17,9 +17,9 @@ Path installCareer(std::string_view packet, const Path& cfg, const patrol::Excha
 Path latestSave(const Path& root);
 std::string packMission(const Path& game, const career::Manifest& mission, bool german);
 void archiveDeparture(std::string_view packet, const Path& logs, const patrol::Exchange& offer,
-                      const patrol::Boat& guest);
+                      const patrol::Boat& guest, const patrol::Fleet& fleet = {});
 void installMission(std::string_view packet, const Path& game, const patrol::Exchange& offer,
-                    const patrol::Boat& guest);
+                    const patrol::Boat& guest, const patrol::Fleet& fleet = {});
 
 class Publisher {
 public:
@@ -28,6 +28,7 @@ public:
     Publisher(const Publisher&) = delete;
     Publisher& operator=(const Publisher&) = delete;
     void setPeer(std::uint32_t ipv4);
+    void setPeers(std::vector<std::uint32_t> addresses);
     void setMission(int revision, std::string mission);
 private:
     struct Server;
