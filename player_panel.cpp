@@ -91,15 +91,24 @@ bool PlayerPanel::drawProfile(HWND window, const PanelGraphics& graphics, float 
     if (local_.avatar == Avatar::custom && !localImage_.id())
         localImage_.upload(graphics, local_.rgba, sh3::avatarSize, sh3::avatarSize);
     const auto pos = ImGui::GetCursorScreenPos();
-    const bool edit = ImGui::InvisibleButton("##edit-profile", {86*scale,50*scale}, ImGuiButtonFlags_EnableNav);
-    badge(local_.avatar, pos, 50*scale, localImage_.id());
-    const auto pen = ImVec2{pos.x+56*scale, pos.y+10*scale};
+    const float width = ImGui::GetContentRegionAvail().x;
+    const auto icon = ImVec2{pos.x + (width-50*scale)*.5f, pos.y};
+    const bool edit = ImGui::InvisibleButton("##edit-profile", {width, 56*scale + ImGui::GetTextLineHeight()},
+                                             ImGuiButtonFlags_EnableNav);
+    badge(local_.avatar, icon, 50*scale, localImage_.id());
     auto& draw = *ImGui::GetWindowDrawList();
     const auto color = ImGui::IsItemActive() ? ImGuiCol_ButtonActive :
                        ImGui::IsItemHovered() ? ImGuiCol_ButtonHovered : ImGuiCol_Button;
-    draw.AddRectFilled(pen, {pen.x+30*scale,pen.y+30*scale}, ImGui::GetColorU32(color), 6*scale);
-    drawPanelTabIcon(draw, PanelTabIcon::pencil, {pen.x+7*scale,pen.y+7*scale}, 16*scale);
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s · Изменить профиль", local_.name.c_str());
+    const ImVec2 pen{icon.x+40*scale,icon.y+40*scale};
+    draw.AddCircleFilled(pen, 10*scale, ImGui::GetColorU32(ImGuiCol_WindowBg), 20);
+    draw.AddCircleFilled(pen, 9*scale, ImGui::GetColorU32(color), 20);
+    drawPanelTabIcon(draw, PanelTabIcon::pencil, {pen.x-6*scale,pen.y-6*scale}, 12*scale);
+    const auto name = local_.name.c_str();
+    const float label = ImGui::CalcTextSize(name).x;
+    const float ratio = label > width ? width / label : 1.f;
+    draw.AddText(ImGui::GetFont(), ImGui::GetFontSize()*ratio,
+                 {pos.x+(width-label*ratio)*.5f, pos.y+56*scale}, ImGui::GetColorU32(ImGuiCol_Text), name);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s · Изменить профиль", name);
     if (edit) {
         draft_ = local_;
         draftImage_ = localImage_;

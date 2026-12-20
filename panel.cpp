@@ -680,7 +680,6 @@ private:
 
     void drawJoin() {
         beginCard("join", "Подключение по LAN");
-        ImGui::Text("Твой профиль  ·  %s", players_.local().name.c_str());
         ImGui::SetNextItemWidth(-1);
         const bool enterAddress = ImGui::InputTextWithHint("##ip", "IPv4 хоста",
             address_.data(), address_.size(), ImGuiInputTextFlags_EnterReturnsTrue);
@@ -775,11 +774,13 @@ private:
     void drawHeader() {
         const float width = ImGui::GetContentRegionAvail().x;
         const bool profile = settings_.lanGuest || settings_.lan.has_value();
-        const float logo = std::min(218.f*scale_, width * .30f);
+        const float profileWidth = profile ? std::clamp(ImGui::CalcTextSize(players_.local().name.c_str()).x + 6*scale_,
+                                                        62*scale_, width*.24f) : 0.f;
+        const float logo = std::min({218.f*scale_, width*.30f, std::max(110.f*scale_, width-profileWidth-315*scale_)});
         if (!ImGui::BeginTable("header", profile ? 3 : 2, ImGuiTableFlags_NoPadOuterX)) return;
         ImGui::TableSetupColumn("Logo", ImGuiTableColumnFlags_WidthFixed, logo + 6*scale_);
         ImGui::TableSetupColumn("SH3", ImGuiTableColumnFlags_WidthStretch);
-        if (profile) ImGui::TableSetupColumn("Profile", ImGuiTableColumnFlags_WidthFixed, 86*scale_);
+        if (profile) ImGui::TableSetupColumn("Profile", ImGuiTableColumnFlags_WidthFixed, profileWidth);
         ImGui::TableNextColumn();
         graphics_.drawLogo(logo);
         ImGui::TextColored(muted, "%s", !paired_ ? "Диагностика SH3" :
