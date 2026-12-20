@@ -54,7 +54,8 @@ function Get-Decimal([string] $Value) {
 
 function Get-Patrols([IO.DirectoryInfo] $Directory) {
     $patrols = [ordered]@{}
-    foreach ($name in 'Patrols_0.cfg','Patrols.cfg') {
+    $priority = @{ prepared = 0; underway = 1; 'awaiting-results' = 2; returned = 3 }
+    foreach ($name in 'Patrols.cfg','Patrols_0.cfg') {
         $path = Join-Path $Directory.FullName $name
         try {
             $file = Get-Item -LiteralPath $path
@@ -66,7 +67,7 @@ function Get-Patrols([IO.DirectoryInfo] $Directory) {
             if ($key -notmatch '^PATROL \d+$') { continue }
             $fields = $sections[$key]
             $number = 0
-            if (![int]::TryParse($fields['PatrolNumber'], [ref] $number) -or $number -lt 0 -or $patrols.Contains([string]$number)) { continue }
+            if (![int]::TryParse($fields['PatrolNumber'], [ref] $number) -or $number -lt 0) { continue }
             $start = Get-GameDate $fields 'Start'
             if (!$start) { continue }
             $end = Get-GameDate $fields 'End'
@@ -75,9 +76,20 @@ function Get-Patrols([IO.DirectoryInfo] $Directory) {
             $ships = Get-Decimal $fields['ShipsSunkNb']
             $renown = Get-Decimal $fields['DeltaRenown']
             $finished = $returned -and $null -ne $tonnage -and $null -ne $ships -and $null -ne $renown
+            $state = if ($finished) { 'returned' } elseif ($returned) { 'awaiting-results' }
+                     elseif ($sections['INIT'] -and $sections['INIT']['Patrols'] -eq '0') { 'prepared' }
+                     else { 'underway' }
+            # The preparation file can repeat the patrol number with EndYear=0 after the return.
+            $previous = $patrols[[string]$number]
+            if ($previous -and $priority[$previous.state] -ge $priority[$state]) { continue }
             $counts = [ordered]@{}
+            $medals = [ordered]@{}
             if ($finished) {
                 foreach ($entry in ($fields.GetEnumerator() | Sort-Object Name)) {
+                    if ($entry.Name -like 'NbMedals*') {
+                        $count = Get-Decimal $entry.Value
+                        if ($count -gt 0) { $medals[$entry.Name] = $count }
+                    }
                     if ($entry.Name -notin 'ShipsSunkNb','WarShipsSunkNb','MerchantShipsSunkNb' -and
                         $entry.Name -match '(SunkNb|^SupplyShipNb$|^FuelTankerNb$|^CargoShipNb$|^TroopTransportNb$)') {
                         $count = 0
@@ -90,18 +102,23 @@ function Get-Patrols([IO.DirectoryInfo] $Directory) {
                 boat = $fields['SubName']
                 grid = $fields['PatrolArea']
                 startGmt = $start
-                state = if ($finished) { 'returned' } elseif ($returned) { 'awaiting-results' } else { 'underway' }
+                state = $state
                 source = $name
             }
             if ($finished) {
                 $record.endGmt = $end
                 $record.tonnage = $tonnage
+                $record.merchantTonnage = Get-Decimal $fields['MerchantTonnageSunk']
+                $record.warshipTonnage = Get-Decimal $fields['WarshipTonnageSunk']
                 $record.ships = $ships
                 $record.warships = Get-Decimal $fields['WarShipsSunkNb']
                 $record.merchantShips = Get-Decimal $fields['MerchantShipsSunkNb']
                 $record.shipsByType = $counts
                 $record.renownChange = $renown
                 $record.completedPatrol = $fields['CompletedPatrol']
+                $record.reachedGrid = $fields['ReachGridObjCompleted']
+                $record.patrolledGrid = $fields['PatrolGridObjCompleted']
+                $record.medalCounts = $medals
             }
             $patrols[[string]$number] = $record
         }

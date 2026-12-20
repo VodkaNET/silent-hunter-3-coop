@@ -274,7 +274,7 @@ void nativeDeparture(const fs::path& root) {
           "Host mission time and both intended boats must be emitted");
 
     const auto careerFolder = root / "native-career";
-    const auto careerSave = careerFolder / "0/1.psc";
+    const auto careerSave = careerFolder / "0/potopil5.psc";
     fs::create_directories(careerSave.parent_path());
     fs::copy_file(hostSave, careerSave);
     write(careerFolder / "Patrols_0.cfg", "[PATROL 000]\nPatrolArea=AL36\nSubName=U-45\n"
@@ -282,7 +282,7 @@ void nativeDeparture(const fs::path& root) {
     write(careerFolder / "Careers_0.cfg", "[CAREER 000]\nDeparturePointLong=0\nDeparturePointLat=0\n"
           "DeparturePointHeading=0\nForeTubes=2\nForeTube0=0\nForeTube1=-1\nAftTubes=1\nAftTubes0=3\n"
           "ForeResIntern=0\nForeResExtern=0\nForeResExtra=0\nAftResIntern=0\nAftResExtern=0\n");
-    write(careerSave.parent_path() / "crew_config_1.cfg", "[CREW_MEMBER_0]\nNrComp=0\nMedalsInx0=4\nMedalsInx1=-1\n"
+    write(careerSave.parent_path() / "crew_config_potopil5.cfg", "[CREW_MEMBER_0]\nNrComp=0\nMedalsInx0=4\nMedalsInx1=-1\n"
           "[CREW_MEMBER_1]\nNrComp=-1\nMedalsInx0=-1\n");
     write(game / "data/Menu/en_menu.txt", "46=Boat Series: %s|Departure: %s, heading %.0f\xb0|"
           "Patrol sector %s|Departing from: %s|Returning to: %s\n"

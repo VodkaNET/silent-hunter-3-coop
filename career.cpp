@@ -375,7 +375,7 @@ SavedLoadout readSavedLoadout(const std::filesystem::path& save) {
     if (complete) result.torpedoes = configured;
 
     const auto stem = save.stem().wstring();
-    if (stem.empty() || stem.find_first_not_of(L"0123456789") != std::wstring::npos) return result;
+    if (stem.empty()) return result;
     std::ifstream crewFile(save.parent_path() / (L"crew_config_" + stem + L".cfg"));
     if (!crewFile) return result;
     SavedLoadout::Crew crew;
