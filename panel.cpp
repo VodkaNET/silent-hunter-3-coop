@@ -41,6 +41,7 @@ constexpr UINT timerId = 1;
 constexpr int toggleHotkey = 1;
 constexpr UINT gameStepMessage = WM_APP + 12;
 constexpr UINT gameMapStopMessage = WM_APP + 13;
+constexpr UINT gameScoreMessage = WM_APP + 15;
 constexpr UINT gameTabMessage = WM_APP + 14;
 
 enum class Action { attach, toggle, mark, close };
@@ -67,6 +68,7 @@ struct View {
     bool pending = false;
     bool stopped = false;
     std::string careerFrame;
+    std::uint32_t peerAddress = 0;
 };
 
 class Controller {
@@ -232,6 +234,7 @@ private:
                 view_.live = session_.state();
                 if (link_) {
                     view_.link = link_->view();
+                    view_.peerAddress = link_->peerAddress();
                     view_.careerFrame = link_->careerFrame();
                 }
                 view_.pending = command_.has_value();
@@ -310,7 +313,7 @@ PanelSettings readSettings() {
         result.logs = result.shared / L"logs";
         std::filesystem::create_directories(result.shared);
     } else if (count != 1) {
-        throw std::runtime_error("Usage: sh3_sync_panel_v9 [--host SHARED_FOLDER | --guest SHARED_FOLDER]");
+        throw std::runtime_error("Usage: sh3_sync_panel_v10 [--host SHARED_FOLDER | --guest SHARED_FOLDER]");
     } else if (_wcsicmp(executable.filename().c_str(), L"SH3-LAN-Host.exe") == 0) {
         result.lan.emplace();
         result.lan->roomCode = sh3::newRoomCode();
@@ -485,7 +488,7 @@ public:
         if (!renderReady_) throw std::runtime_error("Could not initialize Dear ImGui.");
 
         if (paired_) {
-            input_.start(window, gameStepMessage, gameMapStopMessage, gameTabMessage, !guest_);
+            input_.start(window, gameStepMessage, gameMapStopMessage, gameTabMessage, gameScoreMessage, !guest_);
             overlay_.initialize(instance);
         } else {
             hotkeyReady_ = RegisterHotKey(window_, toggleHotkey, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_F8) != FALSE;
@@ -532,8 +535,8 @@ public:
             }
         }
         if (settings_.lan && !closing_) {
-            if (!career_) career_.emplace(settings_.profile.parent_path() / "career", guest_);
-            career_->update(view_.live, view_.careerFrame);
+            if (!career_) career_.emplace(settings_.profile.parent_path() / "career", *settings_.lan);
+            career_->update(view_.live, view_.careerFrame, view_.peerAddress);
             if (const auto output = career_->outgoing(); output != lastCareerFrame_) {
                 lastCareerFrame_ = output;
                 controller_->submitCareerFrame(output);
@@ -615,6 +618,10 @@ public:
         if (controller_ && paired_ && !guest_ && !closing_) controller_->submitStep(direction, fromHud);
     }
 
+    void gameScore(bool confirm) {
+        if (career_ && !closing_) career_->scoreShortcut(confirm);
+    }
+
     void gameTab(bool held) {
         tabHeld_ = held;
         updateNotice();
@@ -663,6 +670,7 @@ private:
         ImGui::SetNextItemWidth(-1);
         const bool enterCode = ImGui::InputTextWithHint("##code", "Код комнаты",
             roomCode_.data(), roomCode_.size(), ImGuiInputTextFlags_EnterReturnsTrue);
+        ImGui::TextWrapped("В доверенной комнате хост может отправить копию карьеры и миссию. Панель установит их автоматически, сохранив твои файлы.");
         if (ImGui::Button("Подключиться") || enterCode || (enterAddress && roomCode_[0])) {
             auto address = wide(address_.data());
             const auto code = sh3::parseRoomCode(wide(roomCode_.data()));
@@ -910,6 +918,7 @@ private:
         } else if (view_.link.preview) {
             content.caption = L"Выбрано ×" + std::to_wstring(view_.link.preview);
         }
+        if (career_ && (tabHeld_ || content.caption.empty())) career_->overlay(content, tabHeld_);
         overlay_.update(game, std::move(content));
     }
 
@@ -974,6 +983,7 @@ LRESULT CALLBACK panelProc(HWND window, UINT message, WPARAM wParam, LPARAM lPar
         case WM_HOTKEY: if (wParam == toggleHotkey) panel->shortcut(); return 0;
         case gameStepMessage: panel->gameStep(wParam ? 1 : -1, lParam != 0); return 0;
         case gameMapStopMessage: panel->gameMapStop(); return 0;
+        case gameScoreMessage: panel->gameScore(wParam != 0); return 0;
         case gameTabMessage: panel->gameTab(wParam != 0); return 0;
         case WM_DESTROY:
             KillTimer(window, timerId);

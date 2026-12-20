@@ -146,7 +146,7 @@ GameInput* GameInput::active_ = nullptr;
 
 GameInput::~GameInput() { stop(); }
 
-bool GameInput::start(HWND receiver, UINT message, UINT mapStopMessage, UINT tabMessage, bool host) {
+bool GameInput::start(HWND receiver, UINT message, UINT mapStopMessage, UINT tabMessage, UINT scoreMessage, bool host) {
     if (active_) {
         return false;
     }
@@ -154,6 +154,7 @@ bool GameInput::start(HWND receiver, UINT message, UINT mapStopMessage, UINT tab
     message_ = message;
     mapStopMessage_ = mapStopMessage;
     tabMessage_ = tabMessage;
+    scoreMessage_ = scoreMessage;
     host_ = host;
     active_ = this;
     const auto module = GetModuleHandleW(nullptr);
@@ -210,6 +211,19 @@ int GameInput::hudStepAt(HWND window, POINT position) const {
 }
 
 bool GameInput::handleKey(WPARAM message, const KBDLLHOOKSTRUCT& key) {
+    if (host_ && (key.vkCode == VK_F8 || key.vkCode == VK_F9)) {
+        auto& held = key.vkCode == VK_F8 ? captureHeld_ : acceptHeld_;
+        if (message == WM_KEYUP || message == WM_SYSKEYUP) {
+            const bool consumed = held;
+            held = false;
+            return consumed;
+        }
+        if (!held && message == WM_KEYDOWN && foregroundGame() &&
+            (GetAsyncKeyState(VK_CONTROL) & GetAsyncKeyState(VK_SHIFT) & 0x8000)) {
+            held = PostMessageW(receiver_, scoreMessage_, key.vkCode == VK_F9, 0) != FALSE;
+        }
+        return held;
+    }
     if (key.vkCode == VK_TAB) {
         if (message == WM_KEYUP || message == WM_SYSKEYUP) {
             if (tabHeld_) PostMessageW(receiver_, tabMessage_, FALSE, 0);

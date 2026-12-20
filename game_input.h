@@ -20,7 +20,7 @@ public:
     ~GameInput();
     GameInput(const GameInput&) = delete;
     GameInput& operator=(const GameInput&) = delete;
-    bool start(HWND receiver, UINT message, UINT mapStopMessage, UINT tabMessage, bool host);
+    bool start(HWND receiver, UINT message, UINT mapStopMessage, UINT tabMessage, UINT scoreMessage, bool host);
     void stop();
     void setGame(DWORD pid, bool enabled, bool mapBlocked);
     bool hasHud() const { return mouse_ && hud_.has_value(); }
@@ -40,6 +40,8 @@ private:
     UINT message_ = 0;
     UINT mapStopMessage_ = 0;
     UINT tabMessage_ = 0;
+    UINT scoreMessage_ = 0;
+    bool captureHeld_ = false, acceptHeld_ = false;
     DWORD pid_ = 0;
     bool host_ = false;
     bool enabled_ = false;

@@ -4,6 +4,7 @@
 #include "career.h"
 #include "live_session.h"
 #include "native_patrol.h"
+#include "patrol_share.h"
 #include "lan_score_image.h"
 
 #include <array>
@@ -11,6 +12,7 @@
 #include <future>
 
 class PanelGraphics;
+struct OverlayContent;
 
 namespace sh3::ui {
 
@@ -22,9 +24,11 @@ std::filesystem::path selectFile(HWND owner, FileMode mode, const std::filesyste
 
 class CareerPanel {
 public:
-    CareerPanel(std::filesystem::path directory, bool guest);
-    void update(const sh3::LiveState& live, const std::string& received);
+    CareerPanel(std::filesystem::path directory, const sh3::LanSettings& room);
+    void update(const sh3::LiveState& live, const std::string& received, std::uint32_t address);
     void draw(HWND window, const PanelGraphics& graphics);
+    void scoreShortcut(bool confirm);
+    void overlay(OverlayContent& content, bool tab) const;
     void drawMultiplayer(HWND window);
     bool ordinaryInvite() const { return nativePeer_ && nativePeer_->date.empty(); }
     std::string outgoing() const;
@@ -41,9 +45,18 @@ private:
         std::optional<sh3::career::Result> read(bool requireRenown) const;
     };
 
-    void importBoat(HWND window);
+    void importBoat(HWND window, bool share = false);
+    void loadBoat(const std::filesystem::path& source);
+    void startSharing();
+    void prepareMission();
+    void updateShare(bool offered);
+    void drawShare();
+    void resetShare();
     void selectNativeMode(bool career);
     void drawNative(HWND window, bool career);
+    void updateScores();
+    void saveScores(sh3::patrol::Exchange local);
+    void notify(std::wstring text, int seconds = 5);
     void drawNativeScores(HWND window, const sh3::patrol::Exchange& local);
     std::optional<sh3::patrol::Exchange> nativeExchange() const;
     void drawHost(HWND window, const PanelGraphics& graphics);
@@ -62,6 +75,18 @@ private:
     std::filesystem::path gamePath_;
     std::filesystem::path cfgPath_;
     bool guest_;
+    sh3::LanSettings room_;
+    std::unique_ptr<sh3::share::Publisher> publisher_;
+    bool sharing_ = false, peerInstalled_ = false, peerError_ = false;
+    std::string seedId_, transferId_, transferError_, shareText_;
+    std::filesystem::path seedRoot_;
+    int missionRevision_ = 0, transferRevision_ = 0;
+    sh3::share::Progress receivedPercent_{0};
+    std::future<std::string> download_;
+    std::chrono::steady_clock::time_point retryAt_{}, scanAt_{};
+    std::filesystem::file_time_type boatStamp_{};
+    std::string pendingPacket_;
+    std::wstring transferNotice_;
     bool german_ = false;
     bool fileError_ = false;
     bool editing_ = false;
@@ -90,6 +115,10 @@ private:
     std::filesystem::path scoreImageJournal_;
     std::future<sh3::patrol::ScoreImage> scoreReading_;
     std::optional<sh3::patrol::ScoreImage> scoreImage_;
+    std::wstring notice_;
+    std::string lastPatrolDate_, scoreDate_;
+    bool automaticCapture_ = false;
+    std::chrono::steady_clock::time_point noticeUntil_{}, nextCapture_{}, previewUntil_{};
     int scoreHostRow_ = -1;
     std::chrono::steady_clock::time_point nextReturnWrite_{};
     std::string nativeMessage_, lastNativeClock_, multiplayerId_;
