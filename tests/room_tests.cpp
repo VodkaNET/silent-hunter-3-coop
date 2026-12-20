@@ -104,6 +104,11 @@ int main() try {
     wait([&]{return host.view().roster.size() == 8 && links.back()->view().roster.size() == 8 &&
                      links.back()->view().roster.back().self && host.view().roster.back().profile &&
                      host.view().roster.back().profile->name == "Wolf8";}, "Vacant slot not reclaimed");
+    host.setCareerFrame("boat0", true);
+    Sleep(5500);
+    host.tick(*games[0]);
+    if (host.view().roster.size() != 8 || host.careerFrame().empty())
+        throw std::runtime_error("Loading pause lost prepared captains");
     std::cout << "Eight captains, profile relay, limit, synchronized speeds, disconnect and rejoin passed\n";
     return 0;
 } catch (const std::exception& e) {

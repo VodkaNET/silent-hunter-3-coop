@@ -300,7 +300,9 @@ void CareerPanel::updateLobby() {
     const bool match = sh3::share::lobbyMatches(cfgPath_, departurePacket_);
     lobbyGrid_ = match ? local->grid : std::string{};
     if (match) verifiedLobby_ = true;
-    if (guest_ || nativeInMission_ || state == sh3::patrol::State::applied) return;
+    // SH3 can keep the previous solo clock alive throughout the LAN lobby.
+    // Only the exact installed scenario for this revision may trigger auto-arming.
+    if (guest_ || state == sh3::patrol::State::applied) return;
     if (!match && autoWaiting_ && state == sh3::patrol::State::waiting) {
         nativeStartup_.cancel();
         autoAttempted_ = autoWaiting_ = false;
@@ -311,7 +313,6 @@ void CareerPanel::updateLobby() {
         state == sh3::patrol::State::waiting) return;
     try {
         armHost(*local, true);
-        notify(L"Миссия выбрана · жду готовности лодок");
     } catch (const std::exception& error) {
         nativeMessage_ = error.what();
         notify(L"Проверь подготовку лодок в панели");
@@ -362,6 +363,8 @@ void CareerPanel::update(const sh3::LiveState& live, const std::string& received
     if (nativeState.state == sh3::patrol::State::waiting &&
         (changed || fleet_.empty() || !nativePeer_ || (guest_ ? !nativePeer_->armed || !nativePeer_->installed || !nativeStartup_.armedFor(*nativePeer_)
                                  : !installedGuest_))) {
+        logPatrol(changed ? "cancel roster_or_equipment_changed" : fleet_.empty() ? "cancel incomplete_fleet" :
+                  !nativePeer_ ? "cancel missing_peer" : "cancel mission_not_armed");
         nativeStartup_.cancel();
         nativeState = nativeStartup_.status();
         nativeMessage_ = "Подготовка профилей остановлена. Хост может запустить её снова.";
@@ -372,7 +375,7 @@ void CareerPanel::update(const sh3::LiveState& live, const std::string& received
         try {
             const bool waitingForFiles = sharing_ && (!nativePeer_ || seedId_ != nativePeer_->id ||
                 missionRevision_ != nativePeer_->revision);
-            const auto pid = nativeInMission_ || waitingForFiles || fleet_.empty() ? 0 : nativePid_;
+            const auto pid = (nativeInMission_ && !sharing_) || waitingForFiles || fleet_.empty() ? 0 : nativePid_;
             if (nativeStartup_.followHost(pid, cfgPath_, directory_.parent_path() / "logs", nativePeer_, nativeBoat_, fleet_, localSlot_, departurePacket_)) {
                 freezeFleet();
                 nativeState = nativeStartup_.status();
@@ -382,8 +385,11 @@ void CareerPanel::update(const sh3::LiveState& live, const std::string& received
             nativeMessage_ = error.what();
         }
     }
+    if (nativeState.state == sh3::patrol::State::waiting ||
+        (!lobbyGrid_.empty() && nativeState.state != sh3::patrol::State::applied))
+        nativeInMission_ = false;
     if (nativeState.state == sh3::patrol::State::waiting && nativeStartup_.peerReady() && !readyNotice_) {
-        notify(guest_ ? L"Лодка готова · жду старта" : L"Все панели готовы · можно начинать");
+        logPatrol("profiles_ready clock=" + nativeDate_);
         readyNotice_ = true;
     }
     if (nativeState.state != sh3::patrol::State::waiting) readyNotice_ = false;
@@ -1370,6 +1376,10 @@ void CareerPanel::overlay(OverlayContent& content, bool tab) const {
         if (!tab && !transferNotice_.empty()) {
             content.caption = transferNotice_;
             if (download_.valid()) content.caption += L" " + std::to_wstring(receivedPercent_.load()) + L"%";
+        } else if (!tab && preparing()) {
+            if (nativeStartup_.peerReady())
+                content.caption = guest_ ? L"Лодка готова · жду старта" : L"Все панели готовы · можно начинать";
+            else content.caption = guest_ ? L"Жду подтверждения хоста" : L"Миссия выбрана · жду готовности лодок";
         } else if (!tab && now < noticeUntil_) content.caption = notice_;
         return;
     }

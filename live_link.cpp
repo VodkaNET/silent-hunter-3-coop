@@ -191,7 +191,7 @@ void LiveLink::receiveLan() {
     };
     if (host) {
         for (auto it = peers_.begin(); it != peers_.end();) {
-            if (now - std::max(it->joined, it->updated) < 2200ms) { ++it; continue; }
+            if (now - std::max(it->joined, it->updated) < rosterLifetime()) { ++it; continue; }
             order_.erase(std::find(order_.begin(), order_.end(), it->frame.sender));
             it = peers_.erase(it);
             dirty_ = membershipChanged_ = true;
@@ -310,7 +310,7 @@ std::optional<LiveLink::Frame> LiveLink::groupFrame(Clock::time_point now) {
 void LiveLink::updateRoster() {
     const auto now = Clock::now();
     const bool host = role_ == LinkRole::host;
-    view_.connected = host ? !peers_.empty() : lastPeerUpdate_ != Clock::time_point{} && now - lastPeerUpdate_ < 2200ms;
+    view_.connected = host ? !peers_.empty() : lastPeerUpdate_ != Clock::time_point{} && now - lastPeerUpdate_ < rosterLifetime();
     view_.roster.clear();
     if (!view_.connected) {
         view_.player.reset();
@@ -324,21 +324,23 @@ void LiveLink::updateRoster() {
             view_.roster.push_back({id, true, 0, localProfile_, {}});
         } else if (auto peer = findPeer(id)) {
             view_.roster.push_back({id, false, host ? peer->endpoint.ip : 0, peer->profiles.remote(),
-                                    now - peer->received <= 2200ms ? peer->career : std::string{}});
+                                    now - peer->received <= rosterLifetime() ? peer->career : std::string{}});
             const auto frame = peer->profiles.next(own_.sender, now);
             if (!frame.empty()) lan_->send(frame, peer->endpoint);
         }
     }
 }
 
-void LiveLink::setCareerFrame(std::string frame) {
+void LiveLink::setCareerFrame(std::string frame, bool preparing) {
+    if (preparingProfiles_ && !preparing) loadingUntil_ = Clock::now() + std::chrono::seconds(10);
+    preparingProfiles_ = preparing;
     if (frame.size() > maxCareerFrameSize || frame == careerOutput_) return;
     careerOutput_ = std::move(frame);
     lastCareerSent_ = {};
 }
 
 std::string LiveLink::careerFrame() const {
-    if (!view_.connected || peers_.empty() || Clock::now() - peers_.front().received > 2200ms) return {};
+    if (!view_.connected || peers_.empty() || Clock::now() - peers_.front().received > rosterLifetime()) return {};
     return peers_.front().career;
 }
 

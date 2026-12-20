@@ -78,13 +78,20 @@ public:
     void stopForMap(LiveSession& session);
     void setHostOptions(HostOptions options);
     void setPlayer(const PlayerProfile& player);
-    void setCareerFrame(std::string frame);
+    void setCareerFrame(std::string frame, bool preparing = false);
     std::string careerFrame() const;
     void disconnect(LiveSession& session);
 
 private:
     enum Phase { waiting, ready, preparingMap, mapReady, offered, armed, committed, confirmed, running };
     using Clock = std::chrono::steady_clock;
+    bool preparingProfiles_ = false;
+    Clock::time_point loadingUntil_{};
+    std::chrono::milliseconds rosterLifetime() const {
+        // Keep slot identities across the loading pause. Speed synchronization
+        // still checks the freshness of each game frame separately.
+        return std::chrono::milliseconds(preparingProfiles_ || Clock::now() < loadingUntil_ ? 12000 : 2200);
+    }
     struct Frame {
         std::uint64_t sender = 0;
         std::uint64_t recipient = 0;

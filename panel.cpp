@@ -147,10 +147,10 @@ public:
         changed_.notify_one();
     }
 
-    void submitCareerFrame(std::string frame) {
+    void submitCareerFrame(std::string frame, bool preparing) {
         {
             std::lock_guard lock(mutex_);
-            career_ = std::move(frame);
+            career_.emplace(std::move(frame), preparing);
         }
         changed_.notify_one();
     }
@@ -173,7 +173,7 @@ private:
         for (;;) {
             std::optional<Command> command;
             std::optional<sh3::HostOptions> options;
-            std::optional<std::string> career;
+            std::optional<std::pair<std::string, bool>> career;
             std::optional<sh3::PlayerProfile> player;
             std::vector<std::pair<int, bool>> steps;
             bool mapStop = false;
@@ -198,7 +198,7 @@ private:
             bool stopped = false;
             try {
                 if (player && link_) link_->setPlayer(*player);
-                if (career && link_) link_->setCareerFrame(std::move(*career));
+                if (career && link_) link_->setCareerFrame(std::move(career->first), career->second);
                 if (options && link_) {
                     link_->setHostOptions(*options);
                 }
@@ -264,7 +264,7 @@ private:
     View view_;
     std::optional<Command> command_;
     std::optional<sh3::HostOptions> options_;
-    std::optional<std::string> career_;
+    std::optional<std::pair<std::string, bool>> career_;
     std::optional<sh3::PlayerProfile> player_;
     std::vector<std::pair<int, bool>> steps_;
     bool mapStop_ = false;
@@ -562,9 +562,11 @@ public:
             career_->update(view_.live, view_.careerFrame, view_.link.roster);
             discord_->update(discordEnabled_, view_.live.pid, career_->inMission(),
                              career_->patrolGrid(), view_.link.roster.size());
-            if (const auto output = career_->outgoing(); output != lastCareerFrame_) {
+            const bool preparing = career_->preparing();
+            if (const auto output = career_->outgoing(); output != lastCareerFrame_ || preparing != lastPreparing_) {
+                lastPreparing_ = preparing;
                 lastCareerFrame_ = output;
-                controller_->submitCareerFrame(output);
+                controller_->submitCareerFrame(output, preparing);
             }
         }
         if (paired_) {
@@ -1051,6 +1053,7 @@ private:
     std::array<char, 961> note_{};
     View view_;
     std::optional<CareerPanel> career_;
+    bool lastPreparing_ = false;
     std::string lastCareerFrame_;
     std::optional<bool> multiplayerInviteShown_;
 };

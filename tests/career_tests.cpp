@@ -10,6 +10,7 @@
 #include "game_exit.h"
 #include "native_patrol.h"
 #include "patrol_share.h"
+#include "game_overlay.h"
 
 #include <chrono>
 #include <cmath>
@@ -956,12 +957,18 @@ struct CareerPanelFixture {
                              nullptr, nullptr, &startup, &process) != FALSE, "Test process");
         sh3::Handle gameHandle(process.hProcess), thread(process.hThread);
         live.pid = process.dwProcessId;
+        live.missionTime = "1943-06-30T22:04:00Z"; // Stale solo clock in the LAN lobby.
         write(host.cfgPath_ / "themap.map", "ordinary mission");
         host.nextMapRead_ = {};
         step();
         check(host.patrolGrid().empty() && !host.autoAttempted_, "Unrelated lobby armed");
         for (auto panel : {&host, &guest}) write(panel->cfgPath_ / "themap.map", map.c_str());
         wait([&]{return host.nativeStartup_.peerReady() && guest.nativeStartup_.peerReady();}, "Not armed");
+        OverlayContent notice;
+        host.noticeUntil_ = {};
+        host.overlay(notice, false);
+        check(notice.caption.find(L"Все панели готовы") == 0, "Missing lobby notice before loading");
+        check(!host.inMission() && !guest.inMission(), "Stale solo clock mistaken for gameplay");
         check(host.patrolGrid() == "BD39" && guest.patrolGrid() == "BD39", "Missing Discord grid before apply");
         for (auto panel : {&host, &guest}) {
             for (auto file : {"PlayerSettings.cfg", "PlayerSettings0.cfg", "PlayerSettings1.cfg"})

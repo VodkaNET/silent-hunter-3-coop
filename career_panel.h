@@ -29,6 +29,7 @@ class CareerPanel {
 public:
     CareerPanel(std::filesystem::path directory, const sh3::LanSettings& room);
     void update(const sh3::LiveState& live, const std::string& received, const sh3::Roster& room);
+    bool preparing() const { return nativeStartup_.status().state == sh3::patrol::State::waiting; }
     bool inMission() const { return nativeInMission_; }
     std::string patrolGrid() const {
         if (nativeReturn_ || (verifiedLobby_ && lobbyGrid_.empty())) return {};
