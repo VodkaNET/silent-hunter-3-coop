@@ -3,6 +3,8 @@
 #include "live_link.h"
 
 #include <sstream>
+#include <algorithm>
+#include <bcrypt.h>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -80,7 +82,9 @@ LiveLink::LiveLink(const std::filesystem::path& directory, LinkRole role, MapCom
 LiveLink::LiveLink(const LanSettings& settings, MapCommand mapCommand, ForegroundCheck foregroundCheck)
     : role_(settings.host() ? LinkRole::host : LinkRole::guest), mapCommand_(mapCommand),
       foregroundCheck_(foregroundCheck), lan_(std::in_place, settings) {
-    own_.sender = instanceId();
+    if (BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(&own_.sender), sizeof(own_.sender),
+                        BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0 || !own_.sender) throw std::runtime_error("LAN session ID");
+    order_.push_back(own_.sender);
 }
 
 std::int64_t LiveLink::utcMilliseconds() {
@@ -125,6 +129,12 @@ std::optional<LiveLink::Frame> LiveLink::parseFrame(const std::string& data) {
         return {};
     }
     frame.phase = static_cast<Phase>(phase);
+    while (!(inputFrame >> std::ws).eof()) {
+        std::uint64_t id;
+        if (!(inputFrame >> id) || !id || frame.order.size() >= maxCaptains ||
+            std::find(frame.order.begin(), frame.order.end(), id) != frame.order.end()) return {};
+        frame.order.push_back(id);
+    }
     return frame;
 }
 
@@ -133,7 +143,6 @@ void LiveLink::observeFrame(const std::string& data) {
         if (!lastPeerFrame_ || lastPeerFrame_->sender != frame->sender) {
             lastPeerFrame_ = frame;
             lastPeerUpdate_ = {};
-            profiles_.connect(frame->sender);
         } else if (frame->sequence > lastPeerFrame_->sequence) {
             lastPeerFrame_ = frame;
             lastPeerUpdate_ = Clock::now();
@@ -143,15 +152,8 @@ void LiveLink::observeFrame(const std::string& data) {
 
 std::optional<LiveLink::Frame> LiveLink::readPeer() {
     if (lan_) {
-        for (const auto& data : lan_->receive()) {
-            if (data.compare(0, careerFrameType.size(), careerFrameType) == 0) {
-                receiveCareerFrame(data);
-            } else if (data.compare(0, profileFrameType.size(), profileFrameType) == 0) {
-                profiles_.receive(data, own_.sender);
-            } else {
-                observeFrame(data);
-            }
-        }
+        receiveLan();
+        if (role_ == LinkRole::host) return groupFrame(Clock::now());
     } else if (const auto data = readPeerFile()) {
         observeFrame(*data);
     }
@@ -165,6 +167,170 @@ std::optional<LiveLink::Frame> LiveLink::readPeer() {
     return {};
 }
 
+void LiveLink::setPlayer(const PlayerProfile& player) {
+    localProfile_ = std::make_shared<const PlayerProfile>(player);
+    for (auto& peer : peers_) peer.profiles.setLocal(player);
+}
+
+LiveLink::Peer* LiveLink::findPeer(std::uint64_t id) {
+    for (auto& peer : peers_) if (peer.frame.sender == id) return &peer;
+    return nullptr;
+}
+
+void LiveLink::receiveLan() {
+    const auto now = Clock::now();
+    const bool host = role_ == LinkRole::host;
+    const auto add = [&](std::uint64_t id, Endpoint endpoint) -> Peer& {
+        auto& peer = peers_.emplace_back();
+        peer.endpoint = endpoint;
+        peer.frame.sender = id;
+        peer.joined = now;
+        peer.profiles.connect(id);
+        if (localProfile_) peer.profiles.setLocal(*localProfile_);
+        return peer;
+    };
+    if (host) {
+        for (auto it = peers_.begin(); it != peers_.end();) {
+            if (now - std::max(it->joined, it->updated) < 2200ms) { ++it; continue; }
+            order_.erase(std::find(order_.begin(), order_.end(), it->frame.sender));
+            it = peers_.erase(it);
+            dirty_ = membershipChanged_ = true;
+        }
+    }
+    for (const auto& packet : lan_->receive()) {
+        const auto& data = packet.body;
+        if (data.rfind("full ", 0) == 0) {
+            if (!host && data == "full " + std::to_string(own_.sender)) fullUntil_ = now + 1s;
+            continue;
+        }
+        if (data.compare(0, lanFrameType.size(), lanFrameType) == 0) {
+            const auto frame = parseFrame(data);
+            if (!frame || frame->sender == own_.sender) continue;
+            if (host) {
+                if (!frame->order.empty() || (frame->recipient && frame->recipient != own_.sender)) continue;
+                auto peer = findPeer(frame->sender);
+                if (!peer) {
+                    if (std::any_of(peers_.begin(), peers_.end(), [&](auto& p){return p.endpoint == packet.from;})) continue;
+                    if (order_.size() == maxCaptains) {
+                        lan_->send("full " + std::to_string(frame->sender), packet.from);
+                        continue;
+                    }
+                    peer = &add(frame->sender, packet.from);
+                    order_.push_back(frame->sender);
+                    dirty_ = membershipChanged_ = true;
+                }
+                if (!(peer->endpoint == packet.from) || frame->sequence <= peer->frame.sequence) continue;
+                if (peer->frame.sequence) peer->updated = now;
+                peer->frame = *frame;
+            } else {
+                if (frame->order.empty() || frame->order.front() != frame->sender ||
+                    std::find(frame->order.begin(), frame->order.end(), own_.sender) == frame->order.end() ||
+                    (frame->recipient && frame->recipient != own_.sender) ||
+                    (lastPeerFrame_ && lastPeerFrame_->sender == frame->sender &&
+                     frame->sequence <= lastPeerFrame_->sequence)) continue;
+                if (order_ != frame->order) {
+                    order_ = frame->order;
+                    auto old = std::move(peers_);
+                    peers_.clear();
+                    for (auto id : order_) {
+                        if (id == own_.sender) continue;
+                        const auto it = std::find_if(old.begin(), old.end(), [&](auto& p){return p.frame.sender == id;});
+                        if (it != old.end()) peers_.push_back(std::move(*it));
+                        else add(id, packet.from);
+                    }
+                    membershipChanged_ = true;
+                }
+                fullUntil_ = {};
+                observeFrame(data);
+            }
+            continue;
+        }
+        std::istringstream input(data);
+        std::string type;
+        std::uint64_t sender, value;
+        if (!(input >> type >> sender >> value)) continue;
+        auto peer = findPeer(sender);
+        if (!peer || !(peer->endpoint == packet.from)) continue;
+        if (type == profileFrameType) {
+            if (value == own_.sender) peer->profiles.receive(data, own_.sender);
+            else if (host && value != sender) {
+                if (auto receiver = findPeer(value)) lan_->send(data, receiver->endpoint);
+            }
+        } else if (type == careerFrameType && value > peer->careerSequence) {
+            std::string body;
+            std::getline(input >> std::ws, body);
+            if (body.empty() || body.size() > maxCareerFrameSize) continue;
+            peer->received = now;
+            peer->careerSequence = value;
+            peer->career = std::move(body);
+            if (host) broadcast(data, sender);
+        }
+    }
+}
+
+// Reduce only at the host. A transition is as far along as the slowest guest.
+// Never combine acknowledgements from different starts or different multipliers.
+std::optional<LiveLink::Frame> LiveLink::groupFrame(Clock::time_point now) {
+    if (peers_.empty()) return {};
+    const auto timeout = (own_.phase < running && highScale(own_.base)) ||
+                         (highScale(own_.target) && own_.phase >= offered)
+                         ? fastHeartbeatLifetime : heartbeatLifetime;
+    auto group = peers_.front().frame;
+    lastPeerUpdate_ = now;
+    bool allNormal = true;
+    const auto matches = [&](const Frame& f) {
+        return f.recipient == own_.sender && f.start == own_.start &&
+               f.base == own_.base && f.target == own_.target;
+    };
+    for (auto& peer : peers_) {
+        const auto& f = peer.frame;
+        if (peer.updated == Clock::time_point{} || now - peer.updated > timeout) return {};
+        lastPeerUpdate_ = std::min(lastPeerUpdate_, peer.updated);
+        allNormal = allNormal && f.normal;
+        if (own_.phase < preparingMap) continue;
+        if (!matches(f)) {
+            if (!atPreviousRun(f) && !(own_.base == 1 && f.phase == ready) &&
+                !(own_.target == 1 && f.phase < preparingMap)) return {};
+            group = f;
+        } else if (matches(group) && f.phase < group.phase) group = f;
+        if (own_.phase == offered && matches(f) && f.phase == armed && peer.delayStart != f.start) {
+            const auto rtt = tickMilliseconds(peer.updated) - f.offerEcho;
+            if (f.offerEcho < tickMilliseconds(deadline_ - startLead) || rtt < 0 || rtt > maxRoundTrip.count()) return {};
+            peer.delay = std::chrono::milliseconds(rtt / 2);
+            peer.delayStart = f.start;
+        }
+    }
+    group.sender = peers_.front().frame.sender;
+    group.normal = allNormal;
+    if (own_.phase < preparingMap) group.phase = std::all_of(peers_.begin(), peers_.end(),
+        [](const Peer& p) { return p.frame.phase == ready; }) ? ready : waiting;
+    return group;
+}
+
+void LiveLink::updateRoster() {
+    const auto now = Clock::now();
+    const bool host = role_ == LinkRole::host;
+    view_.connected = host ? !peers_.empty() : lastPeerUpdate_ != Clock::time_point{} && now - lastPeerUpdate_ < 2200ms;
+    view_.roster.clear();
+    if (!view_.connected) {
+        view_.player.reset();
+        view_.roster.push_back({own_.sender, true, 0, localProfile_, {}});
+        if (!host && now < fullUntil_) view_.message = L"Комната заполнена · 8 / 8";
+        return;
+    }
+    view_.player = peers_.front().profiles.remote();
+    for (auto id : order_) {
+        if (id == own_.sender) {
+            view_.roster.push_back({id, true, 0, localProfile_, {}});
+        } else if (auto peer = findPeer(id)) {
+            view_.roster.push_back({id, false, host ? peer->endpoint.ip : 0, peer->profiles.remote(),
+                                    now - peer->received <= 2200ms ? peer->career : std::string{}});
+            const auto frame = peer->profiles.next(own_.sender, now);
+            if (!frame.empty()) lan_->send(frame, peer->endpoint);
+        }
+    }
+}
+
 void LiveLink::setCareerFrame(std::string frame) {
     if (frame.size() > maxCareerFrameSize || frame == careerOutput_) return;
     careerOutput_ = std::move(frame);
@@ -172,52 +338,49 @@ void LiveLink::setCareerFrame(std::string frame) {
 }
 
 std::string LiveLink::careerFrame() const {
-    if (Clock::now() - lastCareerReceived_ > 2200ms ||
-        !lastPeerFrame_ || lastPeerFrame_->sender != careerSender_) return {};
-    return careerInput_;
+    if (!view_.connected || peers_.empty() || Clock::now() - peers_.front().received > 2200ms) return {};
+    return peers_.front().career;
 }
 
-void LiveLink::receiveCareerFrame(const std::string& data) {
-    auto input = std::istringstream(data);
-    std::string type, body;
-    std::uint64_t sender = 0, sequence = 0;
-    if (!(input >> type >> sender >> sequence) || type != careerFrameType || !sequence ||
-        !lastPeerFrame_ || lastPeerFrame_->sender != sender ||
-        (sender == careerSender_ && sequence <= careerReceiveSequence_)) return;
-    std::getline(input >> std::ws, body);
-    if (body.empty() || body.size() > maxCareerFrameSize) return;
-    careerSender_ = sender;
-    careerReceiveSequence_ = sequence;
-    careerInput_ = std::move(body);
-    lastCareerReceived_ = Clock::now();
+void LiveLink::broadcast(const std::string& data, std::uint64_t except) {
+    if (role_ == LinkRole::guest) lan_->send(data);
+    else for (const auto& peer : peers_) if (peer.frame.sender != except) lan_->send(data, peer.endpoint);
 }
 
 void LiveLink::publishCareerFrame() {
     const auto now = Clock::now();
-    if (!lan_ || !lan_->canSend() || careerOutput_.empty() || now - lastCareerSent_ < 250ms) return;
+    if (!lan_ || (role_ == LinkRole::host && peers_.empty()) || careerOutput_.empty() || now - lastCareerSent_ < 250ms) return;
     const auto packet = std::string(careerFrameType) + ' ' + std::to_string(own_.sender) + ' ' +
                         std::to_string(++careerSendSequence_) + ' ' + careerOutput_;
-    lan_->send(packet);
+    broadcast(packet);
     lastCareerSent_ = now;
 }
 
 void LiveLink::publish() {
     const auto steady = Clock::now();
     const auto interval = highScale(own_.target) || (own_.phase < running && highScale(own_.base)) ? 90ms : 180ms;
-    if ((!dirty_ && steady - lastSent_ < interval) || (lan_ && !lan_->canSend())) {
+    if ((!dirty_ && steady - lastSent_ < interval) || (lan_ && (role_ == LinkRole::host && peers_.empty()))) {
         return;
     }
-    const auto lead = own_.phase == offered || own_.phase == committed
-                    ? std::chrono::duration_cast<std::chrono::milliseconds>(deadline_ - steady) -
-                      estimatedPathDelay_
-                    : 0ms;
-    std::ostringstream data;
-    data << lanFrameType << ' ' << own_.sender << ' ' << own_.recipient << ' ' << ++own_.sequence << ' '
-         << own_.start << ' ' << static_cast<int>(own_.phase) << ' ' << tickMilliseconds(steady) << ' '
-         << own_.offerEcho << ' ' << lead.count() << ' ' << own_.target << ' ' << own_.base << ' ' << own_.normal
-         << ' ' << (role_ == LinkRole::host && hostOptions_.allowFastMap ? 1 : 0) << '\n';
-    const auto bytes = data.str();
-    writeFailed_ = !(lan_ ? lan_->send(bytes) : writePeerFile(bytes));
+    ++own_.sequence;
+    const auto send = [&](const Peer* peer) {
+        const auto lead = own_.phase == offered || own_.phase == committed
+            ? std::chrono::duration_cast<std::chrono::milliseconds>(deadline_ - steady) -
+              (peer && own_.phase == committed ? peer->delay : estimatedPathDelay_) : 0ms;
+        std::ostringstream data;
+        const auto recipient = peer && own_.recipient ? peer->frame.sender : own_.recipient;
+        data << lanFrameType << ' ' << own_.sender << ' ' << recipient << ' ' << own_.sequence << ' '
+             << own_.start << ' ' << static_cast<int>(own_.phase) << ' ' << tickMilliseconds(steady) << ' '
+             << own_.offerEcho << ' ' << lead.count() << ' ' << own_.target << ' ' << own_.base << ' ' << own_.normal
+             << ' ' << (role_ == LinkRole::host && hostOptions_.allowFastMap ? 1 : 0);
+        if (peer) for (auto id : order_) data << ' ' << id;
+        data << '\n';
+        return lan_ ? lan_->send(data.str(), peer ? peer->endpoint : Endpoint{}) : writePeerFile(data.str());
+    };
+    writeFailed_ = false;
+    if (lan_ && role_ == LinkRole::host) {
+        for (const auto& peer : peers_) if (!send(&peer)) writeFailed_ = true;
+    } else writeFailed_ = !send(nullptr);
     if (!writeFailed_) {
         dirty_ = false;
         lastSent_ = steady;
@@ -526,7 +689,7 @@ void LiveLink::advance(LiveSession& session, const std::optional<Frame>& peer, C
         return;
     }
     if (own_.phase == running && own_.target == 1) {
-        if (session.atScale(1) && (peer->phase < preparingMap ||
+        if (session.atScale(1) && peer->normal && (peer->phase < preparingMap ||
                                   (paired && peer->phase == running && peer->normal))) {
             reset(session, "sync_normal_confirmed");
         } else if (now >= deadline_ + applyGrace) {
@@ -585,12 +748,13 @@ void LiveLink::advance(LiveSession& session, const std::optional<Frame>& peer, C
         } else if (paired && peer->phase == armed) {
             const auto sent = tickMilliseconds(deadline_ - startLead);
             const auto received = tickMilliseconds(now);
-            if (peer->offerEcho < sent || peer->offerEcho > received ||
-                received - peer->offerEcho > maxRoundTrip.count()) {
+            // LAN delays are measured separately in groupFrame at the first ack per guest.
+            if (!lan_ && (peer->offerEcho < sent || peer->offerEcho > received ||
+                received - peer->offerEcho > maxRoundTrip.count())) {
                 reset(session, "sync_start_timing_unavailable");
                 return;
             }
-            estimatedPathDelay_ = std::chrono::milliseconds((received - peer->offerEcho) / 2);
+            if (!lan_) estimatedPathDelay_ = std::chrono::milliseconds((received - peer->offerEcho) / 2);
             setPhase(committed);
             event(session, "sync_host_committed");
         }
@@ -655,17 +819,17 @@ void LiveLink::updateView(const LiveState& local, const std::optional<Frame>& pe
     if (writeFailed_) {
         view_.message = lan_ ? L"Не удаётся отправить состояние по LAN." : L"Общая папка недоступна для записи.";
     } else if (mapStopPending_) {
-        view_.message = L"Карта: обе игры переходят к ×1.";
+        view_.message = L"Карта: все игры переходят к ×1.";
     } else if (view_.mapReadyToEdit) {
         view_.message = L"Карта: ×1. Повторите действие.";
     } else if (queuedScale_) {
         view_.message = L"Выбрано ×" + std::to_wstring(queuedScale_) + L". Ожидание конца ввода.";
     } else if (own_.phase == running) {
-        view_.message = peer && peer->phase == running ? L"Обе панели отправили ×" + std::to_wstring(own_.target) + L"." :
-                        L"Ожидание запуска второго клиента…";
+        view_.message = peer && peer->phase == running ? L"Все панели отправили ×" + std::to_wstring(own_.target) + L"." :
+                        L"Ожидание запуска остальных игроков…";
     } else if (own_.phase == preparingMap || own_.phase == mapReady) {
         view_.message = mapKeySent_ == Clock::time_point{} ? L"Для перехода на карту держите SH3 в фокусе." :
-                        L"Ожидание штатного разрешения ×" + std::to_wstring(own_.target) + L" у обеих игр.";
+                        L"Ожидание штатного разрешения ×" + std::to_wstring(own_.target) + L" у всех игр.";
     } else if (view_.inProgress) {
         view_.message = L"Согласование общего старта…";
     } else if (!peer) {
@@ -675,17 +839,19 @@ void LiveLink::updateView(const LiveState& local, const std::optional<Frame>& pe
             view_.message = guest ? L"Ожидание панели хоста…" : L"Ожидание панели гостя…";
         }
     } else if (!local.canEnable || peer->phase != ready) {
-        view_.message = guest ? L"Обе игры должны быть в миссии на ×1." :
-                        L"Гость подключён. Ожидание ×1 в обеих играх.";
+        view_.message = guest ? L"Все игры должны быть в миссии на ×1." :
+                        L"Ожидание ×1 во всех играх.";
     } else {
-        view_.message = guest ? L"Готово. Управление у хоста." : L"Обе игры готовы к синхронному запуску.";
+        view_.message = guest ? L"Готово. Управление у хоста." : L"Все игры готовы к синхронному запуску.";
     }
 }
 
 void LiveLink::tick(LiveSession& session) {
     const auto peer = readPeer();
     const auto now = Clock::now();
-    if (watch_.stalled(session.state(), now)) {
+    if (std::exchange(membershipChanged_, false) && (own_.phase >= preparingMap || queuedScale_)) {
+        reset(session, "sync_roster_changed");
+    } else if (watch_.stalled(session.state(), now)) {
         const auto& time = session.state().missionTime;
         session.recordEvent("clock_watch", "threshold_ms=1000 target=" + std::to_string(session.state().target));
         reset(session, time.empty() ? "sync_clock_missing" : "sync_clock_stalled");
@@ -716,13 +882,7 @@ void LiveLink::tick(LiveSession& session) {
     publish();
     updateView(session.state(), peer);
     publishCareerFrame();
-    view_.connected = lan_ && lastPeerFrame_ && lastPeerUpdate_ != Clock::time_point{} &&
-                      now - lastPeerUpdate_ < 2200ms;
-    view_.player = view_.connected ? profiles_.remote() : nullptr;
-    if (view_.connected && lan_->canSend()) {
-        auto frame = profiles_.next(own_.sender, now);
-        if (!frame.empty()) lan_->send(frame);
-    }
+    if (lan_) updateRoster();
 }
 
 } // namespace sh3

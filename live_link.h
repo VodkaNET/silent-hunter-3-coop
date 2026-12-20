@@ -46,6 +46,7 @@ struct HostOptions {
 };
 
 struct LinkView {
+    Roster roster;
     bool connected = false;
     std::shared_ptr<const PlayerProfile> player;
     bool canStart = false;
@@ -76,9 +77,8 @@ public:
     void step(LiveSession& session, int direction, bool fromHud);
     void stopForMap(LiveSession& session);
     void setHostOptions(HostOptions options);
-    void setPlayer(const PlayerProfile& player) { profiles_.setLocal(player); }
+    void setPlayer(const PlayerProfile& player);
     void setCareerFrame(std::string frame);
-    std::uint32_t peerAddress() const { return lan_ ? lan_->peerAddress() : 0; }
     std::string careerFrame() const;
     void disconnect(LiveSession& session);
 
@@ -98,8 +98,25 @@ private:
         int base = 0;
         int normal = 0;
         int fastMap = 0;
+        std::vector<std::uint64_t> order;
     };
 
+    struct Peer {
+        Endpoint endpoint{};
+        Frame frame{};
+        Clock::time_point updated{}, joined{};
+        std::chrono::milliseconds delay{};
+        std::int64_t delayStart = 0;
+        ProfileExchange profiles;
+        std::uint64_t careerSequence = 0;
+        Clock::time_point received{};
+        std::string career;
+    };
+    Peer* findPeer(std::uint64_t id);
+    void receiveLan();
+    void updateRoster();
+    std::optional<Frame> groupFrame(Clock::time_point now);
+    void broadcast(const std::string& data, std::uint64_t except = 0);
     static std::int64_t utcMilliseconds();
     static std::int64_t tickMilliseconds(Clock::time_point now);
     static std::optional<Frame> parseFrame(const std::string& data);
@@ -108,7 +125,6 @@ private:
     void observeFrame(const std::string& data);
     std::optional<Frame> readPeer();
     void publish();
-    void receiveCareerFrame(const std::string& data);
     void publishCareerFrame();
     void setPhase(Phase phase);
     void advance(LiveSession& session, const std::optional<Frame>& peer, Clock::time_point now);
@@ -134,7 +150,11 @@ private:
     std::optional<Handle> slot_;
     std::optional<LanTransport> lan_;
     Frame own_;
-    ProfileExchange profiles_;
+    std::vector<Peer> peers_;
+    std::vector<std::uint64_t> order_;
+    std::shared_ptr<const PlayerProfile> localProfile_;
+    Clock::time_point fullUntil_{};
+    bool membershipChanged_ = false;
     std::uint64_t lastMapSender_ = 0;
     std::int64_t lastMapStart_ = 0;
     LinkView view_;
@@ -157,9 +177,9 @@ private:
     bool mapStopPending_ = false;
     int queuedScale_ = 0;
     HostOptions hostOptions_{};
-    std::string careerOutput_, careerInput_;
-    std::uint64_t careerSendSequence_ = 0, careerReceiveSequence_ = 0, careerSender_ = 0;
-    Clock::time_point lastCareerSent_{}, lastCareerReceived_{};
+    std::string careerOutput_;
+    std::uint64_t careerSendSequence_ = 0;
+    Clock::time_point lastCareerSent_{};
 };
 
 } // namespace sh3

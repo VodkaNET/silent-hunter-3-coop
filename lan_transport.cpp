@@ -9,7 +9,6 @@
 
 #include <algorithm>
 #include <array>
-#include <chrono>
 #include <optional>
 #include <stdexcept>
 #include <system_error>
@@ -17,9 +16,6 @@
 namespace sh3 {
 namespace {
 
-using namespace std::chrono_literals;
-using Clock = std::chrono::steady_clock;
-constexpr auto endpointLifetime = 2300ms;
 constexpr int roomCodeLength = 12;
 
 [[noreturn]] void socketError(const char* operation) {
@@ -56,7 +52,8 @@ bool sameEndpoint(const sockaddr_in& a, const sockaddr_in& b) {
 
 struct LanTransport::Impl {
     explicit Impl(const LanSettings& settings)
-        : host(settings.host()), prefix("SH3LAN1 " + settings.roomCode + " ") {
+        : prefix("SH3LAN2 " + settings.roomCode + " ") {
+        const bool host = settings.host();
         ULONG mode = 1;
         if (ioctlsocket(socket.value, FIONBIO, &mode) == SOCKET_ERROR) {
             socketError("Configuring the SH3 LAN socket");
@@ -87,10 +84,8 @@ struct LanTransport::Impl {
 
     Winsock winsock;
     Socket socket;
-    const bool host;
     const std::string prefix;
     std::optional<sockaddr_in> peer;
-    Clock::time_point lastPacket{};
 };
 
 std::string newRoomCode() {
@@ -169,15 +164,11 @@ std::vector<std::wstring> localIpv4Addresses() {
 LanTransport::LanTransport(const LanSettings& settings) : socket_(std::make_unique<Impl>(settings)) {}
 LanTransport::~LanTransport() = default;
 
-std::vector<std::string> LanTransport::receive() {
+std::vector<Datagram> LanTransport::receive() {
     auto& socket = *socket_;
-    const auto now = Clock::now();
-    if (socket.host && now - socket.lastPacket > endpointLifetime) {
-        socket.peer.reset();
-    }
-    std::vector<std::string> frames;
-    for (int received = 0; received < 12; ++received) {
-        char buffer[1024]{};
+    std::vector<Datagram> frames;
+    for (int received = 0; received < 128; ++received) {
+        char buffer[1280]{};
         sockaddr_in source{};
         int sourceSize = sizeof(source);
         const int size = recvfrom(socket.socket.value, buffer, sizeof(buffer), 0,
@@ -196,31 +187,26 @@ std::vector<std::string> LanTransport::receive() {
                    packet[bodyOffset + type.size()] == ' ';
         };
         if (packet.substr(0, bodyOffset) != socket.prefix ||
-            (!hasType(lanFrameType) && !hasType(careerFrameType) && !hasType(profileFrameType)) ||
+            (!hasType(lanFrameType) && !hasType(careerFrameType) && !hasType(profileFrameType) && !hasType("full")) ||
             (socket.peer && !sameEndpoint(source, *socket.peer))) {
             continue;
         }
-        socket.peer = source;
-        socket.lastPacket = now;
-        frames.emplace_back(packet.substr(bodyOffset));
+        frames.push_back({{source.sin_addr.s_addr, source.sin_port}, std::string(packet.substr(bodyOffset))});
     }
     return frames;
 }
 
-std::uint32_t LanTransport::peerAddress() const {
-    return socket_->peer ? socket_->peer->sin_addr.s_addr : 0;
-}
-
-bool LanTransport::canSend() const { return socket_->peer.has_value(); }
-
-bool LanTransport::send(std::string_view frame) {
-    if (!socket_->peer) {
-        return false;
-    }
+bool LanTransport::send(std::string_view frame, Endpoint destination) {
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = destination.ip;
+    address.sin_port = destination.port;
+    if (socket_->peer) address = *socket_->peer;
+    if (!address.sin_port || !address.sin_addr.s_addr) return false;
     const auto packet = socket_->prefix + std::string(frame);
-    return sendto(socket_->socket.value, packet.data(), static_cast<int>(packet.size()), 0,
-                  reinterpret_cast<const sockaddr*>(&*socket_->peer), sizeof(sockaddr_in)) ==
-           static_cast<int>(packet.size());
+    return packet.size() <= 1280 &&
+           sendto(socket_->socket.value, packet.data(), static_cast<int>(packet.size()), 0,
+                  reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == static_cast<int>(packet.size());
 }
 
 } // namespace sh3

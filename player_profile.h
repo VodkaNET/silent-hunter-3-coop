@@ -7,6 +7,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace sh3 {
 
@@ -20,6 +21,15 @@ struct PlayerProfile {
     Avatar avatar = Avatar::boat;
     std::string rgba;
 };
+
+struct Captain {
+    std::uint64_t id = 0;
+    bool self = false;
+    std::uint32_t address = 0;
+    std::shared_ptr<const PlayerProfile> profile;
+    std::string career;
+};
+using Roster = std::vector<Captain>;
 
 struct PlayerNames {
     std::string host, guest;
