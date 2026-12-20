@@ -63,7 +63,7 @@ Once you're connected, choose one of the two setups below. Both use SH3's **Mult
 
 ## Choose your mission
 
-> **Experimental support for 3–8 players** — The tools assign numbered boat profiles in room order. Check that SH3 uses the same order and that all boats have a clear path out of port. Boats start 80 m apart along the host's heading, measured between centres. Long hulls get more space to avoid overlap. The legacy **Архив кампании** tab is for two players only.
+> **Experimental support for 3–8 players** — The tools assign numbered boat profiles in room order. Check that SH3 uses the same order and that all boats have a clear path out of port. Boats start 120 m apart along the host's heading, measured between centres. Long hulls get more space to avoid overlap. The legacy **Архив кампании** tab is for two players only.
 
 ### Sail a career patrol
 

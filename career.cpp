@@ -653,12 +653,12 @@ void installMission(const Manifest& m, const std::filesystem::path& game, std::s
     const double heading = m.heading * 3.14159265358979323846 / 180;
     boat(1, m.boat, m.boatClass, m.longitude, m.latitude);
     const auto guestName = guest ? guest->boat : m.boat == "Coop Guest" ? "Second Boat" : "Coop Guest";
-    // Long hulls (notably IXD2) need more than the standard 80 m centre spacing.
+    // Keep at least three metres of clearance even for oversized modded hulls.
     double distance = 0;
     double previousLength = lengths[m.boatClass];
     const auto nextBoat = [&](int slot, const std::string& name, const std::string& type) {
         const double current = lengths[type];
-        distance += std::max(80.0, (previousLength + current) / 2 + 3.0);
+        distance += std::max(120.0, (previousLength + current) / 2 + 3.0);
         previousLength = current;
         boat(slot, name, type, m.longitude + distance * std::sin(heading),
              m.latitude + distance * std::cos(heading));

@@ -600,14 +600,19 @@ void nativeDeparture(const fs::path& root) {
             y = ny;
         }
     };
-    checkSpacing(packet, 8, 80);
+    checkSpacing(packet, 8, 120);
     auto longBoat = mission;
     longBoat.revision = 42;
     longBoat.boatClass = "SSTypeIXD2";
     write(game / "data/Submarine/NSS_Uboat9d2/NSS_Uboat9d2.cfg",
           "[Unit]\nClassName=SSTypeIXD2\nUnitType=200\nHumanPlayable=YES\nLength=87.7\n");
     career::installMission(longBoat, game, "English", &longBoat, careerSave);
-    checkSpacing(sh3::share::packMission(game, longBoat, false), 2, 90.7);
+    checkSpacing(sh3::share::packMission(game, longBoat, false), 2, 120);
+    ++longBoat.revision;
+    write(game / "data/Submarine/NSS_Uboat9d2/NSS_Uboat9d2.cfg",
+          "[Unit]\nClassName=SSTypeIXD2\nUnitType=200\nHumanPlayable=YES\nLength=130.0\n");
+    career::installMission(longBoat, game, "English", &longBoat, careerSave);
+    checkSpacing(sh3::share::packMission(game, longBoat, false), 2, 133);
     const auto eightGame = root / "guest-game";
     auto wrongFleet = boats;
     std::swap(wrongFleet[3], wrongFleet[7]);
@@ -989,7 +994,7 @@ struct CareerPanelFixture {
         wait([&]{return host.peerInstalled_;}, "Mission not installed");
         const auto name = career::missionName(*host.nativeMission_);
         const auto map = read(host.gamePath_ / "data/MultiMissions/English" / name / (name + ".mis"));
-        check(map.find("Lat=5673332.000000") != map.npos, "Wrong second VIIC spawn");
+        check(map.find("Lat=5673292.000000") != map.npos, "Wrong second VIIC spawn");
         wchar_t image[32768]{};
         check(GetModuleFileNameW(nullptr, image, 32768) != 0, "Test image");
         const auto fixture = root / "sh3.exe";
