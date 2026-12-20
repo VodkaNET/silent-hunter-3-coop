@@ -1,0 +1,232 @@
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include "player_panel.h"
+#include "panel_tabs.h"
+
+#include <algorithm>
+#include <cstdio>
+
+namespace {
+using sh3::Avatar;
+constexpr ImVec4 accent{.42f, .81f, .77f, 1};
+constexpr ImVec4 muted{.62f, .71f, .76f, 1};
+constexpr const char* labels[]{"Лодка", "Капитан", "Торпеда", "Волк", "Кабан", "Акула"};
+
+void badge(Avatar avatar, ImVec2 origin, float size, ImTextureID custom = {}) {
+    auto& d = *ImGui::GetWindowDrawList();
+    const float s = size / 50;
+    const auto p = [&](float x, float y) { return ImVec2{origin.x + x * s, origin.y + y * s}; };
+    const ImU32 white = IM_COL32(241, 247, 241, 255), ink = IM_COL32(17, 33, 40, 255);
+    constexpr ImU32 backgrounds[]{
+        IM_COL32(31,83,91,255), IM_COL32(42,65,91,255), IM_COL32(113,74,45,255),
+        IM_COL32(64,68,93,255), IM_COL32(102,58,50,255), IM_COL32(27,76,108,255), IM_COL32(25,36,39,255)};
+    d.AddRectFilled(origin, p(50,50), backgrounds[static_cast<int>(avatar)], 8*s);
+    if (avatar == Avatar::custom) {
+        if (custom) d.AddImageRounded(custom, origin, p(50,50), {0,0}, {1,1}, IM_COL32_WHITE, 8*s);
+        return;
+    }
+    const auto poly = [&](std::initializer_list<ImVec2> points, ImU32 color) {
+        d.AddConcavePolyFilled(points.begin(), static_cast<int>(points.size()), color);
+    };
+    const auto line = [&](ImVec2 a, ImVec2 b, float weight = 1.5f) { d.AddLine(a, b, white, s*weight); };
+    switch (avatar) {
+    case Avatar::boat:
+        drawPanelTabIcon(d, PanelTabIcon::submarine, p(5,2), 40*s);
+        line(p(10,36),p(24,36)); line(p(28,36),p(39,36)); line(p(16,40),p(32,40));
+        break;
+    case Avatar::captain:
+        drawPanelTabIcon(d, PanelTabIcon::captain, p(6,5), 38*s);
+        d.AddCircleFilled(p(25,14), 2*s, ink);
+        break;
+    case Avatar::torpedo:
+        drawPanelTabIcon(d, PanelTabIcon::torpedo, p(4,4), 42*s);
+        line(p(5,17),p(18,17)); line(p(20,33),p(32,33)); line(p(13,37),p(24,37));
+        break;
+    case Avatar::wolf:
+        poly({p(8,6),p(20,14),p(30,14),p(42,6),p(39,22),p(43,30),p(36,28),
+              p(37,34),p(25,45),p(13,34),p(14,28),p(7,30),p(11,22)}, white);
+        poly({p(12,12),p(21,19),p(14,20)}, ink);
+        poly({p(38,12),p(36,20),p(29,19)}, ink);
+        poly({p(13,23),p(22,26),p(21,31),p(19,28)}, ink);
+        poly({p(37,23),p(31,28),p(29,31),p(28,26)}, ink);
+        poly({p(20,35),p(30,35),p(25,40)}, ink);
+        break;
+    case Avatar::boar:
+        poly({p(5,28),p(11,17),p(8,12),p(18,13),p(23,9),p(22,15),p(30,14),p(35,23),
+              p(44,23),p(46,30),p(35,35),p(24,35),p(16,42),p(17,35),p(9,37),p(11,31)}, white);
+        poly({p(14,16),p(21,18),p(20,24)}, ink);
+        poly({p(23,20),p(31,23),p(27,25)}, ink);
+        d.AddCircleFilled(p(41,27), 1.5f*s, ink);
+        poly({p(24,30),p(33,31),p(39,28),p(36,34),p(28,35)}, ink);
+        poly({p(29,33),p(34,31),p(39,26),p(37,33),p(32,37)}, white);
+        break;
+    case Avatar::shark:
+        poly({p(4,16),p(13,24),p(21,20),p(19,8),p(28,18),p(36,19),p(46,25),
+              p(33,26),p(41,29),p(30,32),p(21,41),p(23,31),p(13,28),p(5,34),p(8,25)}, white);
+        d.AddCircleFilled(p(36,23),1.4f*s,ink);
+        for (int i=0; i<3; ++i) d.AddLine(p(25+i*2.5f,23),p(24+i*2.5f,28),ink,1.3f*s);
+        break;
+    default: break;
+    }
+    d.AddRect(origin,p(50,50),IM_COL32(255,255,255,36),8*s);
+}
+
+int limitName(ImGuiInputTextCallbackData* edit) {
+    int length = 0;
+    for (int i = 0; i < edit->BufTextLen; ++i) {
+        if ((edit->Buf[i] & 0xc0) != 0x80 && ++length > static_cast<int>(sh3::nicknameLimit)) {
+            edit->DeleteChars(i, edit->BufTextLen - i);
+            break;
+        }
+    }
+    return 0;
+}
+} // namespace
+
+PlayerPanel::PlayerPanel(const std::filesystem::path& directory, bool guest)
+    : guest_(guest), path_(directory / (guest ? "guest.profile" : "host.profile")),
+      local_(sh3::loadPlayer(path_, guest)) {}
+
+bool PlayerPanel::draw(HWND window, const PanelGraphics& graphics, float scale, bool joining, bool connected,
+                       const std::shared_ptr<const sh3::PlayerProfile>& peer) {
+    if (local_.avatar == Avatar::custom && !localImage_.id())
+        localImage_.upload(graphics, local_.rgba, sh3::avatarSize, sh3::avatarSize);
+    if (peer_ != peer) {
+        peer_ = peer;
+        remoteImage_ = {};
+        if (peer && peer->avatar == Avatar::custom)
+            remoteImage_.upload(graphics, peer->rgba, sh3::avatarSize, sh3::avatarSize);
+    }
+
+    ImGui::BeginChild("players", {0,0}, ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+    if (!joining) ImGui::TextColored(accent, "Игроки  ·  %d / 2", connected ? 2 : 1);
+    const auto row = [&](bool guest) {
+        const bool self = guest_ == guest;
+        const auto* player = self ? &local_ : peer.get();
+        const auto pos = ImGui::GetCursorScreenPos();
+        const float side = 50*scale;
+        if (player) badge(player->avatar, pos, side, self ? localImage_.id() : remoteImage_.id());
+        else ImGui::GetWindowDrawList()->AddRectFilled(pos, {pos.x+side,pos.y+side}, IM_COL32(38,53,58,255), 8*scale);
+        ImGui::Dummy({side,side});
+        ImGui::SameLine();
+        ImGui::BeginGroup();
+        ImGui::SetCursorPosY(ImGui::GetCursorPosY()+4*scale);
+        const auto* name = player ? player->name.c_str() : "Получение профиля…";
+        const float space = ImGui::GetContentRegionAvail().x;
+        const float width = ImGui::CalcTextSize(name).x;
+        if (width > space && space > 0) {
+            ImGui::GetWindowDrawList()->AddText(ImGui::GetFont(), ImGui::GetFontSize()*space/width,
+                ImGui::GetCursorScreenPos(), ImGui::GetColorU32(ImGuiCol_Text), name);
+            ImGui::Dummy({space, ImGui::GetTextLineHeight()});
+        } else ImGui::TextUnformatted(name);
+        ImGui::TextColored(self ? muted : accent, "%s%s", guest ? "Гость" : "Хост", self ? "  ·  вы" : "  ·  в сети");
+        ImGui::EndGroup();
+    };
+    if (joining) row(guest_);
+    else {
+        if (!guest_ || connected) row(false);
+        if (guest_ || connected) row(true);
+        if (!connected) ImGui::TextDisabled("%s", guest_ ? "Ожидание хоста…" : "Ожидание гостя…");
+    }
+    if (joining) {
+        ImGui::SameLine();
+        ImGui::SetCursorPosX(ImGui::GetWindowWidth() - 194*scale);
+    }
+    if (ImGui::Button("Изменить профиль", {joining ? 170*scale : -1.f, 0})) {
+        draft_ = local_;
+        draftImage_ = localImage_;
+        std::snprintf(name_.data(), name_.size(), "%s", local_.name.c_str());
+        error_.clear();
+        ImGui::OpenPopup("Профиль игрока");
+    }
+    const bool saved = editor(window, graphics, scale);
+    ImGui::EndChild();
+    return saved;
+}
+
+bool PlayerPanel::editor(HWND window, const PanelGraphics& graphics, float scale) {
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, {.5f,.5f});
+    ImGui::SetNextWindowSize({478*scale,0});
+    if (!ImGui::BeginPopupModal("Профиль игрока", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return false;
+    bool saved = false;
+    ImGui::TextColored(accent, "Никнейм");
+    ImGui::SameLine();
+    ImGui::TextDisabled("до 14 символов");
+    ImGui::SetNextItemWidth(-1);
+    if (ImGui::InputText("##name", name_.data(), name_.size(), ImGuiInputTextFlags_CallbackEdit, limitName))
+        error_.clear();
+    ImGui::Spacing();
+    ImGui::TextColored(accent, "Аватар");
+    for (int i = 0; i < IM_ARRAYSIZE(labels); ++i) {
+        if (i) ImGui::SameLine(0, 9*scale);
+        ImGui::PushID(i);
+        ImGui::BeginGroup();
+        auto pos = ImGui::GetCursorScreenPos();
+        const auto avatar = static_cast<Avatar>(i);
+        if (ImGui::InvisibleButton("pick", {64*scale, 62*scale})) {
+            draft_.avatar = avatar;
+            error_.clear();
+        }
+        const bool selected = draft_.avatar == avatar;
+        if (selected || ImGui::IsItemHovered())
+            ImGui::GetWindowDrawList()->AddRect(pos, {pos.x+64*scale,pos.y+62*scale},
+                ImGui::GetColorU32(selected ? accent : muted), 9*scale, 0, 2*scale);
+        badge(avatar, {pos.x+7*scale,pos.y+6*scale}, 50*scale);
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (64*scale-ImGui::CalcTextSize(labels[i]).x)/2);
+        ImGui::TextColored(selected ? accent : muted, "%s", labels[i]);
+        ImGui::EndGroup();
+        ImGui::PopID();
+    }
+    ImGui::Spacing();
+    try {
+        if (ImGui::Button("Выбрать файл…")) {
+            auto pixels = pickAvatar(window);
+            if (!pixels.empty()) {
+                PanelImage image;
+                if (!image.upload(graphics, pixels, sh3::avatarSize, sh3::avatarSize))
+                    throw std::runtime_error("Не удалось создать аватар.");
+                draftImage_ = std::move(image);
+                draft_.rgba = std::move(pixels);
+                draft_.avatar = Avatar::custom;
+                error_.clear();
+            }
+        }
+        ImGui::SameLine();
+        ImGui::TextDisabled("50×50  ·  PNG, JPG, BMP");
+        if (draftImage_.id()) {
+            ImGui::SameLine();
+            const auto pos = ImGui::GetCursorScreenPos();
+            if (ImGui::InvisibleButton("custom", {50*scale, 50*scale})) draft_.avatar = Avatar::custom;
+            badge(Avatar::custom, pos, 50*scale, draftImage_.id());
+            if (draft_.avatar == Avatar::custom)
+                ImGui::GetWindowDrawList()->AddRect(pos, ImGui::GetItemRectMax(), ImGui::GetColorU32(accent), 8*scale,0,2*scale);
+        }
+    } catch (const std::exception& e) { error_ = e.what(); }
+
+    ImGui::Separator();
+    const bool valid = sh3::validNickname(name_.data());
+    if (!error_.empty()) ImGui::TextWrapped("%s", error_.c_str());
+    else if (!valid) ImGui::TextWrapped("Используй кириллицу или латиницу без пробелов по краям.");
+    else ImGui::TextDisabled("Имя и аватар видны участникам комнаты.");
+    ImGui::BeginDisabled(!valid);
+    const bool apply = ImGui::Button("Сохранить", {146*scale,0});
+    ImGui::EndDisabled();
+    if (apply) {
+        try {
+            auto value = draft_;
+            value.name = name_.data();
+            if (value.avatar != Avatar::custom) value.rgba.clear();
+            sh3::savePlayer(path_, value);
+            local_ = std::move(value);
+            // The current frame can still reference the old texture.
+            previousImage_ = localImage_;
+            localImage_ = local_.avatar == Avatar::custom ? draftImage_ : PanelImage{};
+            saved = true;
+            ImGui::CloseCurrentPopup();
+        } catch (const std::exception& e) { error_ = e.what(); }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Отмена")) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+    return saved;
+}

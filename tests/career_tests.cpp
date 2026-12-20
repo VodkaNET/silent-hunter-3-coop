@@ -71,6 +71,27 @@ void cycle(const fs::path& root) {
     write(game / "data/Submarine/NSS_Uboat7/NSS_Uboat7.cfg",
           "[Unit]\nClassName=SSTypeVIIB\nUnitType=200\nHumanPlayable=YES\n");
     fs::create_directories(game / "data/MultiMissions/English");
+    write(game / "data/Submarine/NSS_Uboat7c/NSS_Uboat7c.cfg",
+          "[Unit]\nClassName=SSTypeVIIC\nMaxSpeed=17.0\nMaxSpeedSubmerged=7.6\nLength=67.4\nWidth=5.3\n"
+          "[Properties]\nPeriscopeDepth=12;meters\nMaxDepth=300;meters\n");
+    const auto specs = career::boatSpecs(game, "SSTypeVIIC");
+    check(specs.length == "67,4" && specs.width == "5,3" && specs.surface == "17,0" &&
+          specs.submerged == "7,6" && specs.depth == "300" && specs.periscope == "12" &&
+          specs.preview.filename() == "Typ7_1.tga", "Wrong class or technical metrics");
+    check(career::boatSpecs(game,"SSTypeXXI").preview.filename() == "Typ21_1.tga" &&
+          career::boatSpecs(game,"SSTypeIIA").preview.filename() == "Typ2_1.tga" &&
+          career::boatSpecs(game,"SSTypeIXD2").preview.filename() == "Typ9_1.tga" &&
+          career::boatSpecs(game,"SSTypeVIIB").length.empty(), "Boat family fallback mixed classes");
+    write(game / "data/Cfg/Basic.cfg", "[Z01]\nIdx0=7\nDummy0=data/objects/TestTower\n"
+          "[M01]\nIdx0=1\nDummy0=TestGun\n");
+    write(game / "data/Menu/cfg/game/conning_barracks_7.cfg",
+          "[CT]\nPos=449,638,149,78\nMat 0=data/menu/data/damage/coning.tga\nCrop 0=0.1,0.2,0.3,0.4\n"
+          "[M01]\nGunIdx0=1\nPos0=609,579,53,19\nMat0 0=data/menu/data/damage/guns.tga\n"
+          "Crop0 0=0.1,0.2,0.3,0.4; gun\n");
+    const auto layers = career::boatLayers(game, "SSTypeVIIC", {"data/objects/TestTower", "TestGun"});
+    check(layers.size() == 2 && layers[0].tower && !layers[1].tower && layers[1].position[0] == 609,
+          "Conning tower or gun failed to match local menu resources");
+    check(career::boatLayers(game, "SSTypeVIIC", {"Unknown", "TestGun"}).empty(), "Unknown tower matched");
     const auto file = root / "host" / "campaign.state";
     const auto guestFile = root / "guest" / "guest.id";
     check(!career::load(file), "Missing campaign should allow import");
@@ -144,6 +165,47 @@ void cycle(const fs::path& root) {
     check(!career::decodeGuest("G FEDCBA987654 001122ABCDEF 3 1 1 -10 70"), "Invalid guest report accepted");
 }
 
+void players(const fs::path& root) {
+    check(sh3::validNickname("АБВГДЕЖЗИКЛМНО") && !sh3::validNickname("АБВГДЕЖЗИКЛМНОП") &&
+          !sh3::validNickname(" ") && !sh3::validNickname("Joe\n") && !sh3::validNickname("\xff"), "Nickname bounds");
+    const auto path = root / "player.dat";
+    sh3::PlayerProfile profile{"Кэп 47", sh3::Avatar::custom, std::string(sh3::avatarBytes, '\0')};
+    for (size_t i = 0; i < profile.rgba.size(); ++i) profile.rgba[i] = static_cast<char>(i % 251);
+    sh3::savePlayer(path, profile);
+    const auto loaded = sh3::loadPlayer(path, false);
+    check(profile.name == loaded.name && profile.rgba == loaded.rgba, "Avatar not persisted");
+    sh3::ProfileExchange tx, rx;
+    tx.connect(2);
+    rx.connect(1);
+    tx.setLocal(profile);
+    rx.setLocal({"Клык", sh3::Avatar::wolf, {}});
+    auto now = sh3::ProfileExchange::Clock::now();
+    std::vector<std::string> frames;
+    for (int i = 0; i < 14; ++i) {
+        now += 60ms;
+        frames.push_back(tx.next(1, now));
+        check(!frames.back().empty() && frames.back().size() < 980, "Bad avatar datagram size");
+    }
+    for (size_t i = frames.size(); i-- > 1;) rx.receive(frames[i], 2);
+    rx.receive(frames.front(), 3);
+    rx.receive(frames.front().substr(0, frames.front().size() - 1), 2);
+    check(!rx.remote(), "Incomplete avatar published");
+    rx.receive(tx.next(1, now + 1s), 2);
+    check(rx.remote() && rx.remote()->rgba == profile.rgba, "Missing fragment not recovered");
+    tx.receive(rx.next(2, now + 1s), 1);
+    rx.receive(tx.next(1, now + 1s), 2);
+    check(tx.remote() && tx.remote()->name == "Клык" && tx.next(1, now + 3s).empty() &&
+          rx.next(2, now + 3s).empty(), "Sender failed to stop after acknowledgement");
+    tx.setLocal({"U-96", sh3::Avatar::shark, {}});
+    rx.receive(tx.next(1, now + 4s), 2);
+    for (const auto& frame : frames) rx.receive(frame, 2);
+    check(rx.remote()->name == "U-96" && rx.remote()->rgba.empty(), "Outdated profile replaced current");
+    rx.connect(3);
+    check(!rx.remote(), "Previous player's avatar survived new session");
+    profile.rgba.pop_back();
+    rejects([&] { sh3::savePlayer(path, profile); }, "Bad dimensions saved");
+}
+
 void lan(const fs::path& root) {
     const auto code = sh3::newRoomCode();
     constexpr std::uint16_t port = 36331;
@@ -159,6 +221,8 @@ void lan(const fs::path& root) {
           "Live report did not round-trip");
     const auto state = career::encode(view);
     const auto info = career::encode(career::GuestUpdate{campaign.guestId, campaign.next.id, 3, true, {}});
+    host.setPlayer({"Моряк", sh3::Avatar::custom, std::string(sh3::avatarBytes, '\0')});
+    guest.setPlayer({"Wolf", sh3::Avatar::wolf, {}});
     host.setCareerFrame(state);
     guest.setCareerFrame(info);
     const auto wait = [&](auto condition) {
@@ -173,6 +237,12 @@ void lan(const fs::path& root) {
     };
     check(wait([&] { return host.careerFrame() == info && guest.careerFrame() == state; }),
           "Career did not synchronize in the port without SH3 running");
+    check(wait([&] { return host.view().connected && guest.view().connected && host.view().player &&
+        guest.view().player && host.view().player->name == "Wolf" && guest.view().player->name == "Моряк" &&
+        guest.view().player->rgba.size() == sh3::avatarBytes; }), "Guest and host did not exchange profiles");
+    guest.setPlayer({"Кабан", sh3::Avatar::boar, {}});
+    check(wait([&] { return host.view().player && host.view().player->name == "Кабан" &&
+        host.careerFrame() == info; }), "Live profile change disturbed career");
     guest.setCareerFrame({});
     check(wait([&] { return host.careerFrame().empty() && guest.careerFrame() == state; }),
           "Outdated guest readiness did not expire while time packets kept flowing");
@@ -606,6 +676,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         cycle(workspace.directory());
+        players(workspace.directory());
         lan(workspace.directory());
         legacyAndRealism(workspace.directory());
         nativeDeparture(workspace.directory());

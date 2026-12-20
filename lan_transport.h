@@ -13,6 +13,7 @@ inline constexpr std::size_t maxCareerFrameSize = 800;
 
 inline constexpr std::uint16_t lanPort = 36312;
 inline constexpr std::string_view lanFrameType = "sh3-live-6";
+inline constexpr std::string_view profileFrameType = "sh3-player-1";
 inline constexpr std::string_view careerFrameType = "sh3-career-2";
 
 struct LanSettings {

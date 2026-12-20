@@ -2,8 +2,6 @@
 
 #include <cmath>
 
-namespace {
-
 void drawPanelTabIcon(ImDrawList& draw, PanelTabIcon icon, ImVec2 origin, float size, bool animate) {
     constexpr ImU32 white = IM_COL32_WHITE;
     const float unit = size / 20.0f;
@@ -64,6 +62,15 @@ void drawPanelTabIcon(ImDrawList& draw, PanelTabIcon icon, ImVec2 origin, float 
         draw.AddConcavePolyFilled(shoulders, IM_ARRAYSIZE(shoulders), white);
         break;
     }
+    case PanelTabIcon::torpedo: {
+        const ImVec2 tube[]{at(1, 8), at(4, 9), at(7, 7.6f), at(16, 7.6f), at(18.5f, 9), at(19, 10),
+                            at(18.5f, 11), at(16, 12.4f), at(7, 12.4f), at(4, 11), at(1, 12)};
+        draw.AddConcavePolyFilled(tube, IM_ARRAYSIZE(tube), white);
+        draw.AddTriangleFilled(at(3, 10), at(3, 5), at(7, 10), white);
+        draw.AddTriangleFilled(at(3, 10), at(3, 15), at(7, 10), white);
+        draw.AddLine(at(14, 7.5f), at(14, 12.5f), IM_COL32(23, 45, 50, 255), unit);
+        break;
+    }
     case PanelTabIcon::bug: {
         const auto center = at(10, 11);
         const auto legs = [&](float side) {
@@ -82,8 +89,6 @@ void drawPanelTabIcon(ImDrawList& draw, PanelTabIcon icon, ImVec2 origin, float 
     }
     }
 }
-
-} // namespace
 
 bool beginPanelTab(const char* label, PanelTabIcon icon, bool animate, ImGuiTabItemFlags flags) {
     const auto padding = ImGui::GetStyle().FramePadding;

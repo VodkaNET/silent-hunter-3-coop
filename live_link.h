@@ -2,6 +2,7 @@
 
 #include "live_session.h"
 #include "lan_transport.h"
+#include "player_profile.h"
 
 #include <chrono>
 #include <cstdint>
@@ -19,6 +20,8 @@ struct HostOptions {
 };
 
 struct LinkView {
+    bool connected = false;
+    std::shared_ptr<const PlayerProfile> player;
     bool canStart = false;
     bool inProgress = false;
     std::wstring message;
@@ -47,6 +50,7 @@ public:
     void step(LiveSession& session, int direction, bool fromHud);
     void stopForMap(LiveSession& session);
     void setHostOptions(HostOptions options);
+    void setPlayer(const PlayerProfile& player) { profiles_.setLocal(player); }
     void setCareerFrame(std::string frame);
     std::uint32_t peerAddress() const { return lan_ ? lan_->peerAddress() : 0; }
     std::string careerFrame() const;
@@ -103,6 +107,7 @@ private:
     std::optional<Handle> slot_;
     std::optional<LanTransport> lan_;
     Frame own_;
+    ProfileExchange profiles_;
     std::uint64_t lastMapSender_ = 0;
     std::int64_t lastMapStart_ = 0;
     LinkView view_;

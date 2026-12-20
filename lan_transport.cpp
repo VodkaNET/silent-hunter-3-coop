@@ -196,7 +196,7 @@ std::vector<std::string> LanTransport::receive() {
                    packet[bodyOffset + type.size()] == ' ';
         };
         if (packet.substr(0, bodyOffset) != socket.prefix ||
-            (!hasType(lanFrameType) && !hasType(careerFrameType)) ||
+            (!hasType(lanFrameType) && !hasType(careerFrameType) && !hasType(profileFrameType)) ||
             (socket.peer && !sameEndpoint(source, *socket.peer))) {
             continue;
         }

@@ -133,6 +133,7 @@ void LiveLink::observeFrame(const std::string& data) {
         if (!lastPeerFrame_ || lastPeerFrame_->sender != frame->sender) {
             lastPeerFrame_ = frame;
             lastPeerUpdate_ = {};
+            profiles_.connect(frame->sender);
         } else if (frame->sequence > lastPeerFrame_->sequence) {
             lastPeerFrame_ = frame;
             lastPeerUpdate_ = Clock::now();
@@ -145,6 +146,8 @@ std::optional<LiveLink::Frame> LiveLink::readPeer() {
         for (const auto& data : lan_->receive()) {
             if (data.compare(0, careerFrameType.size(), careerFrameType) == 0) {
                 receiveCareerFrame(data);
+            } else if (data.compare(0, profileFrameType.size(), profileFrameType) == 0) {
+                profiles_.receive(data, own_.sender);
             } else {
                 observeFrame(data);
             }
@@ -706,6 +709,13 @@ void LiveLink::tick(LiveSession& session) {
     publish();
     updateView(session.state(), peer);
     publishCareerFrame();
+    view_.connected = lan_ && lastPeerFrame_ && lastPeerUpdate_ != Clock::time_point{} &&
+                      now - lastPeerUpdate_ < 2200ms;
+    view_.player = view_.connected ? profiles_.remote() : nullptr;
+    if (view_.connected && lan_->canSend()) {
+        auto frame = profiles_.next(own_.sender, now);
+        if (!frame.empty()) lan_->send(frame);
+    }
 }
 
 } // namespace sh3
