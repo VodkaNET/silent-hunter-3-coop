@@ -25,12 +25,15 @@ std::filesystem::path selectFile(HWND owner, FileMode mode, const std::filesyste
 } // namespace sh3::ui
 
 class CareerPanel {
+    friend struct CareerPanelFixture;
 public:
     CareerPanel(std::filesystem::path directory, const sh3::LanSettings& room);
     void update(const sh3::LiveState& live, const std::string& received, const sh3::Roster& room);
     bool inMission() const { return nativeInMission_; }
     std::string patrolGrid() const {
-        return nativeReturn_ ? std::string{} : nativeStartup_.appliedGrid();
+        if (nativeReturn_ || (verifiedLobby_ && lobbyGrid_.empty())) return {};
+        const auto applied = nativeStartup_.appliedGrid();
+        return applied.empty() ? lobbyGrid_ : applied;
     }
     const sh3::Roster& patrolRoster() const { return departureRoster_; }
     void draw(HWND window, const PanelGraphics& graphics);
@@ -126,6 +129,14 @@ private:
     size_t localSlot_ = 0;
     void readFleet();
     void freezeFleet();
+    void armHost(sh3::patrol::Exchange request, bool automatic);
+    void updateLobby();
+    bool autoAttempted_ = false, autoWaiting_ = false, readyNotice_ = false;
+    bool guestChoosing_ = false, verifiedLobby_ = false;
+    std::string lobbyGrid_;
+    std::chrono::steady_clock::time_point nextMapRead_{};
+    std::filesystem::path lastScannedSave_;
+    std::filesystem::file_time_type lastScannedStamp_{};
     std::string captainLabel(size_t slot) const;
     std::optional<sh3::patrol::Exchange> nativePeer_, nativeReturn_;
     std::string nativeDate_;

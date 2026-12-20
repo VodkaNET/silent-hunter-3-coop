@@ -30,7 +30,7 @@ target_link_libraries(sh3_imgui PUBLIC d3d11 dxgi d3dcompiler dwmapi)
 
 add_executable(sh3_panel WIN32 panel.cpp discord_presence.cpp panel_graphics.cpp panel_tabs.cpp panel_images.cpp player_panel.cpp panel_assets.rc
     live_session.cpp game_exit.cpp live_link.cpp lan_transport.cpp patrol_share.cpp mission_cleanup.cpp player_profile.cpp game_input.cpp career.cpp career_panel.cpp career_renown.cpp native_patrol.cpp lan_score_image.cpp realism.cpp game_overlay.cpp)
-set_target_properties(sh3_panel PROPERTIES OUTPUT_NAME sh3_sync_panel_v17)
+set_target_properties(sh3_panel PROPERTIES OUTPUT_NAME sh3_sync_panel_v18)
 target_compile_definitions(sh3_panel PRIVATE UNICODE _UNICODE)
 target_include_directories(sh3_panel PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 set_property(SOURCE panel_assets.rc APPEND PROPERTY OBJECT_DEPENDS
@@ -56,10 +56,13 @@ if(BUILD_TESTING)
     add_test(NAME sh3_discord_ipc COMMAND sh3_discord_tests)
     set_tests_properties(sh3_discord_ipc PROPERTIES TIMEOUT 40)
 
-    add_executable(sh3_career_tests tests/career_tests.cpp career.cpp career_renown.cpp native_patrol.cpp realism.cpp
+    add_executable(sh3_career_tests tests/career_tests.cpp career_panel.cpp panel_graphics.cpp panel_images.cpp lan_score_image.cpp
+        career.cpp career_renown.cpp native_patrol.cpp realism.cpp
         live_link.cpp live_session.cpp game_exit.cpp lan_transport.cpp patrol_share.cpp mission_cleanup.cpp player_profile.cpp)
     target_include_directories(sh3_career_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-    target_link_libraries(sh3_career_tests PRIVATE sh3_time wevtapi ws2_32 iphlpapi bcrypt)
+    target_link_libraries(sh3_career_tests PRIVATE sh3_time wevtapi ws2_32 iphlpapi bcrypt
+        sh3_imgui shell32 comdlg32 msimg32 windowscodecs ole32 windowsapp)
+    target_compile_definitions(sh3_career_tests PRIVATE UNICODE _UNICODE)
     if(MSVC)
         target_compile_options(sh3_career_tests PRIVATE /W4 /permissive- /utf-8)
     endif()
@@ -70,6 +73,9 @@ if(BUILD_TESTING)
         target_compile_options(sh3_room_tests PRIVATE /W4 /permissive- /utf-8)
     endif()
     add_test(NAME sh3_room_eight COMMAND sh3_room_tests)
+    add_test(NAME sh3_lobby_loadout COMMAND sh3_career_tests --lobby)
+    set_tests_properties(sh3_lobby_loadout PROPERTIES TIMEOUT 30)
+    set_tests_properties(sh3_lobby_loadout sh3_room_eight PROPERTIES RUN_SERIAL TRUE)
     add_test(NAME sh3_career_port_cycle COMMAND sh3_career_tests)
     add_test(NAME sh3_career_renown COMMAND sh3_career_tests --renown-debug)
 endif()

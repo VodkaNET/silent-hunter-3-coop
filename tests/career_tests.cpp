@@ -3,6 +3,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include "career.h"
+#include "career_panel.h"
 #include "career_renown.h"
 #include "realism.h"
 #include "live_link.h"
@@ -11,6 +12,7 @@
 #include "patrol_share.h"
 
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -440,6 +442,11 @@ void sharePatrol(const fs::path& root, const fs::path& careerSave, const fs::pat
     rejects([&] { sh3::share::installMission(packet, guestGame, shared, hostBoat); }, "Wrong guest boat installed");
     sh3::share::installMission(packet, guestGame, shared, guest);
     sh3::share::installMission(packet, guestGame, shared, guest);
+    check(!sh3::share::lobbyMatches(guestCfg, packet), "Missing LAN map armed the patrol");
+    write(guestCfg / "themap.map", briefing.c_str());
+    check(sh3::share::lobbyMatches(guestCfg, packet), "Selected patrol was not detected");
+    write(guestCfg / "themap.map", (briefing + "changed").c_str());
+    check(!sh3::share::lobbyMatches(guestCfg, packet), "Edited LAN map armed the patrol");
     const auto logs = root / "departure-log";
     fs::create_directory(logs);
     rejects([&] { sh3::share::archiveDeparture(packet, logs, shared, hostBoat); }, "Archived incompatible boat");
@@ -580,6 +587,25 @@ void nativeDeparture(const fs::path& root) {
     const auto packet = sh3::share::packMission(game, expanded, false);
     check(packet.find("[Unit 8]\r\nName=U-97") != packet.npos &&
           packet.find("[Unit 9]") == packet.npos, "Wrong number of playable slots");
+    const auto checkSpacing = [](const std::string& map, int count, double gap) {
+        double x = 0, y = 0;
+        for (int i = 1; i <= count; ++i) {
+            const auto start = map.find("[Unit " + std::to_string(i) + "]");
+            const auto nx = std::stod(map.substr(map.find("Long=", start) + 5));
+            const auto ny = std::stod(map.substr(map.find("Lat=", start) + 4));
+            if (i > 1) check(std::abs(std::hypot(nx-x, ny-y) - gap) < .00001, "Wrong fleet spacing");
+            x = nx;
+            y = ny;
+        }
+    };
+    checkSpacing(packet, 8, 80);
+    auto longBoat = mission;
+    longBoat.revision = 42;
+    longBoat.boatClass = "SSTypeIXD2";
+    write(game / "data/Submarine/NSS_Uboat9d2/NSS_Uboat9d2.cfg",
+          "[Unit]\nClassName=SSTypeIXD2\nUnitType=200\nHumanPlayable=YES\nLength=87.7\n");
+    career::installMission(longBoat, game, "English", &longBoat, careerSave);
+    checkSpacing(sh3::share::packMission(game, longBoat, false), 2, 90.7);
     const auto eightGame = root / "guest-game";
     auto wrongFleet = boats;
     std::swap(wrongFleet[3], wrongFleet[7]);
@@ -863,6 +889,114 @@ void legacyAndRealism(const fs::path& root) {
 }
 } // namespace
 
+// Drive the actual host and guest panels without a renderer or a real game.
+struct CareerPanelFixture {
+    static void run(const fs::path& root) {
+        const auto code = sh3::newRoomCode();
+        CareerPanel host(root/"host/career", {L"", code, 36339});
+        CareerPanel guest(root/"guest/career", {L"127.0.0.1", code, 36339});
+        for (auto panel : {&host, &guest}) {
+            const auto dir = panel->directory_.parent_path();
+            panel->cfgPath_ = dir / "cfg";
+            panel->gamePath_ = dir / "game";
+            fs::create_directories(panel->cfgPath_);
+            fs::create_directories(panel->gamePath_ / "data/MultiMissions/English");
+            write(panel->gamePath_ / "sh3.exe", "");
+            write(panel->gamePath_ / "data/Submarine/NSS_Uboat7c/NSS_Uboat7c.cfg",
+                  "[Unit]\nClassName=SSTypeVIIC\nUnitType=200\nHumanPlayable=YES\nLength=67.4\n");
+        }
+        const auto save = host.cfgPath_ / "Careers/COOP_TEST/0/1.psc";
+        const std::string base = "[PLAYER_SUBMARINE]\nClassName=SSTypeVIIC\nUnitName=U-707\nH01=GHG\n";
+        const auto shared = base + "Z01=data/objects/Turm7c_3_hd\nR01=FuMO30\nCrtYear=1943\nCrtMonth=6\n"
+            "CrtDay=2\nCrtHour=4\nCrtMin=29\nPatrolArea=BD39\nDeparturePointLong=-286145\n"
+            "DeparturePointLat=5673412\nDeparturePointHeading=180\n";
+        write(save, shared.c_str());
+        write(save.parent_path() / "1.sav", "host");
+        write(save.parent_path().parent_path() / "Careers.cfg", "[CAREER 000]\n");
+        host.loadBoat(save);
+        host.startSharing();
+        sh3::LiveState live;
+        const auto step = [&] {
+            auto h = host.outgoing(), g = guest.outgoing();
+            host.update(live, g, {{11,true}, {22,false,0x0100007f,{},g}});
+            guest.update(live, h, {{11,false,0,{},h}, {22,true}});
+        };
+        const auto wait = [&](auto ready, const char* message) {
+            const auto end = std::chrono::steady_clock::now() + 4s;
+            do {
+                step();
+                if (ready()) return;
+                std::this_thread::sleep_for(25ms);
+            } while (std::chrono::steady_clock::now() < end);
+            throw std::runtime_error(std::string(message) + " " + host.nativeMessage_ + " " +
+                guest.transferError_ + " " + guest.nativeMessage_);
+        };
+        wait([&]{return guest.guestChoosing_;}, "Guest did not receive seed");
+        step();
+        check(host.fleet_.empty() && !host.nativePeer_, "Seed was used as the guest's choice");
+        const auto dir = guest.seedRoot_ / "1";
+        write(dir / "custom.psc", (base + "Z01=data/objects/Turm7c_4_hd\nR01=FuMO61\n").c_str());
+        write(dir / "custom.sav", "guest");
+        wait([&]{return host.fleet_.size() == 2;}, "Custom guest save not sent");
+        check(host.fleet_[1].equipment[14] == "FuMO61", "Wrong guest radar");
+        host.prepareMission();
+        wait([&]{return host.peerInstalled_;}, "Mission not installed");
+        const auto name = career::missionName(*host.nativeMission_);
+        const auto map = read(host.gamePath_ / "data/MultiMissions/English" / name / (name + ".mis"));
+        check(map.find("Lat=5673332.000000") != map.npos, "Wrong second VIIC spawn");
+        wchar_t image[32768]{};
+        check(GetModuleFileNameW(nullptr, image, 32768) != 0, "Test image");
+        const auto fixture = root / "sh3.exe";
+        fs::copy_file(image, fixture);
+        STARTUPINFOW startup{};
+        startup.cb = sizeof(startup);
+        PROCESS_INFORMATION process{};
+        std::wstring command = L"sh3.exe --profile-fixture";
+        check(CreateProcessW(fixture.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+                             nullptr, nullptr, &startup, &process) != FALSE, "Test process");
+        sh3::Handle gameHandle(process.hProcess), thread(process.hThread);
+        live.pid = process.dwProcessId;
+        write(host.cfgPath_ / "themap.map", "ordinary mission");
+        host.nextMapRead_ = {};
+        step();
+        check(host.patrolGrid().empty() && !host.autoAttempted_, "Unrelated lobby armed");
+        for (auto panel : {&host, &guest}) write(panel->cfgPath_ / "themap.map", map.c_str());
+        wait([&]{return host.nativeStartup_.peerReady() && guest.nativeStartup_.peerReady();}, "Not armed");
+        check(host.patrolGrid() == "BD39" && guest.patrolGrid() == "BD39", "Missing Discord grid before apply");
+        for (auto panel : {&host, &guest}) {
+            for (auto file : {"PlayerSettings.cfg", "PlayerSettings0.cfg", "PlayerSettings1.cfg"})
+                write(panel->cfgPath_ / file, (base + "Z01=data/objects/Turm7c_2_hd\nR01=NULL\n").c_str());
+        }
+        live.missionTime = "1943-06-02T04:29:00Z";
+        wait([&]{return host.nativeStartup_.status().state == patrol::State::applied &&
+                       guest.nativeStartup_.status().state == patrol::State::applied;}, "Not applied");
+        for (auto panel : {&host, &guest}) {
+            const auto& cfg = panel->cfgPath_;
+            const auto first = read(cfg / "PlayerSettings0.cfg");
+            const auto second = read(cfg / "PlayerSettings1.cfg");
+            check(first.find("Turm7c_3_hd") != first.npos && second.find("Turm7c_4_hd") != second.npos &&
+                  first.find("PatrolArea=BD39") != first.npos && second.find("PatrolArea=BD39") != second.npos &&
+                  read(cfg / "PlayerSettings.cfg") == (panel == &host ? first : second),
+                  "Same class and hull name mixed up two captains");
+        }
+        auto restart = [&] {
+            for (auto file : {"PlayerSettings.cfg", "PlayerSettings0.cfg", "PlayerSettings1.cfg"})
+                write(guest.cfgPath_ / file, (base + "Z01=data/objects/Turm7c_2_hd\nR01=NULL\n").c_str());
+        };
+        restart();
+        wait([&]{return read(guest.cfgPath_ / "PlayerSettings1.cfg").find("Turm7c_4_hd") != std::string::npos;},
+             "Repeated start lost the guest profile");
+        write(guest.cfgPath_ / "themap.map", "different mission");
+        restart();
+        guest.nextMapRead_ = {};
+        step();
+        std::this_thread::sleep_for(300ms);
+        check(guest.patrolGrid().empty() && read(guest.cfgPath_ / "PlayerSettings1.cfg").find("Turm7c_2_hd") != std::string::npos,
+              "Another lobby inherited patrol equipment or Discord grid");
+        check(WaitForSingleObject(gameHandle.get(), 6000) == WAIT_OBJECT_0, "Fixture did not exit");
+    }
+};
+
 int main(int argc, char** argv) {
     if (argc == 2 && std::string_view(argv[1]) == "--profile-fixture") {
         Sleep(3100);
@@ -870,6 +1004,11 @@ int main(int argc, char** argv) {
     }
     try {
         Workspace workspace;
+        if (argc == 2 && std::string_view(argv[1]) == "--lobby") {
+            CareerPanelFixture::run(workspace.directory());
+            std::cout << "Host and guest lobby preparation passed\n";
+            return 0;
+        }
         if (argc == 2 && std::string_view(argv[1]) == "--renown-debug") {
             renownDebug(workspace.directory());
             std::cout << "Career renown grants and restoration passed\n";
