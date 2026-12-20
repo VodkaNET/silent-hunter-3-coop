@@ -485,7 +485,7 @@ public:
         if (!renderReady_) throw std::runtime_error("Could not initialize Dear ImGui.");
 
         if (paired_) {
-            keyboardReady_ = input_.start(window, gameStepMessage, gameMapStopMessage, gameTabMessage, !guest_);
+            input_.start(window, gameStepMessage, gameMapStopMessage, gameTabMessage, !guest_);
             overlay_.initialize(instance);
         } else {
             hotkeyReady_ = RegisterHotKey(window_, toggleHotkey, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_F8) != FALSE;
@@ -576,10 +576,19 @@ public:
                 ImGui::EndTabItem();
             }
             if (career_) {
-                const bool openInvite = guest_ && !careerInviteShown_ && !view_.careerFrame.empty();
-                if (openInvite) careerInviteShown_ = true;
-                const auto flags = openInvite ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
-                if (beginPanelTab("Карьера", PanelTabIcon::captain, false, flags)) {
+                const bool multiplayerInvite = career_->ordinaryInvite();
+                const bool invited = guest_ && !view_.careerFrame.empty();
+                const bool openInvite = invited && multiplayerInviteShown_ != multiplayerInvite;
+                if (invited) multiplayerInviteShown_ = multiplayerInvite;
+                const auto multiplayerFlags = openInvite && multiplayerInvite ?
+                    ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
+                if (beginPanelTab("Мультиплеер", PanelTabIcon::multiplayer, false, multiplayerFlags)) {
+                    career_->drawMultiplayer(window_);
+                    ImGui::EndTabItem();
+                }
+                const auto careerFlags = openInvite && !multiplayerInvite ?
+                    ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
+                if (beginPanelTab("Карьера", PanelTabIcon::captain, false, careerFlags)) {
                     career_->draw(window_, graphics_);
                     ImGui::EndTabItem();
                 }
@@ -773,19 +782,13 @@ private:
         if (!view_.link.message.empty()) ImGui::TextWrapped("%s", utf8(view_.link.message).c_str());
         if (!view_.link.lastTrial.empty()) ImGui::TextColored(muted, "%s", utf8(view_.link.lastTrial).c_str());
 
-        if (!guest_) {
+        if (!paired_ && !guest_) {
             ImGui::BeginDisabled(!available() || !canToggle());
-            const char* action = live.accelerated ? "Вернуть ×1" : view_.link.inProgress ? "Отменить старт" :
-                                 paired_ ? "Включить ×2 синхронно" : "Включить ×2";
-            if (ImGui::Button(action)) shortcut();
+            if (ImGui::Button(live.accelerated ? "Вернуть ×1" : "Включить ×2")) shortcut();
             ImGui::EndDisabled();
-            ImGui::SameLine();
-            ImGui::AlignTextToFramePadding();
-            if (paired_) {
-                const char* keys = !keyboardReady_ ? "Перехват Numpad недоступен" :
-                                   input_.hasHud() ? "Numpad + / − или кнопки в SH3" : "Numpad + / − в игре";
-                ImGui::TextColored(muted, "%s", keys);
-            } else if (hotkeyReady_) {
+            if (hotkeyReady_) {
+                ImGui::SameLine();
+                ImGui::AlignTextToFramePadding();
                 ImGui::TextColored(muted, "Ctrl + Shift + F8");
             }
         }
@@ -925,7 +928,7 @@ private:
     UINT width_ = 0, height_ = 0;
     bool platformReady_ = false, renderReady_ = false, minimized_ = false;
     bool closing_ = false, closePosted_ = false, saveFailed_ = false;
-    bool keyboardReady_ = false, hotkeyReady_ = false;
+    bool hotkeyReady_ = false;
     DWORD selectedPid_ = 0, autoPid_ = 0;
     std::chrono::steady_clock::time_point refreshAt_{};
     std::vector<DWORD> ids_;
@@ -941,7 +944,7 @@ private:
     View view_;
     std::optional<CareerPanel> career_;
     std::string lastCareerFrame_;
-    bool careerInviteShown_ = false;
+    std::optional<bool> multiplayerInviteShown_;
 };
 
 } // namespace

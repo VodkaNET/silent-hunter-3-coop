@@ -189,6 +189,14 @@ void lan(const fs::path& root) {
             seenByGuest && seenByGuest->boat == launch.boat && seenByGuest->installed &&
             seenByGuest->date == launch.date;
     }), "The native departure profiles did not travel over the LAN link");
+    launch.date.clear();
+    launch.grid.clear();
+    host.setCareerFrame(patrol::encode(launch));
+    check(wait([&] {
+        const auto ordinary = patrol::decode(guest.careerFrame());
+        return ordinary && ordinary->date.empty() && ordinary->grid.empty() && ordinary->boat == launch.boat &&
+            ordinary->armed && ordinary->installed && !patrol::samePatrol(*ordinary, reply);
+    }), "The ordinary mission profile did not travel without a career calendar");
 }
 std::string read(const fs::path& path) {
     std::ifstream input(path, std::ios::binary);
@@ -250,6 +258,19 @@ void nativeDeparture(const fs::path& root) {
           installed.find("[Other]\r\nValue=Keep") != std::string::npos &&
           installed.find("DeparturePoint") == std::string::npos,
           "Only the prepared boat and the shared calendar should be applied");
+    const auto ordinary = patrol::applyBoat(config, guest, {}, {});
+    check(ordinary.find("UnitName=U-6") != std::string::npos &&
+          ordinary.find("H01=GHG_2") != std::string::npos &&
+          ordinary.find("CrtMin=44") != std::string::npos &&
+          ordinary.find("CrtYear=") == std::string::npos &&
+          ordinary.find("PatrolArea=") == std::string::npos &&
+          ordinary.find("[Other]\r\nValue=Keep") != std::string::npos,
+          "Ordinary LAN import added career metadata or lost existing mission settings");
+    const auto generatedWithGrid = config.substr(0, config.find("TemporaryFlag")) + "PatrolArea=AF87\r\n";
+    check(patrol::applyBoat(generatedWithGrid, guest, {}, {}).find("PatrolArea=AF87") != std::string::npos,
+          "Ordinary LAN import altered the mission's patrol area");
+    rejects([&] { patrol::applyBoat(config, guest, mission.date, {}); },
+            "An incomplete career calendar was accepted");
     rejects([&] { patrol::applyBoat(config, hostBoat, mission.date, mission.grid); },
             "A different class from the lobby was written");
 

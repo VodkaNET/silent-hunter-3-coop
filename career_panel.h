@@ -23,6 +23,8 @@ public:
     CareerPanel(std::filesystem::path directory, bool guest);
     void update(const sh3::LiveState& live, const std::string& received);
     void draw(HWND window, const PanelGraphics& graphics);
+    void drawMultiplayer(HWND window);
+    bool ordinaryInvite() const { return nativePeer_ && nativePeer_->date.empty(); }
     std::string outgoing() const;
     std::optional<sh3::career::PortView> score() const;
 
@@ -37,7 +39,9 @@ private:
         std::optional<sh3::career::Result> read(bool requireRenown) const;
     };
 
-    void drawNative(HWND window);
+    void importBoat(HWND window);
+    void selectNativeMode(bool career);
+    void drawNative(HWND window, bool career);
     std::optional<sh3::patrol::Exchange> nativeExchange() const;
     void drawHost(HWND window, const PanelGraphics& graphics);
     void drawGuest(HWND window);
@@ -79,8 +83,8 @@ private:
     std::optional<sh3::career::Manifest> nativeMission_;
     std::optional<sh3::patrol::Boat> nativeBoat_, installedGuest_;
     std::optional<sh3::patrol::Exchange> nativePeer_;
-    std::string nativeMessage_, lastNativeClock_;
-    std::filesystem::path nativeJournal_;
+    std::string nativeMessage_, lastNativeClock_, multiplayerId_;
+    std::filesystem::path nativeJournal_, nativeSource_;
     bool nativeEnabled_ = false;
     bool nativeNeedsNewRevision_ = false;
     sh3::patrol::Startup nativeStartup_;

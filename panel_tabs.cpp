@@ -40,6 +40,17 @@ void drawPanelTabIcon(ImDrawList& draw, PanelTabIcon icon, ImVec2 origin, float 
         draw.AddLine(at(13.5f, 9.4f), at(16.0f, 8.8f), white, stroke);
         break;
     }
+    case PanelTabIcon::multiplayer: {
+        const auto top = at(10, 4.5f);
+        const auto left = at(4.5f, 15.0f);
+        const auto right = at(15.5f, 15.0f);
+        draw.AddLine(top, left, white, stroke);
+        draw.AddLine(top, right, white, stroke);
+        draw.AddCircleFilled(top, 2.6f * unit, white, 12);
+        draw.AddCircleFilled(left, 2.6f * unit, white, 12);
+        draw.AddCircleFilled(right, 2.6f * unit, white, 12);
+        break;
+    }
     case PanelTabIcon::captain: {
         const ImVec2 cap[]{at(3.8f, 5.2f), at(6.7f, 2.8f), at(10, 2.0f), at(13.3f, 2.8f),
                            at(16.2f, 5.2f), at(14.2f, 6.9f), at(5.8f, 6.9f)};

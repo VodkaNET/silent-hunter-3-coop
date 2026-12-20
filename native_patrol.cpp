@@ -81,11 +81,15 @@ bool validGrid(std::string_view grid) {
            grid[3] >= '0' && grid[3] <= '9';
 }
 
+bool validDeparture(std::string_view date, std::string_view grid) {
+    return (date.empty() && grid.empty()) || (career::validDate(date) && validGrid(grid));
+}
+
 bool validExchange(const Exchange& data) {
     return data.id.size() == 12 && std::all_of(data.id.begin(), data.id.end(), [](char c) {
         return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F');
     }) && data.revision > 0 && data.revision <= 10000 &&
-        career::validDate(data.date) && validGrid(data.grid) && validBoat(data.boat);
+        validDeparture(data.date, data.grid) && validBoat(data.boat);
 }
 
 std::string_view trimmed(std::string_view line) {
@@ -238,7 +242,8 @@ bool samePatrol(const Exchange& first, const Exchange& second) {
 std::string encode(const Exchange& data) {
     if (!validExchange(data)) return {};
     std::ostringstream out;
-    out << "P9 " << data.id << ' ' << data.revision << ' ' << data.date << ' ' << data.grid << ' '
+    out << "P9 " << data.id << ' ' << data.revision << ' '
+        << (data.date.empty() ? "~" : data.date) << ' ' << (data.grid.empty() ? "~" : data.grid) << ' '
         << data.installed << ' ' << data.armed << ' ' << std::quoted(data.boat.name) << ' ' << data.boat.type;
     for (const auto& value : data.boat.equipment) {
         out << ' ';
@@ -257,6 +262,8 @@ std::optional<Exchange> decode(std::string_view text) {
     if (!(in >> exchange.id >> exchange.revision >> exchange.date >> exchange.grid >> installed >> armed
           >> std::quoted(exchange.boat.name) >> exchange.boat.type) ||
         (installed != 0 && installed != 1) || (armed != 0 && armed != 1)) return {};
+    if (exchange.date == "~") exchange.date.clear();
+    if (exchange.grid == "~") exchange.grid.clear();
     exchange.installed = installed == 1;
     exchange.armed = armed == 1;
     for (auto& value : exchange.boat.equipment) {
@@ -267,7 +274,7 @@ std::optional<Exchange> decode(std::string_view text) {
 }
 
 std::string applyBoat(std::string_view generated, const Boat& boat, std::string_view date, std::string_view grid) {
-    if (!validBoat(boat) || !career::validDate(date) || !validGrid(grid)) {
+    if (!validBoat(boat) || !validDeparture(date, grid)) {
         throw std::runtime_error("Проверь данные лодки, дату и квадрат хоста.");
     }
     const auto section = readSection(generated);
@@ -276,15 +283,17 @@ std::string applyBoat(std::string_view generated, const Boat& boat, std::string_
     for (size_t i = 0; i < boat.equipment.size(); ++i) {
         if (!boat.equipment[i].empty()) revisions[keys[i]] = boat.equipment[i];
     }
-    const auto field = [&](size_t offset, size_t width) {
-        return std::to_string(std::stoi(std::string(date.substr(offset, width))));
-    };
-    revisions["CrtYear"] = field(0, 4);
-    revisions["CrtMonth"] = field(4, 2);
-    revisions["CrtDay"] = field(6, 2);
-    revisions["CrtHour"] = field(8, 2);
-    revisions["CrtMin"] = field(10, 2);
-    revisions["PatrolArea"] = grid;
+    if (!date.empty()) {
+        const auto field = [&](size_t offset, size_t width) {
+            return std::to_string(std::stoi(std::string(date.substr(offset, width))));
+        };
+        revisions["CrtYear"] = field(0, 4);
+        revisions["CrtMonth"] = field(4, 2);
+        revisions["CrtDay"] = field(6, 2);
+        revisions["CrtHour"] = field(8, 2);
+        revisions["CrtMin"] = field(10, 2);
+        revisions["PatrolArea"] = grid;
+    }
     std::string output(generated.substr(0, section.start));
     for (auto at = section.start; at < section.end;) {
         const auto newline = generated.find('\n', at);
@@ -401,7 +410,8 @@ void Startup::arm(DWORD pid, const Path& config, const Path& logFolder, const Ex
             Handle game(OpenProcess(SYNCHRONIZE, FALSE, pid));
             if (!game.get()) throw std::runtime_error("SH3 закрыта или недоступна.");
             const auto gameOpen = [&] { return WaitForSingleObject(game.get(), 0) == WAIT_TIMEOUT; };
-            log(journal, "armed pid=" + std::to_string(pid) + " date=" + host.date + " grid=" + host.grid);
+            log(journal, "armed pid=" + std::to_string(pid) + (host.date.empty() ? " mode=multiplayer" :
+                " mode=career date=" + host.date + " grid=" + host.grid));
             const auto deadline = Clock::now() + 10min;
             bool matched = false;
             while (!stop_ && gameOpen() && Clock::now() < deadline) {
