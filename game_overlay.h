@@ -9,6 +9,7 @@ class PanelGraphics;
 struct OverlayContent {
     std::wstring caption;
     bool score = false;
+    bool patrol = false;
     std::array<std::array<std::wstring, 6>, 3> rows{};
 };
 

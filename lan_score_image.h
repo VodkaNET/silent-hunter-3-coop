@@ -14,6 +14,7 @@ struct ScoreImage {
 };
 
 ScoreImage readScoreImage(const std::filesystem::path& file);
+ScoreImage readScoreWindow(DWORD pid);
 int findHostRow(const ScoreImage& image, std::wstring_view lanName);
 std::string scoreCaptainLabel(std::wstring_view captain);
 

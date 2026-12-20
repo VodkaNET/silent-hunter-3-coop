@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <stdexcept>
 #include <vector>
 
@@ -218,9 +219,59 @@ int distance(std::wstring_view a, std::wstring_view b) {
     return costs.back();
 }
 
-} // namespace
+imaging::SoftwareBitmap capture(DWORD pid) {
+    const auto window = GetForegroundWindow();
+    DWORD owner = 0;
+    RECT rect{};
+    if (!window || !pid || !GetWindowThreadProcessId(window, &owner) || owner != pid ||
+        IsIconic(window) || !GetClientRect(window, &rect) || rect.right < 400 || rect.bottom < 100) {
+        throw std::runtime_error("Открой персональные результаты в активном окне SH3.");
+    }
+    const auto limit = std::min<int>(4096, OcrEngine::MaxImageDimension());
+    const int largest = std::max<int>({limit, rect.right, rect.bottom});
+    const int width = MulDiv(rect.right, limit, largest), height = MulDiv(rect.bottom, limit, largest);
+    Buffer pixels(static_cast<uint32_t>(width * height * 4));
+    pixels.Length(pixels.Capacity());
+    auto* target = pixels.data();
+    BITMAPINFO info{};
+    info.bmiHeader = {sizeof(BITMAPINFOHEADER), width, -height, 1, 32, BI_RGB};
+    auto dc = GetDC(window);
+    auto memory = dc ? CreateCompatibleDC(dc) : nullptr;
+    void* bits = nullptr;
+    auto image = memory ? CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0) : nullptr;
+    auto old = image ? SelectObject(memory, image) : nullptr;
+    if (old) SetStretchBltMode(memory, HALFTONE);
+    const bool captured = old && StretchBlt(memory, 0, 0, width, height, dc, 0, 0, rect.right, rect.bottom, SRCCOPY)
+        && GdiFlush() && GetForegroundWindow() == window && GetWindowThreadProcessId(window, &owner) && owner == pid;
+    if (captured) std::memcpy(target, bits, pixels.Length());
+    if (old) SelectObject(memory, old);
+    if (image) DeleteObject(image);
+    if (memory) DeleteDC(memory);
+    if (dc) ReleaseDC(window, dc);
+    if (!captured) throw std::runtime_error("Не удалось прочитать окно SH3. Попробуй оконный режим.");
+    return imaging::SoftwareBitmap::CreateCopyFromBuffer(pixels, imaging::BitmapPixelFormat::Bgra8,
+                                                         width, height, imaging::BitmapAlphaMode::Ignore);
+}
 
-ScoreImage readScoreImage(const std::filesystem::path& file) {
+imaging::SoftwareBitmap fromFile(const std::filesystem::path& file) {
+    const auto screenshot = winrt::Windows::Storage::StorageFile::GetFileFromPathAsync(file.wstring()).get();
+    using winrt::Windows::Storage::FileAccessMode;
+    const auto decoder = imaging::BitmapDecoder::CreateAsync(screenshot.OpenAsync(FileAccessMode::Read).get()).get();
+    const auto max = OcrEngine::MaxImageDimension();
+    const auto width = decoder.PixelWidth(), height = decoder.PixelHeight();
+    if (width < 400 || height < 100) throw std::runtime_error("Открой скриншот всей таблицы персональных результатов.");
+    imaging::BitmapTransform transform;
+    const auto largest = std::max(width, height);
+    if (largest > max) {
+        transform.ScaledWidth(static_cast<unsigned>(static_cast<std::uint64_t>(width) * max / largest));
+        transform.ScaledHeight(static_cast<unsigned>(static_cast<std::uint64_t>(height) * max / largest));
+    }
+    return decoder.GetSoftwareBitmapAsync(imaging::BitmapPixelFormat::Bgra8,
+            imaging::BitmapAlphaMode::Ignore, transform, imaging::ExifOrientationMode::IgnoreExifOrientation,
+            imaging::ColorManagementMode::DoNotColorManage).get();
+}
+
+ScoreImage recognize(const std::filesystem::path& file, DWORD pid) {
     try {
         winrt::init_apartment();
         struct Apartment { ~Apartment() { winrt::uninit_apartment(); } } apartment;
@@ -228,21 +279,7 @@ ScoreImage readScoreImage(const std::filesystem::path& file) {
         auto alternative = OcrEngine::TryCreateFromLanguage(Language(L"ru-RU"));
         if (!primary) primary = OcrEngine::TryCreateFromUserProfileLanguages();
         if (!primary) throw std::runtime_error("Распознавание Windows недоступно. Проверь языковые компоненты Windows.");
-        const auto screenshot = winrt::Windows::Storage::StorageFile::GetFileFromPathAsync(file.wstring()).get();
-        using winrt::Windows::Storage::FileAccessMode;
-        const auto decoder = imaging::BitmapDecoder::CreateAsync(screenshot.OpenAsync(FileAccessMode::Read).get()).get();
-        const auto max = OcrEngine::MaxImageDimension();
-        const auto width = decoder.PixelWidth(), height = decoder.PixelHeight();
-        if (width < 400 || height < 100) throw std::runtime_error("Открой скриншот всей таблицы персональных результатов.");
-        imaging::BitmapTransform transform;
-        const auto largest = std::max(width, height);
-        if (largest > max) {
-            transform.ScaledWidth(static_cast<unsigned>(static_cast<std::uint64_t>(width) * max / largest));
-            transform.ScaledHeight(static_cast<unsigned>(static_cast<std::uint64_t>(height) * max / largest));
-        }
-        Reading source{decoder.GetSoftwareBitmapAsync(imaging::BitmapPixelFormat::Bgra8,
-            imaging::BitmapAlphaMode::Ignore, transform, imaging::ExifOrientationMode::IgnoreExifOrientation,
-            imaging::ColorManagementMode::DoNotColorManage).get(), primary, alternative};
+        Reading source{pid ? capture(pid) : fromFile(file), primary, alternative};
         const auto english = words(primary, source.bitmap);
         const auto localized = words(alternative, source.bitmap);
         std::optional<ScoreImage> score;
@@ -261,6 +298,17 @@ ScoreImage readScoreImage(const std::filesystem::path& file) {
     } catch (const winrt::hresult_error& error) {
         throw std::runtime_error("Распознавание Windows не открыло снимок: " + winrt::to_string(error.message()));
     }
+}
+
+} // namespace
+
+ScoreImage readScoreImage(const std::filesystem::path& file) {
+    return recognize(file, 0);
+}
+
+ScoreImage readScoreWindow(DWORD pid) {
+    if (!pid) throw std::runtime_error("SH3 не подключена.");
+    return recognize({}, pid);
 }
 
 std::string scoreCaptainLabel(std::wstring_view captain) {
