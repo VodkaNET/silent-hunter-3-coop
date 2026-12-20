@@ -324,7 +324,7 @@ PanelSettings readSettings() {
         result.logs = result.shared / L"logs";
         std::filesystem::create_directories(result.shared);
     } else if (count != 1) {
-        throw std::runtime_error("Usage: sh3_sync_panel_v21 [--host SHARED_FOLDER | --guest SHARED_FOLDER]");
+        throw std::runtime_error("Usage: sh3_sync_panel_v22 [--host SHARED_FOLDER | --guest SHARED_FOLDER]");
     } else if (_wcsicmp(executable.filename().c_str(), L"SH3-LAN-Host.exe") == 0) {
         result.lan.emplace();
         result.lan->roomCode = sh3::newRoomCode();
@@ -1004,7 +1004,7 @@ private:
                 ? career_->patrolRoster() : view_.link.roster;
             if (!content.patrol && roster.size() > 2) {
                 content.count = static_cast<int>(roster.size());
-                content.caption = L"Участники · ожидание итогов";
+                if (!content.orders) content.caption = L"Участники · ожидание итогов";
                 for (auto& row : content.rows) row.fill(L"—");
             }
             const auto names = playerNames();

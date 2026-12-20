@@ -490,6 +490,60 @@ void sharePatrol(const fs::path& root, const fs::path& careerSave, const fs::pat
     rejects([&] { sh3::share::installMission(packet, guestGame, shared, guest); }, "Mission overwritten");
 }
 
+void patrolWatch() {
+    using namespace sh3::patrol;
+    using career::Orders;
+    HostTrack::testPositions();
+    const auto area = career::station("BD39", Orders::patrol, 0, 0);
+    const auto nw = career::station("BD11", Orders::patrol, 0, 0);
+    const auto se = career::station("BD99", Orders::patrol, 0, 0);
+    check(area && nw && se && area->seconds == 86400 && !area->contains(-286145,5673412) &&
+          std::abs(area->x - se->x) < .001 && nw->y > area->y && area->y > se->y &&
+          !career::station("XX11", Orders::patrol, 0, 0) && !career::station("BD01", Orders::patrol, 0, 0),
+          "Wrong chart bounds or unsupported square accepted");
+    const Position centre{area->x, area->y}, outside{area->x + area->halfWidth + 1, area->y};
+    auto t = gmtSeconds("1944-02-28T23:59:59Z");
+    check(t && gmtSeconds("1944-03-01T00:00:00Z")-t == 86401 && !gmtSeconds("1900-01-01T00:00:00Z"),
+          "GMT conversion");
+    Watch timer;
+    timer.sample(*area,t,outside);
+    timer.sample(*area,t+=90000,outside);
+    check(timer.progress.seconds == -1, "Transit credited");
+    timer.sample(*area,++t,centre);
+    check(timer.progress.inside && timer.progress.seconds == 0, "Arrival");
+    timer.sample(*area,t+=512,centre);
+    timer.sample(*area,t,centre);
+    timer.sample(*area,t+=3,outside);
+    timer.sample(*area,t+=200,centre);
+    timer.sample(*area,t+=20,{});
+    timer.sample(*area,t+=50,centre);
+    timer.sample(*area,t+=1800,centre);
+    check(timer.progress.seconds == 512, "Counted pause, exit, clock jump or missing fix");
+    while (timer.progress.seconds < 86399)
+        timer.sample(*area, t+=std::min(512, 86399-timer.progress.seconds),centre);
+    timer.sample(*area,++t,centre);
+    timer.sample(*area,++t,centre);
+    check(timer.progress.seconds == 86400, "24 hours not capped");
+    timer.sample(*area,t-5000,centre);
+    check(timer.progress.seconds == 0, "Rewind credited");
+    const auto drill = career::station("BD39", Orders::drill, -286145, 5673412);
+    check(drill && drill->seconds == 120 && drill->contains(-286145,5673412) &&
+          !drill->contains(-286145,5673913), "Drill extent");
+    Exchange e{"123456789ABC", 1, "194306020429", "BD39", true, true, {"U-707","SSTypeVIIC",{}}};
+    e.realism = 0;
+    auto old = e;
+    e.orders = Orders::patrol;
+    e.progress = {86399,true,true};
+    const auto packet = decode(encode(e));
+    check(packet && packet->progress.seconds == 86399 && packet->progress.inside &&
+          packet->realism == 0 && !samePatrol(old, *packet), "Order exchange");
+    e.orders = Orders::drill;
+    check(encode(e).empty(), "Real progress in a drill");
+    e.orders = Orders::patrol;
+    e.progress = {-1,true,true};
+    check(encode(e).empty(), "Inconsistent arrival");
+}
+
 void nativeDeparture(const fs::path& root) {
     const auto hostSave = root / "source/123.psc";
     const auto guestSave = root / "source/guest.psc";
@@ -592,8 +646,9 @@ void nativeDeparture(const fs::path& root) {
         boats.push_back(guest);
         boats.back().name = slot.boat;
     }
-    career::installMission(expanded, game, "English", &guestMission, careerSave, extra);
+    career::installMission(expanded, game, "English", &guestMission, careerSave, extra, career::Orders::patrol);
     auto eight = launch;
+    eight.orders = career::Orders::patrol;
     eight.revision = expanded.revision;
     const auto packet = sh3::share::packMission(game, expanded, false);
     check(packet.find("[Unit 8]\r\nName=U-97") != packet.npos &&
@@ -623,6 +678,13 @@ void nativeDeparture(const fs::path& root) {
     career::installMission(longBoat, game, "English", &longBoat, careerSave);
     checkSpacing(sh3::share::packMission(game, longBoat, false), 2, 133);
     const auto eightGame = root / "guest-game";
+    check(packet.find("[Objective 1]\r\nObjName=Reach patrol grid AL36") != packet.npos &&
+          packet.find("Patrol grid AL36 for 24 hours") != packet.npos, "Missing patrol order");
+    auto shifted = packet;
+    const auto zone = shifted.find("[MapZone 1]");
+    check(zone != shifted.npos, "Missing patrol zone");
+    shifted[shifted.find("Radius=", zone)+7] = '9';
+    rejects([&]{ sh3::share::installMission(shifted, eightGame, eight, boats[1], boats); }, "Altered zone accepted");
     auto wrongFleet = boats;
     std::swap(wrongFleet[3], wrongFleet[7]);
     rejects([&]{ sh3::share::installMission(packet, eightGame, eight, boats[1], wrongFleet); },
@@ -1031,6 +1093,7 @@ struct CareerPanelFixture {
         }
         wait([&]{return host.fleet_.size() == 2;}, "Custom guest save not sent");
         check(host.fleet_[1].equipment[14] == "FuMO61", "Wrong guest radar");
+        host.orders_ = port ? career::Orders::drill : career::Orders::patrol;
         host.lanRealism_ = port ? 0 : sh3::realism::all;
         step();
         check(host.fleet_.empty(), "Stale realism reply kept fleet ready");
@@ -1040,6 +1103,8 @@ struct CareerPanelFixture {
         wait([&]{return host.peerInstalled_;}, "Mission not installed");
         const auto name = career::missionName(*host.nativeMission_);
         const auto map = read(host.gamePath_ / "data/MultiMissions/English" / name / (name + ".mis"));
+        check(map.find("[Objective 1]") != map.npos && map.find("ZoneName=Coop_BD39") != map.npos &&
+              (map.find("CO-OP TEST") != map.npos) == port, "Wrong group orders");
         check(map.find("Lat=5673292.000000") != map.npos, "Wrong second VIIC spawn");
         wchar_t image[32768]{};
         check(GetModuleFileNameW(nullptr, image, 32768) != 0, "Test image");
@@ -1121,6 +1186,11 @@ int main(int argc, char** argv) {
             return 0;
         }
         Workspace workspace;
+        if (argc == 2 && std::string_view(argv[1]) == "--watch") {
+            patrolWatch();
+            std::cout << "Patrol orders, transit, gaps, re-entry and 24 hours passed\n";
+            return 0;
+        }
         if (argc == 2 && std::string_view(argv[1]) == "--realism") {
             sh3::realism::Match::testTable();
             const auto cfg = workspace.directory() / "GameplaySettings.cfg";

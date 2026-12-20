@@ -7,6 +7,8 @@
 #include "mission_cleanup.h"
 
 #include <algorithm>
+#include <charconv>
+#include <cmath>
 #include <cstring>
 #include <fstream>
 #include <map>
@@ -316,10 +318,36 @@ Scenario parseScenario(std::string_view packet, const patrol::Exchange& offer, c
     for (size_t i = 0; i < boats.size(); ++i)
         require(data.find(unit(static_cast<int>(i + 1), boats[i])) != data.npos,
                 "Миссия не совпадает с составом лодок.");
+    if (offer.orders != career::Orders::none) {
+        const auto start = data.find("\r\n[Unit 1]\r\n");
+        const auto boat = data.substr(start, data.find("\r\n[Unit 2]\r\n") - start);
+        const auto coordinate = [&](std::string_view key) {
+            const auto index = boat.find(key);
+            require(index != boat.npos);
+            const auto value = boat.substr(index + key.size());
+            double metres = 0;
+            const auto end = value.find("\r\n");
+            require(end < 32);
+            const auto parsed = std::from_chars(value.data(), value.data()+end, metres);
+            require(parsed.ec == std::errc{} && parsed.ptr == value.data()+end && std::abs(metres) <= 25000000);
+            return metres;
+        };
+        const auto area = career::station(offer.grid, offer.orders, coordinate("\r\nLong="), coordinate("\r\nLat="));
+        constexpr std::string_view key = "\r\nObjName=";
+        const auto pos = data.find(key);
+        require(area && pos != data.npos);
+        auto title = data.substr(pos + key.size());
+        title = title.substr(0, title.find("\r\n"));
+        require(title.size() <= 96 && title.find_first_of("[]\r\n%|") == title.npos &&
+                title.find(offer.grid) != title.npos);
+        const auto tail = career::reachSection(*area, title, offer.grid);
+        require(data.size() > tail.size() && data.substr(data.size()-tail.size()) == tail,
+                "Зона приказа не совпала с заданием хоста.");
+    }
     require(packet.empty() && data.find('\0') == data.npos &&
             data.rfind("\r\n[Mission]\r\nTitle=" + name + "\r\nMissionType=1\r\n", 0) == 0 &&
             data.find("\r\nCfgDate=" + offer.date.substr(0, 8) + "\r\n") != data.npos &&
-            std::count(data.begin(), data.end(), '[') == static_cast<int>(boats.size() + 1), "Миссия не совпадает с лодками и датой похода.");
+            std::count(data.begin(), data.end(), '[') == static_cast<int>(boats.size() + (offer.orders == career::Orders::none ? 1 : 3)), "Миссия не совпадает с лодками и датой похода.");
     return {name, language, data};
 }
 } // namespace

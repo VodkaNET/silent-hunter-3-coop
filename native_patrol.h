@@ -37,6 +37,11 @@ struct Scoreboard {
 
 bool validScore(const Score& score);
 
+struct Progress {
+    int seconds = -1; // -1 has never entered the patrol area
+    bool located = false;
+    bool inside = false;
+};
 struct Exchange {
     std::string id;
     int revision = 1;
@@ -47,6 +52,8 @@ struct Exchange {
     Boat boat;
     std::string returnDate;
     std::optional<Scoreboard> scores;
+    career::Orders orders = career::Orders::none;
+    Progress progress;
     int realism = -1; // -1 leaves LAN in control. Zero disables every restriction.
 };
 

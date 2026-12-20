@@ -97,6 +97,12 @@ void writeScores(std::ostream& out, const Scoreboard& scores) {
 }
 
 bool validExchange(const Exchange& data) {
+    const auto& p = data.progress;
+    if (data.orders != career::Orders::none) {
+        const auto area = career::station(data.grid, data.orders, 0, 0);
+        if (data.date.empty() || !area || p.seconds < -1 || p.seconds > area->seconds ||
+            (p.inside && (!p.located || p.seconds < 0))) return false;
+    } else if (p.seconds != -1 || p.inside || p.located) return false;
     return data.id.size() == 12 && std::all_of(data.id.begin(), data.id.end(), [](char c) {
         return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F');
     }) && data.revision > 0 && data.revision <= 10000 &&
@@ -279,7 +285,7 @@ bool validScore(const Score& score) {
 
 bool samePatrol(const Exchange& first, const Exchange& second) {
     return first.id == second.id && first.revision == second.revision &&
-        first.date == second.date && first.grid == second.grid && first.realism == second.realism;
+        first.date == second.date && first.grid == second.grid && first.realism == second.realism && first.orders == second.orders;
 }
 
 std::string encode(const Exchange& data) {
@@ -295,6 +301,9 @@ std::string encode(const Exchange& data) {
         else out << value;
     }
     if (data.realism >= 0) out << " R" << data.realism;
+    if (data.orders != career::Orders::none)
+        out << " Q" << static_cast<int>(data.orders) << ' ' << data.progress.seconds << ' '
+            << (data.progress.inside ? 2 : data.progress.located ? 1 : 0);
     if (!data.returnDate.empty()) out << ' ' << data.returnDate;
     if (data.scores) {
         if (data.scores->size() > 2) out << " N " << data.scores->size();
@@ -325,6 +334,15 @@ std::optional<Exchange> decode(std::string_view text) {
         if (!(in >> option) || option.size() < 2 || option.size() > 7 ||
             option.find_first_not_of("0123456789", 1) != std::string::npos) return {};
         exchange.realism = std::stoi(option.substr(1));
+    }
+    if (!(in >> std::ws).eof() && in.peek() == 'Q') {
+        std::string tag;
+        int status = -1;
+        if (!(in >> tag >> exchange.progress.seconds >> status) || (tag != "Q1" && tag != "Q2") ||
+            status < 0 || status > 2) return {};
+        exchange.orders = tag == "Q1" ? career::Orders::patrol : career::Orders::drill;
+        exchange.progress.located = status != 0;
+        exchange.progress.inside = status == 2;
     }
     if (!(in >> std::ws).eof()) {
         if (!(in >> exchange.returnDate)) return {};

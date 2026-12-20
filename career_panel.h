@@ -5,6 +5,7 @@
 #include "panel_images.h"
 #include "live_session.h"
 #include "native_patrol.h"
+#include "patrol_watch.h"
 #include "port_save.h"
 #include "patrol_share.h"
 #include "lan_score_image.h"
@@ -127,6 +128,13 @@ private:
     std::string localClass_;
     std::optional<int> localRealism_;
     int lanRealism_ = -1;
+    sh3::career::Orders orders_ = sh3::career::Orders::none;
+    sh3::patrol::Watch watch_;
+    std::future<std::unique_ptr<sh3::patrol::HostTrack>> locating_;
+    std::unique_ptr<sh3::patrol::HostTrack> track_;
+    bool searchStarted_ = false;
+    std::int64_t lastSample_ = 0;
+    void updateWatch(const sh3::LiveState& live, sh3::patrol::State state);
     DWORD nativePid_ = 0;
     bool nativeInMission_ = false;
     std::optional<sh3::career::Manifest> nativeMission_;
