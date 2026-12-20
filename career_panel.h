@@ -28,7 +28,7 @@ public:
     CareerPanel(std::filesystem::path directory, const sh3::LanSettings& room);
     void update(const sh3::LiveState& live, const std::string& received, std::uint32_t address);
     void draw(HWND window, const PanelGraphics& graphics);
-    void scoreShortcut(bool confirm);
+    void scoreShortcut(bool confirm, bool automatic = false);
     void overlay(OverlayContent& content, bool tab) const;
     void drawMultiplayer(HWND window, const PanelGraphics& graphics);
     void playerNames(std::string host, std::string guest);
@@ -57,6 +57,7 @@ private:
     void selectNativeMode(bool career);
     void drawNative(HWND window, bool career, const PanelGraphics& graphics);
     void drawBoat(const PanelGraphics& graphics);
+    void logPatrol(const std::string& line) const;
     void updateScores();
     void saveScores(sh3::patrol::Exchange local);
     void notify(std::wstring text, int seconds = 5);
@@ -88,7 +89,7 @@ private:
     std::future<std::string> download_;
     std::chrono::steady_clock::time_point retryAt_{}, scanAt_{};
     std::filesystem::file_time_type boatStamp_{};
-    std::string pendingPacket_;
+    std::string pendingPacket_, departurePacket_;
     std::wstring transferNotice_;
     bool german_ = false;
     bool fileError_ = false;
@@ -121,6 +122,8 @@ private:
     std::wstring notice_;
     std::string lastPatrolDate_, scoreDate_;
     bool automaticCapture_ = false;
+    bool scoresAcknowledged_ = false;
+    std::string lastAutoError_;
     std::chrono::steady_clock::time_point noticeUntil_{}, nextCapture_{}, previewUntil_{};
     int scoreHostRow_ = -1;
     std::chrono::steady_clock::time_point nextReturnWrite_{};

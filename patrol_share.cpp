@@ -266,10 +266,16 @@ std::string packMission(const Path& game, const career::Manifest& mission, bool 
     return packet;
 }
 
-void installMission(std::string_view packet, const Path& game, const patrol::Exchange& offer,
-                    const patrol::Boat& guest) {
+namespace {
+struct Scenario {
+    std::string name;
+    std::string_view language, data;
+};
+
+Scenario parseScenario(std::string_view packet, const patrol::Exchange& offer, const patrol::Boat& guest) {
     require(!patrol::encode(offer).empty() && !offer.date.empty() && offer.installed);
-    const auto root = missionRoot(game, take(packet));
+    const auto language = take(packet);
+    require(language == "English" || language == "German");
     const auto data = take(packet, 32768);
     const auto name = "Coop_" + offer.id + "_1_R" + std::to_string(offer.revision);
     const auto unit = [](int slot, const patrol::Boat& boat) {
@@ -280,6 +286,32 @@ void installMission(std::string_view packet, const Path& game, const patrol::Exc
             data.find(unit(1, offer.boat)) != data.npos && data.find(unit(2, guest)) != data.npos &&
             data.find("\r\nCfgDate=" + offer.date.substr(0, 8) + "\r\n") != data.npos &&
             std::count(data.begin(), data.end(), '[') == 3, "Миссия не совпадает с лодками и датой похода.");
+    return {name, language, data};
+}
+} // namespace
+
+void archiveDeparture(std::string_view packet, const Path& logs, const patrol::Exchange& offer,
+                      const patrol::Boat& guest) {
+    const auto scenario = parseScenario(packet, offer, guest);
+    require(offer.returnDate.empty());
+    auto profile = offer;
+    profile.installed = profile.armed = false;
+    const auto hostData = patrol::encode(profile);
+    profile.boat = guest;
+    const auto guestData = patrol::encode(profile);
+    require(!hostData.empty() && !guestData.empty());
+    Staging stage(logs);
+    writeNew(stage.path / (scenario.name + ".mis"), scenario.data);
+    writeNew(stage.path / "host.state", hostData);
+    writeNew(stage.path / "guest.state", guestData);
+    writeNew(stage.path / "language.txt", scenario.language);
+    stage.publish(logs / "departure");
+}
+
+void installMission(std::string_view packet, const Path& game, const patrol::Exchange& offer,
+                    const patrol::Boat& guest) {
+    const auto [name, language, data] = parseScenario(packet, offer, guest);
+    const auto root = missionRoot(game, language);
     const auto destination = root / name;
     const auto filename = name + ".mis";
     if (fs::exists(destination)) {

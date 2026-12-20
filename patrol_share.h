@@ -16,6 +16,8 @@ std::string packCareer(const Path& source);
 Path installCareer(std::string_view packet, const Path& cfg, const patrol::Exchange& offer);
 Path latestSave(const Path& root);
 std::string packMission(const Path& game, const career::Manifest& mission, bool german);
+void archiveDeparture(std::string_view packet, const Path& logs, const patrol::Exchange& offer,
+                      const patrol::Boat& guest);
 void installMission(std::string_view packet, const Path& game, const patrol::Exchange& offer,
                     const patrol::Boat& guest);
 

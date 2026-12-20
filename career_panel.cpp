@@ -197,6 +197,14 @@ CareerPanel::CareerPanel(std::filesystem::path directory, const sh3::LanSettings
     }
 }
 
+void CareerPanel::logPatrol(const std::string& line) const {
+    if (nativeJournal_.empty()) return;
+    using namespace std::chrono;
+    std::ofstream out(nativeJournal_.parent_path() / "patrol.log", std::ios::app);
+    out << duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count()
+        << ' ' << line.substr(0, line.find_first_of("\r\n")) << '\n';
+}
+
 void CareerPanel::resetReports() {
     hostFields_ = {};
     guestFields_ = {};
@@ -265,6 +273,26 @@ void CareerPanel::update(const sh3::LiveState& live, const std::string& received
         scoreImage_.reset();
         scoreHostRow_ = -1;
         nextReturnWrite_ = {};
+        scoresAcknowledged_ = false;
+        lastAutoError_.clear();
+        if (!nativeJournal_.empty() && !departurePacket_.empty()) {
+            const auto host = guest_ ? nativePeer_ : nativeExchange();
+            const auto& guestBoat = guest_ ? nativeBoat_ : installedGuest_;
+            if (host && guestBoat && !host->date.empty()) {
+                try {
+                    sh3::share::archiveDeparture(departurePacket_, nativeJournal_.parent_path(), *host, *guestBoat);
+                    logPatrol("departure_archived");
+                } catch (const std::exception& error) {
+                    logPatrol(std::string("departure_archive_failed ") + error.what());
+                }
+            }
+        }
+    }
+    if (!guest_ && !scoresAcknowledged_ && nativeReturn_ && nativeReturn_->scores && nativePeer_ &&
+        sh3::patrol::samePatrol(*nativeReturn_, *nativePeer_) && nativePeer_->scores == nativeReturn_->scores &&
+        nativePeer_->returnDate == nativeReturn_->returnDate) {
+        logPatrol("scores_acknowledged");
+        scoresAcknowledged_ = true;
     }
     if (guest_ && nativePeer_ && !nativePeer_->returnDate.empty() &&
         (!nativeReturn_ || (nativePeer_->scores && !nativeReturn_->scores)) &&
@@ -273,6 +301,7 @@ void CareerPanel::update(const sh3::LiveState& live, const std::string& received
             if (nativePeer_->scores) sh3::patrol::recordScores(nativeJournal_.parent_path(), *nativePeer_);
             else sh3::patrol::recordReturn(nativeJournal_.parent_path(), *nativePeer_);
             nativeReturn_ = *nativePeer_;
+            logPatrol(nativePeer_->scores ? "scores_received" : "return_date_received");
             nativeMessage_.clear();
         } catch (const std::exception& error) {
             nativeMessage_ = error.what();
@@ -449,6 +478,7 @@ void CareerPanel::resetShare() {
     shareText_.clear();
     transferError_.clear();
     pendingPacket_.clear();
+    departurePacket_.clear();
     retryAt_ = {};
 }
 
@@ -472,7 +502,8 @@ void CareerPanel::prepareMission() {
     second.boat = nativePeer_->boat.name;
     second.boatClass = nativePeer_->boat.type;
     sh3::career::installMission(prepared, gamePath_, german_ ? "German" : "English", &second, nativeSource_);
-    if (publisher_) publisher_->setMission(prepared.revision, sh3::share::packMission(gamePath_, prepared, german_));
+    departurePacket_ = sh3::share::packMission(gamePath_, prepared, german_);
+    if (publisher_) publisher_->setMission(prepared.revision, departurePacket_);
     nativeMission_ = std::move(prepared);
     nativeNeedsNewRevision_ = false;
     installedGuest_ = nativePeer_->boat;
@@ -527,6 +558,7 @@ void CareerPanel::updateShare(bool offered) {
                 notify(L"Карьера доступна · " + seedRoot_.filename().wstring());
             } else if (needMission && nativeBoat_) {
                 sh3::share::installMission(packet, gamePath_, host, *nativeBoat_);
+                departurePacket_ = std::move(packet);
                 missionRevision_ = revision;
                 shareText_ = "Миссия установлена. Войди в LAN-лобби SH3.";
                 notify(L"Миссия установлена · открой LAN");
@@ -825,13 +857,16 @@ void CareerPanel::drawNative(HWND window, bool career, const PanelGraphics& grap
         }
         if (!guest_ && local->returnDate.empty() && !scoreImage_ && state.state == sh3::patrol::State::applied && nativeInMission_ &&
                    nativeDate_ >= local->date) {
-            if (ImGui::SmallButton("Зафиксировать возвращение")) {
+            if (ImGui::SmallButton("Сохранить только дату возвращения")) {
                 auto returned = *local;
                 returned.returnDate = nativeDate_;
                 sh3::patrol::recordReturn(state.journal.parent_path(), returned);
                 nativeReturn_ = std::move(returned);
+                logPatrol("return_date_only date=" + nativeDate_);
+                notify(L"Дата сохранена · итоги пока не записаны");
                 nativeMessage_.clear();
             }
+            ImGui::TextDisabled("Для записи итогов, даже нулевых, подтверди таблицу SH3.");
         }
     }
     if (!career) ImGui::TextWrapped("Открой обычную LAN-миссию в SH3. Панель перенесёт настройки лодок. Дату и приказы задаёт миссия.");
@@ -919,6 +954,7 @@ void CareerPanel::drawNativeScores(HWND window, const sh3::patrol::Exchange& loc
         }
         return;
     }
+    if (!local.returnDate.empty()) ImGui::TextDisabled("Сохранена только дата. Итоги не подтверждены.");
     if (guest_) {
         ImGui::TextDisabled("Ожидаю итоговую таблицу от хоста.");
         return;
@@ -937,6 +973,7 @@ void CareerPanel::drawNativeScores(HWND window, const sh3::patrol::Exchange& loc
             automaticCapture_ = false;
             scoreDate_ = local.returnDate.empty() ? lastPatrolDate_ : local.returnDate;
             scoreImageJournal_ = nativeJournal_;
+            logPatrol("scores_read source=file date=" + scoreDate_);
             scoreReading_ = std::async(std::launch::async, [file] { return sh3::patrol::readScoreImage(file); });
             nativeMessage_.clear();
             return;
@@ -971,14 +1008,20 @@ void CareerPanel::saveScores(sh3::patrol::Exchange local) {
     if (local.returnDate.empty()) local.returnDate = scoreDate_;
     local.scores = sh3::patrol::Scoreboard{scoreImage_->rows[scoreHostRow_].score,
                                          scoreImage_->rows[1 - scoreHostRow_].score};
-    sh3::patrol::recordScores(nativeJournal_.parent_path(), local);
+    try {
+        sh3::patrol::recordScores(nativeJournal_.parent_path(), local);
+    } catch (const std::exception& error) {
+        logPatrol(std::string("scores_save_failed ") + error.what());
+        throw;
+    }
+    logPatrol("scores_saved host_row=" + std::to_string(scoreHostRow_ + 1) + " date=" + local.returnDate);
     nativeReturn_ = std::move(local);
     scoreImage_.reset();
     nativeMessage_.clear();
     notify(L"Итоги сохранены · Tab для сверки");
 }
 
-void CareerPanel::scoreShortcut(bool confirm) {
+void CareerPanel::scoreShortcut(bool confirm, bool automatic) {
     const auto local = nativeExchange();
     if (!local || guest_ || local->date.empty() || !nativeStartup_.appliedFor(*local) || local->scores) return;
     try {
@@ -986,19 +1029,27 @@ void CareerPanel::scoreShortcut(bool confirm) {
             if (scoreHostRow_ >= 0 && scoreImage_ && std::chrono::steady_clock::now() < previewUntil_) {
                 saveScores(*local);
             } else if (scoreImage_ && scoreHostRow_ >= 0) {
+                logPatrol("scores_preview_reopened");
                 previewUntil_ = std::chrono::steady_clock::now() + std::chrono::seconds(20);
-            } else notify(L"Проверь таблицу в разделе «Карьера»");
+            } else {
+                logPatrol("scores_confirmation_blocked");
+                notify(L"Проверь таблицу в разделе «Карьера»");
+            }
             return;
         }
         if (scoreReading_.valid()) return;
         scoreDate_ = local->returnDate.empty() ? lastPatrolDate_ : local->returnDate;
         if (scoreDate_.empty()) {
+            logPatrol("scores_date_missing");
             notify(L"Нет игровой даты этого похода");
             return;
         }
         scoreImage_.reset();
         scoreHostRow_ = -1;
-        automaticCapture_ = false;
+        automaticCapture_ = automatic;
+        if (!automatic || lastAutoError_.empty()) {
+            logPatrol(std::string("scores_read source=") + (automatic ? "auto" : "F8") + " date=" + scoreDate_);
+        }
         scoreImageJournal_ = nativeJournal_;
         scoreReading_ = std::async(std::launch::async, [pid = nativePid_] { return sh3::patrol::readScoreWindow(pid); });
     } catch (const std::exception& error) {
@@ -1024,10 +1075,16 @@ void CareerPanel::updateScores() {
                                      static_cast<DWORD>(std::size(name)), (cfgPath_ / "main.cfg").c_str());
             scoreHostRow_ = sh3::patrol::findHostRow(image, name);
             scoreImage_ = std::move(image);
+            lastAutoError_.clear();
+            logPatrol("scores_preview host_row=" + std::to_string(scoreHostRow_ + 1));
             previewUntil_ = now + seconds(20);
             if (scoreHostRow_ < 0) notify(L"Выбери хоста в разделе «Карьера»");
             nativeMessage_.clear();
         } catch (const std::exception& error) {
+            if (current && (!automaticCapture_ || lastAutoError_ != error.what())) {
+                logPatrol(std::string(automaticCapture_ ? "scores_auto_failed " : "scores_read_failed ") + error.what());
+                if (automaticCapture_) lastAutoError_ = error.what();
+            }
             if (current && !automaticCapture_) {
                 nativeMessage_ = error.what();
                 notify(L"Таблица не прочитана · Ctrl+Shift+F8");
@@ -1035,15 +1092,14 @@ void CareerPanel::updateScores() {
         }
         return;
     }
-    // Never sample the desktop. Watch only the attached game after its clock disappears.
+    // Never sample the desktop. Watch only the attached game after its clock disappears or return is recorded.
     if (!active || !nativePid_ || scoreImage_ || lastPatrolDate_.empty() ||
         (nativeInMission_ && local->returnDate.empty()) || now < nextCapture_) return;
     DWORD owner = 0;
     GetWindowThreadProcessId(GetForegroundWindow(), &owner);
     if (owner != nativePid_) return;
     nextCapture_ = now + seconds(3);
-    scoreShortcut(false);
-    automaticCapture_ = true;
+    scoreShortcut(false, true);
 }
 
 void CareerPanel::overlay(OverlayContent& content, bool tab) const {
