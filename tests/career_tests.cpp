@@ -261,6 +261,14 @@ void lan(const fs::path& root) {
           "Outdated guest readiness did not expire while time packets kept flowing");
     patrol::Exchange launch{campaign.next.id, campaign.next.revision, campaign.next.date, campaign.next.grid,
                             true, true, patrol::readBoat(root / "source/123.psc")};
+    const auto legacy = patrol::encode(launch);
+    check(patrol::decode(legacy)->realism == -1, "Legacy LAN override");
+    for (const auto& malformed : {" R", " R-1", " R131072", " R2x", " R1 R0", " R999999999999"})
+        check(!patrol::decode(legacy + malformed), "Invalid LAN realism accepted");
+    launch.realism = sh3::realism::all + 1;
+    check(patrol::encode(launch).empty(), "Invalid realism sent");
+    launch.realism = 0;
+    check(!patrol::samePatrol(launch, *patrol::decode(legacy)), "Mismatched realism acknowledged");
     auto reply = launch;
     reply.boat = {"U-6", "SSTypeIIA", {}};
     reply.installed = false;
@@ -271,13 +279,13 @@ void lan(const fs::path& root) {
         const auto seenByGuest = patrol::decode(guest.careerFrame());
         return seenByHost && seenByHost->boat == reply.boat && seenByHost->armed &&
             seenByGuest && seenByGuest->boat == launch.boat && seenByGuest->installed &&
-            seenByGuest->date == launch.date;
+            seenByGuest->date == launch.date && seenByHost->realism == 0 && seenByGuest->realism == 0;
     }), "The native departure profiles did not travel over the LAN link");
     launch.returnDate = "193909062025";
     host.setCareerFrame(patrol::encode(launch));
     check(wait([&] {
         const auto returned = patrol::decode(guest.careerFrame());
-        if (!returned || returned->returnDate != launch.returnDate) return false;
+        if (!returned || returned->realism != 0 || returned->returnDate != launch.returnDate) return false;
         reply.returnDate = returned->returnDate;
         guest.setCareerFrame(patrol::encode(reply));
         const auto confirmed = patrol::decode(host.careerFrame());
@@ -1023,6 +1031,11 @@ struct CareerPanelFixture {
         }
         wait([&]{return host.fleet_.size() == 2;}, "Custom guest save not sent");
         check(host.fleet_[1].equipment[14] == "FuMO61", "Wrong guest radar");
+        host.lanRealism_ = port ? 0 : sh3::realism::all;
+        step();
+        check(host.fleet_.empty(), "Stale realism reply kept fleet ready");
+        wait([&]{return host.fleet_.size() == 2 && guest.nativeExchange() &&
+                       guest.nativeExchange()->realism == host.lanRealism_;}, "Realism not echoed");
         host.prepareMission();
         wait([&]{return host.peerInstalled_;}, "Mission not installed");
         const auto name = career::missionName(*host.nativeMission_);
@@ -1071,6 +1084,10 @@ struct CareerPanelFixture {
         }
         for (auto panel : {&host, &guest}) {
             const auto journal = read(panel->nativeStartup_.status().journal);
+            check(journal.find("realism unavailable") != std::string::npos &&
+                  panel->nativeStartup_.status().liveRealism == -1 &&
+                  !fs::exists(panel->cfgPath_ / "GameplaySettings.cfg"),
+                  "Unsupported game bypassed the realism guard or changed the local config");
             check(journal.find("armament skipped unsupported game image") != std::string::npos &&
                   journal.find("armament generated_local=different fields=Z01") != std::string::npos,
                   "Unsupported build or stock mount mismatch was not reported");
@@ -1104,6 +1121,16 @@ int main(int argc, char** argv) {
             return 0;
         }
         Workspace workspace;
+        if (argc == 2 && std::string_view(argv[1]) == "--realism") {
+            sh3::realism::Match::testTable();
+            const auto cfg = workspace.directory() / "GameplaySettings.cfg";
+            write(cfg, "[Current]\nLimitedBatteries=false\n");
+            check(!sh3::realism::read(cfg), "Incomplete realism read as zero");
+            sh3::realism::apply(cfg, 0);
+            check(sh3::realism::read(cfg) == 0, "Failed to read all-off profile");
+            std::cout << "LAN realism and restoration passed\n";
+            return 0;
+        }
         if (argc == 2 && std::string_view(argv[1]) == "--crew") {
             crewArmament(workspace.directory());
             std::cout << "Crew presets and restoration passed\n";

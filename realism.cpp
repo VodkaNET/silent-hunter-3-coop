@@ -2,6 +2,8 @@
 #define NOMINMAX
 #include <windows.h>
 #include "realism.h"
+#include "time_control.h"
+#include <cstring>
 
 #include <algorithm>
 #include <fstream>
@@ -34,6 +36,125 @@ std::pair<std::string_view, std::string_view> assignment(std::string_view line) 
 }
 
 } // namespace
+
+namespace {
+using Flags = std::array<std::uint32_t, options.size()>;
+
+template<class T>
+bool fetch(HANDLE game, std::uintptr_t address, T& data) {
+    SIZE_T size{};
+    return ReadProcessMemory(game, reinterpret_cast<const void*>(address), &data, sizeof(data), &size) &&
+           size == sizeof(data);
+}
+
+std::uintptr_t settingsAddress(HANDLE game) {
+    const auto base = verifiedUtilsBase(game);
+    // Utils.dll 1.4 GetGameplaySettings returns the address of 17 DWORDs.
+    // The percentage table immediately following them is unrelated.
+    const auto address = base + 0xd0a0;
+    std::array<unsigned char, 6> getter{};
+    Flags keys{};
+    MEMORY_BASIC_INFORMATION region{};
+    if (!fetch(game, base + 0x13f0, getter) || getter.front() != 0xb8 || getter.back() != 0xc3 ||
+        std::memcmp(&address, getter.data() + 1, 4) != 0 || !fetch(game, base + 0xd058, keys) ||
+        !VirtualQueryEx(game, reinterpret_cast<void*>(address), &region, sizeof(region)) ||
+        region.Type != MEM_IMAGE || region.Protect != PAGE_READWRITE ||
+        reinterpret_cast<std::uintptr_t>(region.AllocationBase) != base ||
+        address + sizeof(Flags) > reinterpret_cast<std::uintptr_t>(region.BaseAddress) + region.RegionSize)
+        throw std::runtime_error("unrecognized gameplay table");
+    for (size_t i = 0; i < keys.size(); ++i) {
+        char key[32]{};
+        if (keys[i] < base + 0x9000 || keys[i] > base + 0x9fff ||
+            !fetch(game, keys[i], key) || !std::memchr(key, 0, sizeof(key)) ||
+            std::strcmp(key, options[i].key) != 0)
+            throw std::runtime_error("gameplay key order mismatch");
+    }
+    return address;
+}
+} // namespace
+
+struct Match::Table {
+    Handle game;
+    std::uintptr_t address;
+    Table(DWORD pid, bool writable)
+        : game(OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ | (writable ? writeAccess : 0), FALSE, pid)),
+          address(settingsAddress(game.get())) {}
+#ifdef SH3_ARMAMENT_TEST
+    explicit Table(void* fixture)
+        : game(OpenProcess(PROCESS_VM_READ | writeAccess, FALSE, GetCurrentProcessId())),
+          address(reinterpret_cast<std::uintptr_t>(fixture)) {}
+#endif
+
+    int readMask() const {
+        Flags flags{};
+        if (!fetch(game.get(), address, flags)) return -1;
+        int result = 0;
+        for (size_t i = 0; i < flags.size(); ++i) {
+            if (flags[i] > 1) return -1;
+            if (flags[i]) result |= 1 << i;
+        }
+        return result;
+    }
+
+    bool replace(int expected, int desired) {
+        if (expected < 0 || desired < 0 || desired > all || readMask() != expected) return false;
+        Flags flags{};
+        for (size_t i = 0; i < flags.size(); ++i) flags[i] = (desired >> i) & 1;
+        SIZE_T size{};
+        return WriteProcessMemory(game.get(), reinterpret_cast<void*>(address), &flags, sizeof(flags), &size)
+            && size == sizeof(flags) && readMask() == desired;
+    }
+};
+
+Match::Match(unsigned long pid, int wanted)
+    : table_(std::make_unique<Table>(pid, wanted >= 0)), wanted_(wanted) {}
+Match::~Match() { restore(); }
+int Match::current() const { return table_->readMask(); }
+
+bool Match::sync(int observed) {
+    if (observed < 0 || wanted_ < 0) return false;
+    if (observed == wanted_) return current() == wanted_;
+    if (!table_->replace(observed, wanted_)) return false;
+    // If LAN supplied a new preset during load, that is the last local value to restore.
+    original_ = observed;
+    return true;
+}
+
+bool Match::restore() {
+    if (original_ < 0) return true;
+    if (!table_->replace(wanted_, original_)) return false;
+    original_ = -1;
+    return true;
+}
+
+#ifdef SH3_ARMAMENT_TEST
+Match::Match(void* fixture, int wanted) : table_(std::make_unique<Table>(fixture)), wanted_(wanted) {}
+void Match::testTable() {
+    struct { Flags flags{}; unsigned guard = 0x12345678; } data;
+    for (int i : {0, 2, 5, 9, 10}) data.flags[i] = 1;
+    const auto original = data.flags;
+    auto verify = [](bool ok) { if (!ok) throw std::runtime_error("Realism table invariant"); };
+    {
+        Match disabled(&data.flags, -1);
+        verify(!disabled.sync(1573) && data.flags == original);
+        Match host(&data.flags, 0);
+        verify(host.current() == 1573 && !host.sync(1) && host.sync(1573));
+        verify(host.current() == 0 && !data.flags.front());
+        data.flags = original; // SH3 reloads the LAN preset.
+        verify(host.sync(1573) && host.current() == 0);
+    }
+    verify(data.flags == original);
+    {
+        Match guest(&data.flags, all);
+        verify(guest.sync(1573) && guest.current() == all);
+        data.flags[0] = 0;
+        verify(!guest.restore() && guest.current() == all - 1);
+        data.flags[5] = 2;
+        verify(guest.current() == -1 && !guest.sync(-1));
+    }
+    verify(data.flags[5] == 2 && data.guard == 0x12345678);
+}
+#endif
 
 std::optional<int> read(const std::filesystem::path& file) {
     std::ifstream input(file);

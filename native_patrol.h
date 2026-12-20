@@ -47,6 +47,7 @@ struct Exchange {
     Boat boat;
     std::string returnDate;
     std::optional<Scoreboard> scores;
+    int realism = -1; // -1 leaves LAN in control. Zero disables every restriction.
 };
 
 Boat readBoat(const std::filesystem::path& path);
@@ -63,6 +64,8 @@ struct Status {
     State state = State::idle;
     std::string detail;
     std::filesystem::path journal;
+    int liveRealism = -1;
+    bool realismReleased = false;
 };
 
 // Index zero is the host. PlayerSettings.cfg is local, numbered files follow LAN join order.
@@ -87,6 +90,8 @@ public:
     }
     bool peerReady() const { return peerReady_; }
     void missionRunning() { running_ = true; }
+    void endRealism() { endRealism_ = true; }
+    void menuDetected() { if (running_) endRealism(); }
     void cancel();
     Status status() const;
 
@@ -96,6 +101,7 @@ private:
     mutable std::mutex mutex_;
     Status status_;
     std::atomic<bool> running_{false};
+    std::atomic<bool> endRealism_{false};
     std::atomic<bool> stop_{false};
     std::atomic<bool> applied_{false};
     std::atomic<bool> peerReady_{false};

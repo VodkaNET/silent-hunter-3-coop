@@ -108,6 +108,14 @@ static_assert(offsetof(ScaleFields, scaleLimit) == scaleLimitOffset - appliedSca
 
 } // namespace
 
+std::uintptr_t verifiedUtilsBase(HANDLE process) {
+    const auto pid = GetProcessId(process);
+    requireGame(pid, gameProcesses());
+    const auto module = utilsModule(pid);
+    locateManager(process, module);
+    return reinterpret_cast<std::uintptr_t>(module.modBaseAddr);
+}
+
 TimeClient::TimeClient(DWORD id, DWORD extraAccess, bool captureClock)
     : pid(id),
       process_(OpenProcess(PROCESS_VM_READ | SYNCHRONIZE | extraAccess |

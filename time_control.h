@@ -89,6 +89,7 @@ private:
     bool armed_ = false;
 };
 
+std::uintptr_t verifiedUtilsBase(HANDLE process);
 std::vector<DWORD> gameProcesses();
 void requireGame(DWORD pid, const std::vector<DWORD>& ids);
 bool restoreNormalScale(const TimeClient& client, float scale = trialScale);

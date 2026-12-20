@@ -130,22 +130,35 @@ void realismOptions(int& mask, const std::filesystem::path& file) {
     constexpr int normal = (1 << 0) | (1 << 2) | (1 << 5) | (1 << 9) | (1 << 10);
     bool shared = mask >= 0;
     if (ImGui::Checkbox("Общие настройки реализма", &shared)) {
-        mask = shared ? sh3::realism::read(file).value_or(normal) : -1;
+        mask = shared ? sh3::realism::read(file).value_or(-1) : -1;
+        if (shared && mask < 0) ImGui::OpenPopup("realismReadError");
     }
-    if (!shared) return;
-    if (ImGui::SmallButton("Прочитать текущие настройки SH3")) mask = sh3::realism::read(file).value_or(mask);
-    ImGui::SameLine();
-    if (ImGui::SmallButton("Все включены")) mask = (1 << sh3::realism::options.size()) - 1;
-    ImGui::SameLine();
-    if (ImGui::SmallButton("Обычные")) mask = normal;
-    if (ImGui::BeginTable("realism", 2, ImGuiTableFlags_SizingStretchSame)) {
-        for (size_t i = 0; i < sh3::realism::options.size(); ++i) {
-            ImGui::TableNextColumn();
-            const auto bit = 1 << i;
-            bool checked = (mask & bit) != 0;
-            if (ImGui::Checkbox(sh3::realism::options[i].label, &checked)) mask ^= bit;
+    bool failed = false;
+    if (mask >= 0 && ImGui::TreeNode("Настроить реализм")) {
+        if (ImGui::SmallButton("Прочитать текущие настройки SH3")) {
+            if (const auto current = sh3::realism::read(file)) mask = *current;
+            else failed = true;
         }
-        ImGui::EndTable();
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Все включены")) mask = (1 << sh3::realism::options.size()) - 1;
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Обычные")) mask = normal;
+        if (ImGui::BeginTable("realism", 2, ImGuiTableFlags_SizingStretchSame)) {
+            for (size_t i = 0; i < sh3::realism::options.size(); ++i) {
+                ImGui::TableNextColumn();
+                const auto bit = 1 << i;
+                bool checked = (mask & bit) != 0;
+                if (ImGui::Checkbox(sh3::realism::options[i].label, &checked)) mask ^= bit;
+            }
+            ImGui::EndTable();
+        }
+        ImGui::TreePop();
+    }
+    if (failed) ImGui::OpenPopup("realismReadError");
+    if (ImGui::BeginPopup("realismReadError")) {
+        ImGui::TextUnformatted("Не удалось прочитать все 17 параметров [Current] в GameplaySettings.cfg.");
+        ImGui::TextUnformatted("Сохрани настройки реализма в SH3 и повтори попытку.");
+        ImGui::EndPopup();
     }
 }
 
@@ -461,6 +474,15 @@ void CareerPanel::update(const sh3::LiveState& live, const std::string& received
         out << time << " mission_time=" << live.missionTime << '\n';
         lastNativeClock_ = live.missionTime;
     }
+    // A previous solo clock can remain visible until the LAN loading screen.
+    // Only treat an explicit menu clock after play, or a confirmed return, as the end.
+    if (nativeState.state == sh3::patrol::State::applied) {
+        if (nativeReturn_ || (guest_ && nativePeer_ && !nativePeer_->returnDate.empty() &&
+                             nativeStartup_.appliedFor(*nativePeer_)))
+            nativeStartup_.endRealism();
+        else if (nativeDate_.rfind("1900", 0) == 0)
+            nativeStartup_.menuDetected();
+    }
     if (!guest_) updateScores();
     if (guest_) {
         remote_ = sh3::career::decodeHost(received);
@@ -553,6 +575,7 @@ std::optional<sh3::patrol::Exchange> CareerPanel::nativeExchange() const {
     } else {
         local = {multiplayerId_, 1, {}, {}, installedGuest_.has_value(), false, *nativeBoat_};
     }
+    local.realism = lanRealism_;
     local.armed = nativeStartup_.armedFor(local) && preparedIds_.size() == roomRoster_.size() &&
         std::equal(preparedIds_.begin(), preparedIds_.end(), roomRoster_.begin(),
                    [](auto id, const auto& member){ return id == member.id; });
@@ -1142,7 +1165,33 @@ void CareerPanel::drawNative(HWND window, bool career, const PanelGraphics& grap
         }
     }
 
+    if (!guest_) {
+        const int before = lanRealism_;
+        ImGui::PushID("lanRealism");
+        ImGui::BeginDisabled(working || installedGuest_.has_value() || nativeReturn_.has_value());
+        realismOptions(lanRealism_, cfgPath_ / "GameplaySettings.cfg");
+        ImGui::EndDisabled();
+        ImGui::PopID();
+        if (before != lanRealism_) return; // Give the roster a frame to invalidate old acknowledgements.
+    }
     const auto local = showGuestReturn ? nativeReturn_ : nativeExchange();
+    if (local && local->realism >= 0) {
+        ImGui::Text("Реализм хоста · расход АКБ %s", (local->realism & 1) ? "включён" : "отключён");
+        if (state.state == sh3::patrol::State::applied && !nativeReturn_) {
+            if (state.realismReleased) {
+                ImGui::TextDisabled("Панель больше не управляет реализмом этой игры.");
+            } else {
+                if (state.liveRealism == local->realism)
+                    ImGui::TextUnformatted("Все 17 настроек в SH3 совпадают.");
+                else
+                    ImGui::TextWrapped("Настройки SH3 не подтверждены. Проверь строки realism в launch.log.");
+                if (state.liveRealism >= 0 && ImGui::SmallButton("Вернуть местные настройки после матча"))
+                    nativeStartup_.endRealism();
+            }
+        }
+    } else if (local) {
+        ImGui::TextDisabled("Реализм задаёт лобби SH3.");
+    }
     const bool matched = local && nativePeer_ && sh3::patrol::samePatrol(*local, *nativePeer_);
     if (!guest_ && local && roomRoster_.size() > 2 && fleet_.empty() && !nativeReturn_) {
         ImGui::TextWrapped("Входите в LAN-лобби SH3 в порядке номеров комнаты. Сверьте классы перед стартом.");

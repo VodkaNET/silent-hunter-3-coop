@@ -126,6 +126,7 @@ private:
     std::chrono::steady_clock::time_point nextLocalRead_{};
     std::string localClass_;
     std::optional<int> localRealism_;
+    int lanRealism_ = -1;
     DWORD nativePid_ = 0;
     bool nativeInMission_ = false;
     std::optional<sh3::career::Manifest> nativeMission_;

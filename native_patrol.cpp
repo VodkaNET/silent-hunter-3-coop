@@ -2,6 +2,7 @@
 #define NOMINMAX
 #include "native_patrol.h"
 #include "armament.h"
+#include "realism.h"
 #include "time_control.h"
 #include "lan_transport.h"
 #include "patrol_share.h"
@@ -99,6 +100,7 @@ bool validExchange(const Exchange& data) {
     return data.id.size() == 12 && std::all_of(data.id.begin(), data.id.end(), [](char c) {
         return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F');
     }) && data.revision > 0 && data.revision <= 10000 &&
+        data.realism >= -1 && data.realism <= realism::all &&
         validDeparture(data.date, data.grid) && validBoat(data.boat) &&
         (data.returnDate.empty() || (!data.date.empty() && career::validDate(data.returnDate) &&
                                      data.returnDate >= data.date)) &&
@@ -277,7 +279,7 @@ bool validScore(const Score& score) {
 
 bool samePatrol(const Exchange& first, const Exchange& second) {
     return first.id == second.id && first.revision == second.revision &&
-        first.date == second.date && first.grid == second.grid;
+        first.date == second.date && first.grid == second.grid && first.realism == second.realism;
 }
 
 std::string encode(const Exchange& data) {
@@ -292,6 +294,7 @@ std::string encode(const Exchange& data) {
         else if (value.find(' ') != value.npos) out << std::quoted(value);
         else out << value;
     }
+    if (data.realism >= 0) out << " R" << data.realism;
     if (!data.returnDate.empty()) out << ' ' << data.returnDate;
     if (data.scores) {
         if (data.scores->size() > 2) out << " N " << data.scores->size();
@@ -316,6 +319,12 @@ std::optional<Exchange> decode(std::string_view text) {
     for (auto& value : exchange.boat.equipment) {
         if (!(in >> std::quoted(value))) return {};
         if (value == "~") value.clear();
+    }
+    if (!(in >> std::ws).eof() && in.peek() == 'R') {
+        std::string option;
+        if (!(in >> option) || option.size() < 2 || option.size() > 7 ||
+            option.find_first_not_of("0123456789", 1) != std::string::npos) return {};
+        exchange.realism = std::stoi(option.substr(1));
     }
     if (!(in >> std::ws).eof()) {
         if (!(in >> exchange.returnDate)) return {};
@@ -500,6 +509,7 @@ void Startup::arm(DWORD pid, const Path& config, const Path& logFolder, const Ex
     stop_ = false;
     applied_ = false;
     running_ = false;
+    endRealism_ = false;
     std::filesystem::create_directories(logFolder);
     const auto suffix = L".coop-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64());
     const auto tag = (guestSide ? "guest-" : "host-") + host.id + "-" + std::to_string(host.revision) +
@@ -546,6 +556,18 @@ void Startup::arm(DWORD pid, const Path& config, const Path& logFolder, const Ex
             const auto gameOpen = [&] { return WaitForSingleObject(game.get(), 0) == WAIT_TIMEOUT; };
             log(journal, "armed pid=" + std::to_string(pid) + (host.date.empty() ? " mode=multiplayer" :
                 " mode=career date=" + host.date + " grid=" + host.grid));
+            std::optional<realism::Match> settings;
+            auto logMask = [&](const char* phase, int value) {
+                log(journal, std::string("realism phase=") + phase + " mask=" + std::to_string(value) +
+                    " LimitedBatteries=" + (value < 0 ? "unknown" : value & 1 ? "true" : "false") +
+                    " requested=" + std::to_string(host.realism));
+            };
+            try {
+                settings.emplace(pid, host.realism);
+                logMask("lobby", settings->current());
+            } catch (const std::exception& error) {
+                log(journal, std::string("realism unavailable: ") + error.what());
+            }
             const auto deadline = Clock::now() + 10min;
             bool matched = false;
             while (!stop_ && gameOpen() && Clock::now() < deadline) {
@@ -593,6 +615,47 @@ void Startup::arm(DWORD pid, const Path& config, const Path& logFolder, const Ex
                 replace(target.temporary, target.file, &target.rollback);
                 target.changed = true;
             }
+            // Only a verified start with all players ready may change gameplay.
+            // Recheck on load because SH3 can overwrite the lobby settings again.
+            int lastMask = -2, attempts = 0;
+            constexpr int maxAttempts = 4; // Never fight a continuously changing preset.
+            auto checkUntil = Clock::now() + 90s;
+            bool seenRunning = false;
+            auto checkSettings = [&] {
+                if (!settings) return;
+                const auto now = Clock::now();
+                const bool firstTick = running_ && !seenRunning;
+                if (firstTick) {
+                    seenRunning = true;
+                    checkUntil = now + 2s;
+                }
+                int value = settings->current();
+                if (firstTick || lastMask != value) {
+                    logMask(firstTick ? "running" : lastMask == -2 ? "loading" : "changed", value);
+                }
+                if (!stop_ && !endRealism_ && now < checkUntil && attempts < maxAttempts && host.realism >= 0 &&
+                    value >= 0 && value != host.realism && (firstTick || lastMask != value)) {
+                    ++attempts;
+                    const bool ok = settings->sync(value);
+                    value = settings->current();
+                    logMask(ok ? "applied" : "write_failed", value);
+                }
+                if (value != lastMask) {
+                    const std::lock_guard lock(mutex_);
+                    status_.liveRealism = value;
+                    lastMask = value;
+                }
+            };
+            auto releaseSettings = [&] {
+                if (!settings) return;
+                const bool restored = settings->restore();
+                logMask(restored ? "released" : "restore_skipped", settings->current());
+                settings.reset();
+                const std::lock_guard lock(mutex_);
+                status_.liveRealism = -1;
+                status_.realismReleased = true;
+            };
+            checkSettings();
             applied_ = true;
             // Inspect the untouched local profile, not the file our fallback just installed.
             const auto generated = readSection(targets.front().generated).fields;
@@ -622,6 +685,8 @@ void Startup::arm(DWORD pid, const Path& config, const Path& logFolder, const Ex
                 // Keep the presets only through initialisation. A stale menu
                 // clock cannot release them until it actually advances.
                 if (armament->active() && (running_ || Clock::now() >= releaseBy)) armament->restore();
+                if (endRealism_) releaseSettings();
+                else checkSettings();
                 // Restarting the same LAN match regenerates the entire stock profile set.
                 // Never overwrite one changed field, a different lobby or another fleet.
                 if (canReload && peerReady_ &&
@@ -637,9 +702,16 @@ void Startup::arm(DWORD pid, const Path& config, const Path& logFolder, const Ex
                         }
                         rewriteLogged.assign(targets.size(), false);
                         reportedMismatch = false;
+                        if (settings) {
+                            lastMask = -2;
+                            attempts = 0;
+                            checkUntil = Clock::now() + 90s;
+                            checkSettings();
+                        }
                         log(journal, "reapplied matching_lobby all_profiles");
                         publish(State::applied, "Повторный старт той же миссии. Профили восстановлены.");
                     } else if (!reportedMismatch) {
+                        releaseSettings();
                         log(journal, "reload_skipped different_lobby");
                         reportedMismatch = true;
                     }
@@ -675,6 +747,7 @@ void Startup::arm(DWORD pid, const Path& config, const Path& logFolder, const Ex
                     log(journal, "restored " + target.file.filename().string());
                 }
             } else {
+                releaseSettings();
                 log(journal, "panel closed while game was running; originals retained in log folder");
             }
             publish(State::finished, "Проверка завершена. Журнал сохранён.");
