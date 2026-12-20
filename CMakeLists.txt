@@ -30,7 +30,7 @@ target_link_libraries(sh3_imgui PUBLIC d3d11 dxgi d3dcompiler dwmapi)
 
 add_executable(sh3_panel WIN32 panel.cpp discord_presence.cpp panel_graphics.cpp panel_tabs.cpp panel_images.cpp player_panel.cpp panel_assets.rc
     live_session.cpp game_exit.cpp live_link.cpp lan_transport.cpp patrol_share.cpp mission_cleanup.cpp player_profile.cpp game_input.cpp career.cpp career_panel.cpp career_renown.cpp native_patrol.cpp port_save.cpp lan_score_image.cpp realism.cpp game_overlay.cpp)
-set_target_properties(sh3_panel PROPERTIES OUTPUT_NAME sh3_sync_panel_v18)
+set_target_properties(sh3_panel PROPERTIES OUTPUT_NAME sh3_sync_panel_v19)
 target_compile_definitions(sh3_panel PRIVATE UNICODE _UNICODE)
 target_include_directories(sh3_panel PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 set_property(SOURCE panel_assets.rc APPEND PROPERTY OBJECT_DEPENDS
