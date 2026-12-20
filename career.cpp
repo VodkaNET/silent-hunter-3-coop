@@ -2,6 +2,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include "career.h"
+#include "mission_cleanup.h"
 
 #include <algorithm>
 #include <array>
@@ -665,6 +666,7 @@ void installMission(const Manifest& m, const std::filesystem::path& game, std::s
         return;
     }
     atomicWrite(file, content, false);
+    sh3::missions::installed(game, file.parent_path(), content);
 }
 
 std::string encode(const PortView& state) {

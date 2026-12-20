@@ -4,8 +4,8 @@ IDI_SH3_APP ICON "assets/silent-hunter-iii.ico"
 IDR_SH3_LOGO RCDATA "assets/silent-hunter-iii.png"
 
 1 VERSIONINFO
-FILEVERSION 13,0,0,0
-PRODUCTVERSION 13,0,0,0
+FILEVERSION 14,0,0,0
+PRODUCTVERSION 14,0,0,0
 FILEOS 0x40004
 FILETYPE 1
 BEGIN
@@ -15,8 +15,8 @@ BEGIN
         BEGIN
             VALUE "FileDescription", SH3_TOOLS_TITLE
             VALUE "ProductName", SH3_TOOLS_TITLE
-            VALUE "FileVersion", "13.0.0.0"
-            VALUE "ProductVersion", "13.0.0.0"
+            VALUE "FileVersion", "14.0.0.0"
+            VALUE "ProductVersion", "14.0.0.0"
         END
     END
     BLOCK "VarFileInfo"

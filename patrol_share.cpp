@@ -3,6 +3,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include "patrol_share.h"
+#include "mission_cleanup.h"
 
 #include <algorithm>
 #include <cstring>
@@ -289,6 +290,7 @@ void installMission(std::string_view packet, const Path& game, const patrol::Exc
     Staging stage(root);
     writeNew(stage.path / filename, data);
     stage.publish(destination);
+    missions::installed(game, destination, data);
 }
 
 namespace {

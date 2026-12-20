@@ -322,6 +322,54 @@ std::string read(const fs::path& path) {
     return {std::istreambuf_iterator<char>(input), {}};
 }
 
+void missionCleanup(const fs::path& root) {
+    const auto game = root / "cleanup";
+    const auto folders = game / "data/MultiMissions";
+    const auto english = folders / "English";
+    const auto german = folders / "German";
+    fs::create_directories(german);
+    write(game / "sh3.exe", "");
+    write(game / "data/Submarine/NSS_Uboat7/NSS_Uboat7.cfg",
+          "[Unit]\nClassName=SSTypeVIIB\nUnitType=200\nHumanPlayable=YES\n");
+    write(english / "Storm/Storm.mis", "stock");
+    auto mission = career::importSave(root / "source/123.psc", "112233445566").next;
+    const auto install = [&](int revision, const char* language) {
+        mission.revision = revision;
+        career::installMission(mission, game, language);
+        const auto name = career::missionName(mission);
+        return folders / language / name / (name + ".mis");
+    };
+    const auto old = install(1, "English");
+    const auto duplicate = install(1, "English");
+    check(old == duplicate && fs::exists(old), "Repeated installation removed its own mission");
+    auto invalid = mission;
+    invalid.boatClass = "SSTypeMissing";
+    ++invalid.revision;
+    rejects([&] { career::installMission(invalid, game, "English"); }, "Unavailable class accepted");
+    check(fs::exists(old), "Failed install pruned previous scenario");
+    const auto changed = install(2, "German");
+    check(!fs::exists(old.parent_path()) && fs::exists(changed), "Cross-language cleanup failed");
+    write(changed, "manual revision");
+    const auto extras = install(3, "English");
+    write(extras.parent_path() / "Notes.txt", "keep me");
+    const auto locked = install(4, "English");
+    const auto handle = CreateFileW(locked.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                    OPEN_EXISTING, 0, nullptr);
+    check(handle != INVALID_HANDLE_VALUE, "Could not hold mission open");
+    const auto interim = install(5, "English");
+    check(fs::exists(locked), "An in-use mission was removed");
+    CloseHandle(handle);
+    const auto keep = install(6, "English");
+    check(!fs::exists(locked.parent_path()) && !fs::exists(interim.parent_path()), "Cleanup did not retry");
+    fs::remove(keep.parent_path() / "SH3-Coop.generated");
+    install(6, "English");
+    mission.id = "ABCDEF123456";
+    const auto latest = install(1, "English");
+    check(fs::exists(latest) && fs::exists(keep) && read(changed) == "manual revision" &&
+          fs::exists(extras) && read(extras.parent_path() / "Notes.txt") == "keep me" &&
+          read(english / "Storm/Storm.mis") == "stock", "Cleanup touched unowned or edited content");
+}
+
 void sharePatrol(const fs::path& root, const fs::path& careerSave, const fs::path& guestSave,
                  const career::Manifest& mission, const patrol::Exchange& launch, const std::string& briefing) {
     const auto game = root / "game";
@@ -384,6 +432,20 @@ void sharePatrol(const fs::path& root, const fs::path& careerSave, const fs::pat
     sh3::share::installMission(packet, guestGame, shared, guest);
     const auto target = missions / stock / (stock + ".mis");
     check(read(target) == briefing, "Mission bytes differ");
+    auto updated = mission;
+    ++updated.revision;
+    auto revisedOffer = shared;
+    revisedOffer.revision = updated.revision;
+    auto revisedPacket = packet;
+    const auto revisedName = career::missionName(updated);
+    check(revisedName.size() == stock.size(), "Fixture revision must fit the packet");
+    revisedPacket.replace(revisedPacket.find(stock), stock.size(), revisedName);
+    rejects([&] { sh3::share::installMission(revisedPacket, guestGame, shared, guest); }, "Wrong revision accepted");
+    check(read(target) == briefing, "Rejected packet deleted guest mission");
+    sh3::share::installMission(revisedPacket, guestGame, revisedOffer, guest);
+    check(!fs::exists(target.parent_path()) && fs::exists(missions / revisedName / (revisedName + ".mis")),
+          "Guest did not replace previous generated mission");
+    sh3::share::installMission(packet, guestGame, shared, guest);
     write(target, "guest edits");
     rejects([&] { sh3::share::installMission(packet, guestGame, shared, guest); }, "Mission overwritten");
 }
@@ -683,6 +745,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         cycle(workspace.directory());
+        missionCleanup(workspace.directory());
         players(workspace.directory());
         lan(workspace.directory());
         legacyAndRealism(workspace.directory());
