@@ -1,4 +1,5 @@
 #pragma once
+#include <functional>
 
 #include "lan_transport.h"
 #include "native_patrol.h"
@@ -12,6 +13,9 @@ using Path = std::filesystem::path;
 using Progress = std::atomic<int>;
 
 // The receiver supplies the destination. Network data cannot select a game or config folder.
+// Work only on a fresh staging copy. Publish with a non-replacing rename.
+void publishContinuation(const std::filesystem::path& source, int index, const std::string& name,
+                         bool guest, const std::function<void(const std::filesystem::path&)>& prepare);
 std::string packCareer(const Path& source, int portIndex = -1);
 Path installCareer(std::string_view packet, const Path& cfg, const patrol::Exchange& offer,
                    const Path& game = {}, int* portIndex = nullptr);

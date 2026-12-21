@@ -2,6 +2,7 @@
 
 #include <windows.h>
 #include "career.h"
+#include "career_return.h"
 #include "panel_images.h"
 #include "live_session.h"
 #include "native_patrol.h"
@@ -20,11 +21,22 @@ struct OverlayContent;
 
 namespace sh3::ui {
 
-enum class FileMode { careerSave, game, openArchive, saveArchive, patrol, scoreImage };
+enum class FileMode { careerSave, game, openArchive, saveArchive, patrol, results, scoreImage };
 std::filesystem::path configDirectory();
 std::filesystem::path selectFile(HWND owner, FileMode mode, const std::filesystem::path& initial = {});
 
 } // namespace sh3::ui
+
+class ReturnPanel {
+public:
+    void draw(HWND window, bool guest, const std::filesystem::path& logs,
+              const std::filesystem::path& detectedGame);
+private:
+    std::filesystem::path game_, selected_, source_;
+    bool opened_ = false, lost_ = false;
+    std::string notice_;
+    std::optional<sh3::patrol::ReturnPlan> plan_;
+};
 
 class CareerPanel {
     friend struct CareerPanelFixture;
@@ -39,7 +51,7 @@ public:
         return applied.empty() ? lobbyGrid_ : applied;
     }
     const sh3::Roster& patrolRoster() const { return departureRoster_; }
-    void draw(HWND window, const PanelGraphics& graphics);
+    void draw(HWND window, const PanelGraphics& graphics, ReturnPanel& returns);
     void scoreShortcut(bool confirm, bool automatic = false);
     void overlay(OverlayContent& content, bool tab) const;
     void drawMultiplayer(HWND window, const PanelGraphics& graphics);
@@ -159,6 +171,7 @@ private:
     std::filesystem::path lastScannedSave_;
     std::filesystem::file_time_type lastScannedStamp_{};
     std::string captainLabel(size_t slot) const;
+    unsigned lostBoats_ = 0;
     std::optional<sh3::patrol::Exchange> nativePeer_, nativeReturn_;
     std::string nativeDate_;
     std::filesystem::path scoreImageJournal_;

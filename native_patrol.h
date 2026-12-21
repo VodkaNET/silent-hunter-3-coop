@@ -28,6 +28,7 @@ struct Score {
 struct Scoreboard {
     Score host, guest;
     std::vector<Score> others{};
+    unsigned lostBoats = 0; // bit per departure slot, independent of the order on the SH3 scoreboard
     size_t size() const { return 2 + others.size(); }
     const Score& at(size_t i) const { return !i ? host : i == 1 ? guest : others.at(i - 2); }
     Score total() const;

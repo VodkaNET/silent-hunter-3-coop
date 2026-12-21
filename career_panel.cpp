@@ -36,6 +36,7 @@ std::filesystem::path selectFile(HWND owner, FileMode mode, const std::filesyste
     case FileMode::careerSave: dialog.lpstrFilter = L"Сохранение карьеры (*.psc)\0*.psc\0"; break;
     case FileMode::game: dialog.lpstrFilter = L"Silent Hunter III (sh3.exe)\0sh3.exe\0"; break;
     case FileMode::patrol: dialog.lpstrFilter = L"Журнал карьеры (Patrols_0.cfg)\0Patrols_0.cfg\0"; break;
+    case FileMode::results: dialog.lpstrFilter = L"Итоги похода (results.state)\0results.state\0"; break;
     case FileMode::scoreImage: dialog.lpstrFilter = L"Снимок экрана (*.png;*.jpg;*.jpeg;*.bmp)\0*.png;*.jpg;*.jpeg;*.bmp\0"; break;
     case FileMode::openArchive:
     case FileMode::saveArchive:
@@ -526,6 +527,7 @@ void CareerPanel::update(const sh3::LiveState& live, const std::string& received
     if (nativeState.journal != nativeJournal_) {
         nativeJournal_ = nativeState.journal;
         departurePid_ = nativePid_;
+        lostBoats_ = 0;
         nextCheckpoint_ = {};
         checkpointClock_.clear();
         checkpointProgress_ = {};
@@ -1510,10 +1512,11 @@ void CareerPanel::drawNativeScores(HWND window, const sh3::patrol::Exchange& loc
             for (const char* title : {"Игрок", "Торговый, т", "Военный, т", "Всего, т", "Заслуги"}) ImGui::TableSetupColumn(title);
             ImGui::TableHeadersRow();
             for (size_t i = 0; i < local.scores->size(); ++i)
-                row(captainLabel(i).c_str(), local.scores->at(i));
+                row((captainLabel(i) + ((local.scores->lostBoats & (1u << i)) ? " · лодка потеряна" : "")).c_str(), local.scores->at(i));
             row("Общее", local.scores->total());
             ImGui::EndTable();
         }
+        ImGui::TextWrapped("Для переноса в SH3 открой «Карьера → Возвращение» после закрытия игры.");
         if (!guest_) {
             const bool confirmed = nativePeer_ && sh3::patrol::samePatrol(local, *nativePeer_) &&
                 nativePeer_->returnDate == local.returnDate && nativePeer_->scores == local.scores;
@@ -1573,6 +1576,8 @@ void CareerPanel::drawNativeScores(HWND window, const sh3::patrol::Exchange& loc
             }
             ImGui::EndCombo();
         }
+        bool lost = (lostBoats_ & (1u << i)) != 0;
+        if (ImGui::Checkbox("Лодка потеряна", &lost)) lostBoats_ ^= 1u << i;
         ImGui::PopID();
     }
     if (scoreReady() && ImGui::Button("Сохранить итоги и отправить гостям")) saveScores(local);
@@ -1589,6 +1594,7 @@ bool CareerPanel::scoreReady() const {
 sh3::patrol::Scoreboard CareerPanel::matchedScores() const {
     const auto score = [&](size_t i) {return scoreImage_->rows[scoreRows_[i]].score;};
     sh3::patrol::Scoreboard scores{score(0), score(1)};
+    scores.lostBoats = lostBoats_;
     for (size_t i = 2; i < scoreRows_.size(); ++i) scores.others.push_back(score(i));
     return scores;
 }
@@ -1759,7 +1765,147 @@ void CareerPanel::drawMultiplayer(HWND window, const PanelGraphics& graphics) {
     }
 }
 
-void CareerPanel::draw(HWND window, const PanelGraphics& graphics) {
+void ReturnPanel::draw(HWND window, bool guest, const std::filesystem::path& logs,
+                       const std::filesystem::path& detectedGame) {
+    namespace fs = std::filesystem;
+    const auto cfg = configDirectory();
+    if (cfg.empty()) {
+        ImGui::TextWrapped("Не найдена папка документов SH3.");
+        return;
+    }
+    const auto careers = cfg / "Careers";
+    if (game_.empty()) game_ = detectedGame;
+    const auto invalidate = [&] {
+        plan_.reset();
+        notice_.clear();
+    };
+    const auto inspect = [&] {
+        invalidate();
+        if (game_.empty() || selected_.empty()) return;
+        if (!source_.empty()) {
+            plan_ = sh3::patrol::planReturn(selected_, guest, source_, game_, lost_);
+            return;
+        }
+        // Never guess between two careers for the same departure.
+        for (const auto& entry : fs::directory_iterator(careers)) {
+            if (!entry.is_directory() || !fs::exists(entry.path() / "Patrols_0.cfg")) continue;
+            std::optional<sh3::patrol::ReturnPlan> match;
+            try {
+                match = sh3::patrol::planReturn(selected_, guest, entry.path(), game_, lost_);
+            } catch (const std::exception&) {
+                continue;
+            }
+            if (plan_) {
+                plan_.reset();
+                notice_ = "Подходят несколько карьер. Выбери исходную запись.";
+                return;
+            }
+            plan_ = std::move(match);
+        }
+        if (plan_)
+            source_ = plan_->source;
+        else
+            notice_ = "Выбери исходный Patrols_0.cfg, чтобы сверить приказ и оснащение.";
+    };
+    try {
+        bool refresh = ImGui::Button("Последний отчёт") || !opened_;
+        opened_ = true;
+        if (refresh) {
+            selected_.clear();
+            fs::file_time_type latest = fs::file_time_type::min();
+            for (const auto& dir : {logs, logs.parent_path().parent_path() / "v26" / "logs"}) {
+                if (!fs::is_directory(dir)) continue;
+                for (const auto& child : fs::directory_iterator(dir)) {
+                    const auto file = child.path() / "results.state";
+                    if (child.path().filename().u8string().rfind(guest ? "guest-" : "host-", 0) ||
+                        !fs::is_regular_file(file) || fs::last_write_time(file) <= latest)
+                        continue;
+                    latest = fs::last_write_time(file);
+                    selected_ = child.path();
+                }
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Выбрать results.state")) {
+            const auto file = selectFile(window, FileMode::results, logs);
+            if (!file.empty()) {
+                selected_ = file.parent_path();
+                refresh = true;
+            }
+        }
+        if (refresh) {
+            source_.clear();
+            lost_ = false;
+            invalidate();
+        }
+        if (selected_.empty()) {
+            ImGui::TextWrapped("Подтверди таблицу итогов на хосте или выбери results.state в своей папке logs.");
+            return;
+        }
+        ImGui::TextWrapped("%s", selected_.filename().u8string().c_str());
+        if (ImGui::Button("Указать sh3.exe")) {
+            const auto file = selectFile(window, FileMode::game, game_);
+            if (!file.empty()) {
+                game_ = file.parent_path();
+                refresh = true;
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Выбрать карьеру")) {
+            const auto path = selectFile(window, FileMode::patrol, careers);
+            if (!path.empty()) {
+                if (!fs::equivalent(path.parent_path().parent_path(), careers))
+                    throw std::runtime_error("Выбери Patrols_0.cfg из Документы / SH3 / data / cfg / Careers.");
+                source_ = path.parent_path();
+                refresh = true;
+            }
+        }
+        if (game_.empty()) {
+            ImGui::TextWrapped("Укажи sh3.exe для чтения наград и приказов флотилии.");
+            return;
+        }
+        if (ImGui::Checkbox("Моя лодка потеряна (для старых отчётов)", &lost_)) refresh = true;
+        if (refresh || (plan_ == std::nullopt && notice_.empty())) inspect();
+        if (plan_) {
+            const auto& p = *plan_;
+            ImGui::SeparatorText("Личный результат");
+            ImGui::TextWrapped("%s   /   %s   /   %s GMT", p.source.filename().u8string().c_str(), p.boat.c_str(),
+                               dateText(p.end).c_str());
+            ImGui::TextWrapped("Квадрат %s · %s", p.grid.c_str(),
+                               p.seconds < 0        ? "не достигнут"
+                               : p.seconds == 86400 ? "патруль выполнен"
+                                                    : "достигнут, патруль не завершён");
+            ImGui::TextWrapped("Торговый тоннаж %d т   ·   Военный %d т", p.score.merchantTonnage,
+                               p.score.warshipTonnage);
+            ImGui::TextWrapped("Заслуги %+.2f   ·   Баланс %.2f", p.score.renownHundredths / 100., p.balance);
+            ImGui::TextWrapped("Награды рассчитываются по правилам CO-OP и порогам Basic.cfg.");
+            ImGui::TextWrapped("Новые награды капитана %d   ·   Экипаж %d чел.", p.medals, p.crew);
+            ImGui::TextWrapped("Знаки подводника %d   ·   Железные кресты II класса %d", p.badges, p.crosses);
+            if (p.lost)
+                ImGui::TextWrapped("Замена на %s того же класса с сохранением экипажа и оснащения.",
+                                   p.replacement.c_str());
+            ImGui::SeparatorText("Следующий выход");
+            ImGui::TextWrapped("%s   ·   %s GMT   ·   %s", p.name.c_str(), dateText(p.nextDate).c_str(),
+                               p.nextGrid.c_str());
+            if (fs::exists(p.source.parent_path() / p.name)) {
+                ImGui::TextWrapped("Продолжение с таким именем уже есть. Повторное начисление заблокировано.");
+            } else {
+                ImGui::TextWrapped(
+                    "Закрой SH3. Будет создана отдельная карьера. Исходные сохранения останутся на месте.");
+                if (ImGui::Button("Создать продолжение в SH3")) {
+                    if (!sh3::gameProcesses().empty()) throw std::runtime_error("Сначала закрой SH3.");
+                    sh3::patrol::applyReturn(p);
+                    notice_ = "Копия создана. В SH3 выбери " + p.name + " и запись «До похода».";
+                }
+            }
+        }
+    } catch (const std::exception& e) {
+        notice_ = e.what();
+    }
+    if (!notice_.empty()) ImGui::TextWrapped("%s", notice_.c_str());
+}
+
+void CareerPanel::draw(HWND window, const PanelGraphics& graphics, ReturnPanel& returns) {
     if (!ImGui::BeginTabBar("careerTabs")) return;
     if (ImGui::BeginTabItem("Совместный выход")) {
         try {
@@ -1768,6 +1914,10 @@ void CareerPanel::draw(HWND window, const PanelGraphics& graphics) {
             nativeMessage_ = error.what();
             ImGui::TextWrapped("%s", nativeMessage_.c_str());
         }
+        ImGui::EndTabItem();
+    }
+    if (ImGui::BeginTabItem("Возвращение")) {
+        returns.draw(window,guest_,directory_.parent_path() / "logs",gamePath_);
         ImGui::EndTabItem();
     }
     if (roomRoster_.size() <= 2 && ImGui::BeginTabItem("Архив кампании")) {

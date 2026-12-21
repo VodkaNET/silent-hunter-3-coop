@@ -3,6 +3,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include "career.h"
+#include "career_return.h"
 #include "career_panel.h"
 #include "career_renown.h"
 #include "realism.h"
@@ -789,6 +790,9 @@ void nativeDeparture(const fs::path& root) {
     eight.progress = {86400, true, true};
     eight.scores = patrol::Scoreboard{{100,0,500}, {200,300,0}};
     for (int i = 2; i < 8; ++i) eight.scores->others.push_back({i, 1, -25});
+    eight.scores->lostBoats = 256;
+    check(patrol::encode(eight).empty(), "Unknown captain lost a boat");
+    eight.scores->lostBoats = 130;
     const auto totals = eight.scores->total();
     const auto parsed = patrol::decode(patrol::encode(eight));
     check(parsed && parsed->scores == eight.scores && totals.merchantTonnage == 327 &&
@@ -1110,6 +1114,75 @@ struct CareerPanelFixture {
             "Z01=7\nRadarUpg=1276\n")).c_str());
     }
 
+    static void continuation(const fs::path& root) {
+        const auto game = root / "SH3";
+        write(game / "data/Cfg/Basic.cfg",
+              "[SUBMARINE1]\nName1=VIIC\n[SUBMARINE_AMMO3]\nType=1\nVersion=1\nSNK_MASK=Mask7\n"
+              "[Z01]\nIdx7=7\nDummy7=data/objects/Turm7c_3_hd\nIdx8=8\nDummy8=data/objects/Turm7c_4_hd\n"
+              "[A01]\nIdx2=7\nDummy2=Shield\n[EQUIP2]\nNameIdx1=1271\nNbSub1=1\nSub10=1\nName10=KDB\n"
+              "[EQUIP4]\nNameIdx1=1276\nNbSub1=1\nSub10=1\nName10=FuMO30\nNameIdx2=1277\nName2=FuMO61\n"
+              "[TIME]\nNbDaysInBase=28\n[PLAYER_RENOWN]\nMedalScore0=3000\nMedalScore1=6000\n"
+              "MedalScore2=10000\nMedalScore3=15000\nMedalScore4=20000\nMedalScore5=25000\nMedalScore6=30000\n"
+              "[MEDALS_CREW]\nSunkInPatrol=5000\nRenownStep2ndClass=20000\nSunkInPatrol1stClass=30000\n"
+              "SunkInPatrolGerman=40000\nSunkInPatrolKnights=50000\nRenownStep=500\n");
+        write(game / "data/Cfg/Flotilla.cfg",
+              "[Flotilla]\nFlotilla0=904\nNbDate0=1\nDate00=1943\nMonth00=1\nTypeSub00=1\nVersionSub00=1\n"
+              "Name000=U-211\nJuly0000=BF15\n");
+        auto append = [](const fs::path& path, const std::string& tail) { write(path, (read(path) + tail).c_str()); };
+        const auto source = root / "cfg/Careers/ORIGINAL", logs = root / "reports";
+        fs::create_directories(logs / "departure");
+        portFiles(source, true);
+        const std::string medals = "PlayerName=ORIGINAL\nExperience=2950\nRenown=1200\nMedal0=-1\nMedal1=-1\n"
+                                   "Medal2=-1\nMedal3=-1\nMedal4=-1\nMedal5=-1\nMedal6=-1\n";
+        append(source / "Careers.cfg", medals + "Finished=false\nWarOver=false\nCrtYear=1943\nCrtMonth=5\nCrtDay=5\n"
+                                                "CrtFlotilla=904\nNbFlot=1\nNbPatrolsInFlotilla0=1\nTonnageSunk="
+                                                "90\nMerchantTotalTonnage=0\nWarshipsTotalTonnage=90\n");
+        append(source / "Careers_0.cfg", medals);
+        append(source / "Patrols.cfg", "[INIT]\nPatrols=1\n");
+        append(source / "Patrols_0.cfg",
+               "EndYear=0\nEndMonth=0\nEndDay=0\nEndHour=0\nEndMin=0\nFlotilla=904\n"
+               "TonnageSunk=0\nMerchantTonnageSunk=0\nWarshipTonnageSunk=0\nShipsSunkNb=0\nDeltaRenown=1200\n"
+               "PatrolNumber=0\nNbSaves=0\nReachGridObjCompleted=No\nPatrolGridObjCompleted=No\nCompletedPatrol=No\n"
+               "HullIntegrity=100\nAssignQual=No\nNbMedalsFront=2\nNbMedals2ndCross=0\nNbMedals1stCross=0\n"
+               "NbMedalsGerman=0\nNbMedalsKnights=0\nNbMedalsUboat=0\n[INIT]\nPatrols=1\n");
+        write(source / "Crew_Career_10.cfg", "[CREW_MEMBER_0]\nNrComp=0\nPatrols=1\nMedal4=Yes\n"
+                                             "[CREW_MEMBER_1]\nNrComp=-1\nPatrols=4\n");
+        const auto original = sh3::share::packCareer(source, 1);
+        auto slot = patrol::portDeparture(source, game, 1);
+        patrol::Exchange launch{"123456789ABC", 1, slot.mission.date, slot.mission.grid, false, false, slot.boat};
+        launch.orders = career::Orders::patrol;
+        write(logs / "departure/guest.state", patrol::encode(launch).c_str());
+        write(logs / "patrol.log", "123 slot=2 local Commander U-707 SSTypeVIIC\n");
+        launch.progress = {86400, true, true};
+        launch.returnDate = "194307031958";
+        launch.scores = patrol::Scoreboard{{1000, 0, 5000}, {24394, 950, 32125}};
+        launch.scores->lostBoats = 2;
+        patrol::recordScores(logs, launch);
+        auto plan = patrol::planReturn(logs, true, source, game);
+        check(plan.lost && plan.replacement == "U-211" && plan.nextGrid == "BF15" && plan.balance == 1521.25 &&
+                  plan.badges == 5 && plan.crosses == 1 && plan.medals == 1 && plan.crew == 1,
+              "Incorrect projected rewards");
+        auto stale = plan;
+        stale.receipt.clear();
+        rejects([&] { patrol::applyReturn(stale); }, "Stale receipt accepted");
+        patrol::applyReturn(plan);
+        const auto copy = source.parent_path() / plan.name;
+        const auto order = patrol::portDeparture(copy, game, 2);
+        check(order.mission.date == "194307311958" && order.boat.name == "U-211" &&
+                  order.boat.equipment == slot.boat.equipment && read(copy / ".sh3coop-origin") == plan.name,
+              "Guest lost equipment, calendar or identity");
+        check(read(copy / "Careers.cfg").find("TonnageSunk=25434.000000") != std::string::npos &&
+                  read(copy / "Careers.cfg").find("Medal0=4") != std::string::npos &&
+                  read(copy / "Patrols.cfg").find("PatrolGridObjCompleted=Yes") != std::string::npos &&
+                  read(copy / "Patrols.cfg").find("NbMedalsFront=7") != std::string::npos &&
+                  read(copy / "Crew_Career_20.cfg").find("Patrols=2\nMedal4=Yes") != std::string::npos &&
+                  read(copy / "Crew_Career_20.cfg").find("Patrols=4") != std::string::npos,
+              "Progress mismatch");
+        rejects([&] { patrol::applyReturn(plan); }, "Repeated award");
+        rejects([&] { patrol::planReturn(logs, true, copy, game); }, "Previous departure reused");
+        check(original == sh3::share::packCareer(source, 1), "Original changed");
+    }
+
     static void run(const fs::path& root, bool port = false, bool stock = false) {
         const auto code = sh3::newRoomCode();
         CareerPanel host(root/"host/career", {L"", code, 36339});
@@ -1351,6 +1424,89 @@ int main(int argc, char** argv) {
             return 0;
         }
         Workspace workspace;
+        if (argc == 2 && std::string_view(argv[1]) == "--return") {
+            CareerPanelFixture::continuation(workspace.directory());
+            std::cout << "Personal return, medals, replacement, calendar and replay guards passed\n";
+            return 0;
+        }
+        if ((argc == 6 || (argc == 7 && std::string_view(argv[6]) == "--keep-host")) &&
+            std::string_view(argv[1]) == "--check-return") {
+            const fs::path game = argv[2], source = argv[3];
+            std::string nextDate, nextGrid, seed;
+            std::optional<patrol::PortSave> host;
+            fs::path hostCopy;
+            for (int i = 0; i < 2; ++i) {
+                const auto local = workspace.directory() / std::to_string(i) / "Careers" / "COPY";
+                fs::create_directories(local);
+                fs::copy(source, local, fs::copy_options::recursive);
+                const auto before = sh3::share::packCareer(local, 1);
+                const auto plan = patrol::planReturn(argv[4 + i], i == 1, local, game, i == 1);
+                std::cout << plan.slot << " " << plan.name << " " << plan.nextDate << " " << plan.nextGrid << " "
+                          << plan.balance << " crew=" << plan.crew << " badges=" << plan.badges
+                          << " medals=" << plan.medals << " new=" << plan.replacement << '\n';
+                patrol::applyReturn(plan);
+                rejects([&] { patrol::applyReturn(plan); }, "Double credit");
+                rejects([&] { patrol::planReturn(argv[4 + i], i == 0, local, game); }, "Wrong captain");
+                check(sh3::share::packCareer(local, 1) == before, "Original career changed");
+                const auto copy = local.parent_path() / plan.name;
+                const auto slots = patrol::portSaves(copy, game);
+                const auto next = patrol::portDeparture(copy, game, plan.index + 1);
+                check(slots.front().after && slots.front().mission.date == plan.end &&
+                          next.mission.date == plan.nextDate && next.mission.grid == plan.nextGrid &&
+                          ((next.boat.name != plan.boat) == bool(i)),
+                      "Incorrect port save");
+                check(read(copy / "Careers.cfg").find("Renown=" + std::to_string(plan.balance)) !=
+                              std::string::npos &&
+                          read(copy / "Patrols.cfg")
+                                  .find("DeltaRenown=" + std::to_string(plan.score.renownHundredths / 100.)) !=
+                              std::string::npos,
+                      "Personal balance or patrol reward changed");
+                if (!i) {
+                    nextGrid = plan.nextGrid;
+                    nextDate = plan.nextDate;
+                    seed = sh3::share::packCareer(copy, plan.index + 1);
+                    host = next;
+                    hostCopy = copy;
+                    continue;
+                }
+                const auto personal = sh3::share::packCareer(copy, plan.index + 1);
+                int portIndex = -1;
+                patrol::Exchange offer{"123456789DEF", 1, nextDate, nextGrid, false, false, host->boat};
+                offer.orders = career::Orders::patrol;
+                const auto installed =
+                    sh3::share::installCareer(seed, local.parent_path().parent_path(), offer, game, &portIndex);
+                check(installed == copy && portIndex == plan.index + 1 &&
+                          sh3::share::packCareer(installed, portIndex) == personal,
+                      "Next lobby overwrote personal results");
+                check(nextGrid == plan.nextGrid && nextDate == plan.nextDate, "Different next patrol");
+                auto m = host->mission;
+                m.id = "123456789DEF";
+                const auto target = workspace.directory() / std::to_string(i) / "game";
+                fs::create_directories(target / "data/MultiMissions/English");
+                write(target / "sh3.exe", "");
+                for (const auto& entry : fs::recursive_directory_iterator(game / "data/Submarine"))
+                    if (entry.is_regular_file() && entry.path().extension() == ".cfg") {
+                        const auto dest = target / entry.path().lexically_relative(game);
+                        fs::create_directories(dest.parent_path());
+                        fs::copy_file(entry.path(), dest);
+                    }
+                auto second = next.mission;
+                second.id = m.id;
+                career::installMission(m, target, "English", &second, host->patrolFolder());
+                const auto name = career::missionName(m);
+                const auto map = read(target / "data/MultiMissions/English" / name / (name + ".mis"));
+                check(map.find("Name=" + host->boat.name) != std::string::npos &&
+                          map.find("Name=" + next.boat.name) != std::string::npos &&
+                          map.find("ZoneName=Coop_" + nextGrid) != std::string::npos,
+                      "Next LAN mission missing");
+            }
+            if (argc == 7) {
+                const auto dest = fs::current_path() / hostCopy.filename();
+                check(fs::create_directory(dest), "Export destination already exists");
+                fs::copy(hostCopy, dest, fs::copy_options::recursive);
+            }
+            return 0;
+        }
         if (argc == 4 && std::string_view(argv[1]) == "--check-profile") {
             // Replay a captured generated/applied pair in the isolated test directory.
             const auto temp = workspace.directory() / "boat.psc";

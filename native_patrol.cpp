@@ -94,6 +94,7 @@ void writeScores(std::ostream& out, const Scoreboard& scores) {
         const auto& score = scores.at(i);
         out << ' ' << score.merchantTonnage << ' ' << score.warshipTonnage << ' ' << score.renownHundredths;
     }
+    if (scores.lostBoats) out << " L " << scores.lostBoats;
 }
 
 bool validExchange(const Exchange& data) {
@@ -114,7 +115,7 @@ bool validExchange(const Exchange& data) {
         (data.returnDate.empty() || (!data.date.empty() && career::validDate(data.returnDate) &&
                                      data.returnDate >= data.date)) &&
         (!data.scores || (!data.returnDate.empty() && validScore(data.scores->host) && validScore(data.scores->guest) &&
-         data.scores->size() <= maxCaptains && std::all_of(data.scores->others.begin(), data.scores->others.end(), validScore)));
+         data.scores->size() <= maxCaptains && (data.scores->lostBoats >> data.scores->size()) == 0 && std::all_of(data.scores->others.begin(), data.scores->others.end(), validScore)));
 }
 
 std::string_view trimmed(std::string_view line) {
@@ -265,7 +266,7 @@ bool Score::operator==(const Score& other) const {
 }
 
 bool Scoreboard::operator==(const Scoreboard& other) const {
-    return host == other.host && guest == other.guest && others == other.others;
+    return host == other.host && guest == other.guest && others == other.others && lostBoats == other.lostBoats;
 }
 
 Score Scoreboard::total() const {
@@ -368,6 +369,10 @@ std::optional<Exchange> decode(std::string_view text) {
             for (size_t i = 0; i < count; ++i) {
                 auto* score = !i ? &scores.host : i == 1 ? &scores.guest : &scores.others[i-2];
                 if (!(in >> score->merchantTonnage >> score->warshipTonnage >> score->renownHundredths)) return {};
+            }
+            if (!(in >> std::ws).eof()) {
+                std::string tag;
+                if (!(in >> tag >> scores.lostBoats) || tag != "L" || !scores.lostBoats) return {};
             }
         }
     }

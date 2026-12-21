@@ -198,6 +198,27 @@ std::string packCareer(const Path& source, int portIndex) {
     return packet;
 }
 
+void publishContinuation(const Path& source, int index, const std::string& name, bool guest,
+                         const std::function<void(const Path&)>& prepare) {
+    require(safeName(fs::u8path(name).wstring()));
+    const auto parent = source.parent_path(), destination = parent / fs::u8path(name);
+    require(!fs::exists(destination), "Продолжение уже существует. Повторное начисление отменено.");
+    const auto snapshot = packCareer(source, index);
+    std::string_view packet(snapshot);
+    take(packet); // folder
+    take(packet); // selector
+    Staging stage(parent.parent_path());
+    while (!packet.empty()) {
+        const auto file = stage.path / relativeSave(take(packet), true);
+        fs::create_directories(file.parent_path());
+        writeNew(file, take(packet, itemLimit));
+    }
+    prepare(stage.path);
+    if (guest) writeNew(stage.path / ".sh3coop-origin", name);
+    require(snapshot == packCareer(source, index), "Карьера изменилась во время переноса.");
+    stage.publish(destination);
+}
+
 Path latestSave(const Path& root, bool required) {
     regular(root, true);
     Path result;
