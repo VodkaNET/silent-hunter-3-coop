@@ -105,7 +105,7 @@ HostTrack::HostTrack(DWORD pid, Position departure)
                             const auto pos = coordinates(at, step, wide, reversed);
                             if (distance(pos, departure) <= 3) {
                                 if (copies_.size() >= 512) { copies_.clear(); return; }
-                                copies_.push_back({block + offset, step, wide, reversed, pos});
+                                copies_.push_back({block + offset, step, wide, reversed});
                             }
                         }
                     }
@@ -118,50 +118,73 @@ HostTrack::HostTrack(DWORD pid, Position departure)
 
 std::optional<Position> HostTrack::sample(std::int64_t now) {
     if (!now) return {};
-    if (last_ && now < last_) copies_.clear();
-    const double limit = last_ ? 15.0 * double(now - last_) + 8 : 100;
+    plausible_ = 0;
+    if (last_ && now < last_) {
+        // Never follow addresses across a reload.
+        copies_.clear();
+        status_ = "clock_rewind";
+        return {};
+    }
+    const auto dt = last_ ? now - last_ : 0;
     last_ = now;
-    // Spawn coordinates may also be stored in static mission records.
-    // Accept a stationary start only while the readings still agree there.
-    // Once a moving pair is identified, permanently discard static records.
-    constexpr double spawnTolerance = 6;
-    std::vector<Copy> candidates;
-    copies_.erase(std::remove_if(copies_.begin(), copies_.end(), [&](Copy& copy) {
+    if (copies_.size() < 2) { status_ = "insufficient_sources"; return {}; }
+    // A bad frame must not permanently erase a moving source. Bound each new
+    // fix against the last consensus, never against a suspect observation.
+    const Position origin = lastConfirmed_ ? anchor_ : departure_;
+    const double limit = lastConfirmed_ ? 15.0 * double(now - lastConfirmed_) + 8 : 100;
+    struct Reading { Copy* copy; Position point; };
+    std::vector<Reading> candidates;
+    bool moving = acquired_;
+    for (auto& copy : copies_) {
         char data[24]{};
         SIZE_T read{};
         const auto length = copy.stride + (copy.wide ? 8u : 4u);
         if (!ReadProcessMemory(game_.get(), reinterpret_cast<void*>(copy.address), data, length, &read)
-            || read != length) return true;
+            || read != length) continue;
         const auto pos = coordinates(data, copy.stride, copy.wide, copy.reversed);
-        if (!(distance(pos, copy.last) <= limit)) return true;
-        copy.last = pos;
-        return false;
-    }), copies_.end());
-
-    const auto departed = [&](const Copy& copy) {
-        return distance(copy.last, departure_) > spawnTolerance;
-    };
-    const bool atSpawn = !acquired_ && std::none_of(copies_.begin(), copies_.end(), departed);
-    for (const auto& copy : copies_) {
-        if (atSpawn || acquired_ || departed(copy)) candidates.push_back(copy);
+        if (!(distance(pos, origin) <= limit)) continue;
+        if (distance(pos, departure_) > 6) moving = true;
+        candidates.push_back({&copy, pos});
     }
-    // Require agreement from separate vectors and reject competing clusters.
+    // Static mission records remain at the pier. A delayed live copy may
+    // rejoin a previously confirmed moving copy, but two untrusted readings
+    // cannot take over a track.
+    if (moving) candidates.erase(std::remove_if(candidates.begin(), candidates.end(),
+        [&](const Reading& r) { return !r.copy->confirmed && distance(r.point, departure_) <= 6; }),
+        candidates.end());
+    plausible_ = candidates.size();
     std::optional<Position> fix;
     for (size_t i = 0; i < candidates.size(); ++i) {
+        const auto& a = candidates[i];
         for (size_t j = i + 1; j < candidates.size(); ++j) {
-            if (candidates[j].address - candidates[i].address < 24 ||
-                distance(candidates[i].last, candidates[j].last) > 3) continue;
-            if (fix && distance(*fix, candidates[i].last) > 6) return {};
-            fix = candidates[i].last;
-            break;
+            const auto& b = candidates[j];
+            if (b.copy->address - a.copy->address < 24) continue;
+            if (acquired_ && !a.copy->confirmed && !b.copy->confirmed) continue;
+            // Under compression the two coordinates can be read on opposite
+            // sides of a simulation tick. Only relax for an established pair.
+            const double tolerance = a.copy->confirmed && b.copy->confirmed ?
+                std::clamp(double(dt) * 2, 6.0, 30.0) : 3.0;
+            if (distance(a.point, b.point) > tolerance) continue;
+            const Position mid{(a.point.x+b.point.x)/2, (a.point.y+b.point.y)/2};
+            if (fix && distance(*fix, mid) > tolerance + 3) {
+                status_ = "conflicting_pairs";
+                return {};
+            }
+            if (!fix) fix = mid;
         }
     }
-    if (fix && !acquired_ && !atSpawn) {
-        copies_.erase(std::remove_if(copies_.begin(), copies_.end(), [&](const Copy& copy) {
-            return !departed(copy) || distance(*fix, copy.last) > 6;
-        }), copies_.end());
+    if (!fix) {
+        status_ = plausible_ < 2 ? "insufficient_fixes" : "no_agreement";
+        return {};
+    }
+    if (moving) {
+        for (auto& r : candidates)
+            if (distance(r.point, *fix) <= 3) r.copy->confirmed = true;
         acquired_ = true;
     }
+    anchor_ = *fix;
+    lastConfirmed_ = now;
+    status_ = acquired_ ? "tracking" : "at_spawn";
     return fix;
 }
 
@@ -177,7 +200,7 @@ void HostTrack::testPositions() {
     for (auto& row : data) {
         row.x = start.x;
         row.y = start.y;
-        track.copies_.push_back({reinterpret_cast<std::uintptr_t>(&row),16,true,false,start});
+        track.copies_.push_back({reinterpret_cast<std::uintptr_t>(&row),16,true,false});
     }
     const auto test = [](bool ok) { if (!ok) throw std::runtime_error("Patrol position verification"); };
     auto anchored = track.sample(1);
@@ -192,11 +215,25 @@ void HostTrack::testPositions() {
     data[4].x += 10;
     auto fix = track.sample(6);
     test(fix && fix->x == start.x && fix->y == start.y + 20);
-    test(track.count() == 2);
+    test(track.plausible() == 4);
     auto stopped = track.sample(126);
     test(stopped && stopped->y == start.y + 20);
     data[0].x += 2000;
     test(!track.sample(127)); // Impossible displacement, only one usable copy left.
+    data[0].x = start.x;
+    data[0].y += 18;
+    data[1].y += 18;
+    test(track.sample(128).has_value()); // Both sources recovered after one torn sample.
+    data[1].y += 250;
+    data[0].y += 270;
+    test(track.sample(160).has_value()); // Two trusted vectors during compression.
+    data[0].x += 2000;
+    data[1].x += 2000;
+    test(!track.sample(161)); // Even a matching teleport cannot move the anchor.
+    data[0].x = start.x;
+    data[2].y = data[0].y;
+    test(track.sample(162).has_value()); // Late third stream replaces the lost peer.
+    test(!track.sample(1) && track.count() == 0);
 }
 #endif
 

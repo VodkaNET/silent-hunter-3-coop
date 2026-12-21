@@ -656,6 +656,26 @@ std::string reachSection(const Station& area, std::string_view name, std::string
     return out.str();
 }
 
+std::vector<std::string> unitNames(std::vector<std::string> names) {
+    for (size_t i = 1; i < names.size(); ++i) {
+        const auto duplicate = [&](const std::string& value, size_t count) {
+            for (size_t j = 0; j < count; ++j)
+                if (i != j && !_stricmp(value.c_str(), names[j].c_str())) return true;
+            return false;
+        };
+        if (!duplicate(names[i], i)) continue;
+        // Reserve original names of later captains, even if they already have a suffix.
+        for (size_t n = i + 1; ; ++n) {
+            const auto suffix = "-" + std::to_string(n);
+            auto alias = names[i].substr(0, 32 - suffix.size()) + suffix;
+            if (duplicate(alias, names.size())) continue;
+            names[i] = std::move(alias);
+            break;
+        }
+    }
+    return names;
+}
+
 void installMission(const Manifest& m, const std::filesystem::path& game, std::string_view language,
                     const Manifest* guest, const std::filesystem::path& careerSave,
                     const std::vector<Manifest>& additional) {
@@ -723,9 +743,12 @@ void installMission(const Manifest& m, const std::filesystem::path& game, std::s
         out << "||" << reach << '|' << order("4213", "Patrol grid %s for 24 hours");
     }
     out << "\r\n\r\n";
-    const auto boat = [&](int slot, const std::string& name, const std::string& boatClass,
+    std::vector<std::string> labels{m.boat, guest ? guest->boat : m.boat == "Coop Guest" ? "Second Boat" : "Coop Guest"};
+    for (const auto& entry : additional) labels.push_back(entry.boat);
+    if (!careerSave.empty()) labels = unitNames(std::move(labels));
+    const auto boat = [&](int slot, const std::string& boatClass,
                           double longitude, double latitude) {
-        out << "[Unit " << slot << "]\r\nName=" << name << "\r\nClass=" << boatClass
+        out << "[Unit " << slot << "]\r\nName=" << labels.at(slot - 1) << "\r\nClass=" << boatClass
             << "\r\nType=200\r\nOrigin=German\r\nSide=2\r\nCommander=1\r\nCargoExt=-1\r\nCargoInt=-1\r\n"
             << "CfgDate=" << m.date.substr(0, 8) << "\r\nDeleteOnLastWaypoint=false\r\nGameEntryDate=19380101\r\n"
             << "GameEntryTime=0\r\nGameExitDate=19451231\r\nGameExitTime=0\r\nEvolveFromEntryDate=false\r\n"
@@ -734,21 +757,20 @@ void installMission(const Manifest& m, const std::filesystem::path& game, std::s
             << "DelayMin=0\r\nReportPosMin=-1\r\nReportPosProbability=100\r\nRandStartRadius=0.000000\r\nNextWP=0\r\n\r\n";
     };
     const double heading = m.heading * 3.14159265358979323846 / 180;
-    boat(1, m.boat, m.boatClass, m.longitude, m.latitude);
-    const auto guestName = guest ? guest->boat : m.boat == "Coop Guest" ? "Second Boat" : "Coop Guest";
+    boat(1, m.boatClass, m.longitude, m.latitude);
     // Keep at least three metres of clearance even for oversized modded hulls.
     double distance = 0;
     double previousLength = lengths[m.boatClass];
-    const auto nextBoat = [&](int slot, const std::string& name, const std::string& type) {
+    const auto nextBoat = [&](int slot, const std::string& type) {
         const double current = lengths[type];
         distance += std::max(120.0, (previousLength + current) / 2 + 3.0);
         previousLength = current;
-        boat(slot, name, type, m.longitude + distance * std::sin(heading),
+        boat(slot, type, m.longitude + distance * std::sin(heading),
              m.latitude + distance * std::cos(heading));
     };
-    nextBoat(2, guestName, guest ? guest->boatClass : m.boatClass);
+    nextBoat(2, guest ? guest->boatClass : m.boatClass);
     for (size_t i = 0; i < additional.size(); ++i)
-        nextBoat(static_cast<int>(i + 3), additional[i].boat, additional[i].boatClass);
+        nextBoat(static_cast<int>(i + 3), additional[i].boatClass);
     if (area) out << reachSection(*area, reach, m.grid);
     int objective = 1;
     if (careerSave.empty() && m.zone) {

@@ -350,6 +350,39 @@ std::wstring progressText(const sh3::patrol::Exchange& offer) {
 }
 }
 
+// Diagnostics only. A partial watch must never become a return receipt or
+// silently carry credit into a restarted match.
+void CareerPanel::checkpoint(const sh3::LiveState& live) {
+    using namespace std::chrono;
+    if (nativeReturn_ || nativeJournal_.empty() || !live.pid || live.pid != departurePid_ ||
+        !nativeInMission_) return;
+    const auto offer = guest_ ? nativePeer_ : nativeExchange();
+    if (!offer || offer->orders != Orders::patrol || !offer->returnDate.empty() ||
+        !nativeStartup_.appliedFor(*offer) || nativeDate_ < offer->date) return;
+    const auto& p = offer->progress;
+    const auto now = steady_clock::now();
+    const bool milestone = (p.seconds < 0) != (checkpointProgress_.seconds < 0) ||
+        (p.seconds == sh3::career::patrolSeconds) != (checkpointProgress_.seconds == sh3::career::patrolSeconds) ||
+        (p.located && p.inside != checkpointProgress_.inside);
+    if (!milestone && (now < nextCheckpoint_ || (checkpointClock_ == live.missionTime &&
+        p.seconds == checkpointProgress_.seconds && p.located == checkpointProgress_.located))) return;
+    nextCheckpoint_ = now + seconds(5);
+    checkpointClock_ = live.missionTime;
+    checkpointProgress_ = p;
+    const auto file = nativeJournal_.parent_path() / "patrol.partial";
+    const auto temp = nativeJournal_.parent_path() / "patrol.partial.tmp";
+    std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+    out << "[InProgress]\nSession=" << offer->id << "\nRevision=" << offer->revision
+        << "\nPatrolArea=" << offer->grid << "\nLocalGMT=" << live.missionTime
+        << "\nSeconds=" << std::max(0,p.seconds) << "\nReached=" << (p.seconds >= 0)
+        << "\nComplete=" << (p.seconds == sh3::career::patrolSeconds)
+        << "\nLocated=" << p.located << "\nInside=" << p.inside << '\n';
+    if (live.scale) out << "AppliedScale=" << live.scale->appliedScale << '\n';
+    out.close();
+    if (!out || !MoveFileExW(temp.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+        logPatrol("checkpoint_failed");
+}
+
 void CareerPanel::updateWatch(const sh3::LiveState& live, sh3::patrol::State state) {
     using namespace std::chrono;
     if (nativeReturn_ || state != sh3::patrol::State::applied) return;
@@ -401,12 +434,14 @@ void CareerPanel::updateWatch(const sh3::LiveState& live, sh3::patrol::State sta
     const auto& p = watch_.progress;
     // Sample the outbound track sparingly, so a failed approach can be
     // diagnosed without relying on the player to take timed screenshots.
-    const bool transit = point && p.seconds < 0 && (!lastTransitLog_ || now - lastTransitLog_ >= 1800);
+    const bool transit = (!point || p.seconds < 0) && (!lastTransitLog_ || now - lastTransitLog_ >= 1800);
     if (transit) lastTransitLog_ = now;
     if (transit || p.inside != before.inside || p.located != before.located || p.seconds/600 != before.seconds/600 ||
         p.seconds == area->seconds || (p.seconds < 0 && before.seconds >= 0)) {
         logPatrol("station gmt=" + live.missionTime + " grid=" + m.grid +
                   (point ? " x=" + std::to_string(point->x) + " y=" + std::to_string(point->y) : " no_fix") +
+                  " status=" + track_->status() + " plausible=" + std::to_string(track_->plausible()) +
+                  " sources=" + std::to_string(track_->count()) +
                   " inside=" + std::to_string(p.inside) + " seconds=" + std::to_string(p.seconds));
     }
     if (event == sh3::patrol::StationEvent::completed) notify(L"Патруль выполнен · 24 часа");
@@ -490,7 +525,12 @@ void CareerPanel::update(const sh3::LiveState& live, const std::string& received
     if (nativeState.state != sh3::patrol::State::waiting) readyNotice_ = false;
     if (nativeState.journal != nativeJournal_) {
         nativeJournal_ = nativeState.journal;
+        departurePid_ = nativePid_;
+        nextCheckpoint_ = {};
+        checkpointClock_.clear();
+        checkpointProgress_ = {};
         departureRoster_ = roomRoster_;
+        if (!live.journal.empty()) logPatrol("session_csv=" + live.journal.filename().string());
         logPatrol(std::string("preparation=") + (guest_ ? "follow_host" : autoWaiting_ ? "auto" : "manual") +
                   " lobby_grid=" + lobbyGrid_);
         for (size_t i = 0; i < departureRoster_.size(); ++i) {
@@ -528,7 +568,10 @@ void CareerPanel::update(const sh3::LiveState& live, const std::string& received
             }
         }
     }
-    updateWatch(live, nativeState.state);
+    if (nativePid_ == departurePid_) {
+        updateWatch(live, nativeState.state);
+        if (nativeState.state == sh3::patrol::State::applied) checkpoint(live);
+    }
     if (!guest_ && !scoresAcknowledged_ && nativeReturn_ && nativeReturn_->scores && nativePeer_ &&
         sh3::patrol::samePatrol(*nativeReturn_, *nativePeer_) && nativePeer_->scores == nativeReturn_->scores &&
         nativePeer_->returnDate == nativeReturn_->returnDate) {
@@ -666,6 +709,7 @@ std::optional<sh3::patrol::Exchange> CareerPanel::nativeExchange() const {
     }
     if (nativeMission_) {
         local.orders = Orders::patrol;
+        local.equipmentMode = equipmentMode_;
         local.progress = watch_.progress;
     }
     local.realism = lanRealism_;
@@ -1263,16 +1307,32 @@ void CareerPanel::drawNative(HWND window, bool career, const PanelGraphics& grap
         }
     }
 
+    using sh3::patrol::EquipmentMode;
     if (!guest_) {
         const int before = lanRealism_;
+        const auto oldMode = equipmentMode_;
         ImGui::PushID("lanRealism");
         ImGui::BeginDisabled(working || installedGuest_.has_value() || nativeReturn_.has_value());
+        if (career) {
+            const char* modes[]{"Полный перенос", "Рубка, орудия и эмблемы", "Штатное оснащение SH3"};
+            int selection = static_cast<int>(equipmentMode_);
+            ImGui::SetNextItemWidth(270);
+            if (ImGui::Combo("Оснащение группы", &selection, modes, 3))
+                equipmentMode_ = static_cast<EquipmentMode>(selection);
+        }
         realismOptions(lanRealism_, cfgPath_ / "GameplaySettings.cfg");
         ImGui::EndDisabled();
         ImGui::PopID();
-        if (before != lanRealism_) return; // Give the roster a frame to invalidate old acknowledgements.
+        if (before != lanRealism_ || oldMode != equipmentMode_) return; // Give the roster a frame to invalidate old acknowledgements.
     }
     const auto local = showGuestReturn ? nativeReturn_ : nativeExchange();
+    if (career && local) {
+        ImGui::TextWrapped("%s", local->equipmentMode == EquipmentMode::mounts ?
+            "Рубка, орудия и эмблемы из карьеры. Датчики, шноркель и спецоборудование выдаёт LAN." :
+            local->equipmentMode == EquipmentMode::stock ?
+            "Всё оснащение выдаёт LAN. Панель не меняет таблицу вооружения." :
+            "Все улучшения из сохранения. Если SH3 вылетает, попробуйте оставить приборы LAN.");
+    }
     if (local && local->realism >= 0) {
         ImGui::Text("Реализм хоста · расход АКБ %s", (local->realism & 1) ? "включён" : "отключён");
         if (state.state == sh3::patrol::State::applied && !nativeReturn_) {
@@ -1306,10 +1366,15 @@ void CareerPanel::drawNative(HWND window, bool career, const PanelGraphics& grap
         }
     } else if (matched && !fleet_.empty()) {
         ImGui::TextWrapped("Входите в LAN-лобби SH3 в порядке номеров комнаты. Сверьте классы перед стартом.");
-        for (size_t i = 0; i < fleet_.size(); ++i) {
-            const auto& boat = fleet_[i];
+        const auto profiles = career ? sh3::patrol::missionProfiles(fleet_, local->equipmentMode) : fleet_;
+        for (size_t i = 0; i < profiles.size(); ++i) {
+            const auto& boat = profiles[i];
+            if (local->equipmentMode == EquipmentMode::stock) {
+                ImGui::TextWrapped("%s · %s · %s · LAN", captainLabel(i).c_str(), boat.name.c_str(), boat.type.c_str());
+                continue;
+            }
             const auto& tower = boat.equipment[0];
-            const auto radar = boat.equipment[14].empty() || boat.equipment[14] == "NULL" ? "—" : boat.equipment[14].c_str();
+            const auto radar = local->equipmentMode == EquipmentMode::mounts ? "LAN" : boat.equipment[14].empty() || boat.equipment[14] == "NULL" ? "—" : boat.equipment[14].c_str();
             ImGui::TextWrapped("%s · %s · %s · %s · радар %s", captainLabel(i).c_str(), boat.name.c_str(),
                 boat.type.c_str(), tower.substr(tower.find_last_of('/') + 1).c_str(), radar);
         }
@@ -1592,7 +1657,9 @@ void CareerPanel::updateScores() {
     using namespace std::chrono;
     const auto now = steady_clock::now();
     const auto local = nativeExchange();
-    const bool active = local && !local->date.empty() && nativeStartup_.appliedFor(*local) && !local->scores;
+    // A replacement sh3.exe cannot supply results for the crashed process.
+    const bool active = nativePid_ && nativePid_ == departurePid_ && local && !local->date.empty() &&
+        nativeStartup_.appliedFor(*local) && !local->scores;
     if (active && nativeInMission_ && nativeDate_ >= local->date) lastPatrolDate_ = nativeDate_;
     if (scoreReading_.valid()) {
         if (scoreReading_.wait_for(seconds(0)) != std::future_status::ready) return;

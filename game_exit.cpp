@@ -49,9 +49,11 @@ std::string gameFault(std::wstring_view xml, unsigned long pid, unsigned long lo
         " offset=" + field(xml, L"<Data Name='FaultingOffset'>");
 }
 
-void collectGameFault(std::filesystem::path csv, unsigned long pid, unsigned long long creation) {
+void collectGameFault(std::filesystem::path csv, unsigned long pid, unsigned long long creation,
+                      std::string snapshot) {
     std::ofstream out(csv.replace_extension(".exit.log"), std::ios::binary);
     if (!out) return;
+    out << "pid=" << pid << ' ' << snapshot << '\n';
     if (!creation) {
         out << "process_creation_time_unavailable\n";
         return;

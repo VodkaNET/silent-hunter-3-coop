@@ -128,11 +128,17 @@ private:
     std::string localClass_;
     std::optional<int> localRealism_;
     int lanRealism_ = -1;
+    sh3::patrol::EquipmentMode equipmentMode_ = sh3::patrol::EquipmentMode::mounts;
     sh3::patrol::Watch watch_;
     std::future<std::unique_ptr<sh3::patrol::HostTrack>> locating_;
     std::unique_ptr<sh3::patrol::HostTrack> track_;
     bool searchStarted_ = false;
     std::int64_t lastSample_ = 0, lastTransitLog_ = 0;
+    DWORD departurePid_ = 0;
+    std::chrono::steady_clock::time_point nextCheckpoint_{};
+    std::string checkpointClock_;
+    sh3::patrol::Progress checkpointProgress_;
+    void checkpoint(const sh3::LiveState& live);
     void updateWatch(const sh3::LiveState& live, sh3::patrol::State state);
     DWORD nativePid_ = 0;
     bool nativeInMission_ = false;

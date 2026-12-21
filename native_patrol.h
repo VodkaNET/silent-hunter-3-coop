@@ -42,6 +42,7 @@ struct Progress {
     bool located = false;
     bool inside = false;
 };
+enum class EquipmentMode { full, mounts, stock };
 struct Exchange {
     std::string id;
     int revision = 1;
@@ -54,6 +55,7 @@ struct Exchange {
     std::optional<Scoreboard> scores;
     career::Orders orders = career::Orders::none;
     Progress progress;
+    EquipmentMode equipmentMode = EquipmentMode::full;
     int realism = -1; // -1 leaves LAN in control. Zero disables every restriction.
 };
 
@@ -78,6 +80,7 @@ struct Status {
 // Index zero is the host. PlayerSettings.cfg is local, numbered files follow LAN join order.
 using Fleet = std::vector<Boat>;
 Fleet profilePlan(const Fleet& boats, size_t localSlot);
+Fleet missionProfiles(Fleet fleet, EquipmentMode mode);
 
 class Startup {
 public:

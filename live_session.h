@@ -53,6 +53,9 @@ private:
     std::ofstream journal_;
     std::future<void> faultQuery_;
     std::chrono::steady_clock::time_point started_;
+    std::string lastClock_;
+    float lastApplied_ = 0, lastSelected_ = 0;
+    std::chrono::steady_clock::time_point lastAdvance_{};
     bool appliedLogged_ = false;
     bool awaitingNormal_ = false;
 };

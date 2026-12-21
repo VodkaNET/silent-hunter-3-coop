@@ -97,6 +97,9 @@ void writeScores(std::ostream& out, const Scoreboard& scores) {
 }
 
 bool validExchange(const Exchange& data) {
+    if (data.equipmentMode != EquipmentMode::full &&
+        (data.orders != career::Orders::patrol || (data.equipmentMode != EquipmentMode::mounts &&
+                                                   data.equipmentMode != EquipmentMode::stock))) return false;
     const auto& p = data.progress;
     if (data.orders != career::Orders::none) {
         const auto area = career::station(data.grid);
@@ -285,7 +288,8 @@ bool validScore(const Score& score) {
 
 bool samePatrol(const Exchange& first, const Exchange& second) {
     return first.id == second.id && first.revision == second.revision &&
-        first.date == second.date && first.grid == second.grid && first.realism == second.realism && first.orders == second.orders;
+        first.date == second.date && first.grid == second.grid && first.realism == second.realism && first.orders == second.orders &&
+        first.equipmentMode == second.equipmentMode;
 }
 
 std::string encode(const Exchange& data) {
@@ -301,6 +305,8 @@ std::string encode(const Exchange& data) {
         else out << value;
     }
     if (data.realism >= 0) out << " R" << data.realism;
+    if (data.equipmentMode == EquipmentMode::mounts) out << " E1";
+    if (data.equipmentMode == EquipmentMode::stock) out << " E2";
     if (data.orders != career::Orders::none)
         out << " Q1 " << data.progress.seconds << ' '
             << (data.progress.inside ? 2 : data.progress.located ? 1 : 0);
@@ -334,6 +340,11 @@ std::optional<Exchange> decode(std::string_view text) {
         if (!(in >> option) || option.size() < 2 || option.size() > 7 ||
             option.find_first_not_of("0123456789", 1) != std::string::npos) return {};
         exchange.realism = std::stoi(option.substr(1));
+    }
+    if (!(in >> std::ws).eof() && in.peek() == 'E') {
+        std::string token;
+        if (!(in >> token) || (token != "E1" && token != "E2")) return {};
+        exchange.equipmentMode = token == "E1" ? EquipmentMode::mounts : EquipmentMode::stock;
     }
     if (!(in >> std::ws).eof() && in.peek() == 'Q') {
         std::string tag;
@@ -510,6 +521,22 @@ void Startup::cancel() {
     if (worker_.joinable()) worker_.join();
 }
 
+Fleet missionProfiles(Fleet fleet, EquipmentMode mode) {
+    std::vector<std::string> names;
+    for (const auto& boat : fleet) names.push_back(boat.name);
+    names = career::unitNames(std::move(names));
+    for (size_t i = 0; i < fleet.size(); ++i) {
+        auto& boat = fleet[i];
+        boat.name = names[i];
+        // Empty means preserve SH3's generated field. "NULL" explicitly removes
+        // a device. Never combine one saved sensor slot with the LAN set.
+        if (mode == EquipmentMode::mounts)
+            std::fill(boat.equipment.begin() + 9, boat.equipment.end(), std::string{});
+        else if (mode == EquipmentMode::stock) boat.equipment = {};
+    }
+    return fleet;
+}
+
 Fleet profilePlan(const Fleet& boats, size_t localSlot) {
     if (boats.size() < 2 || boats.size() > maxCaptains || localSlot >= boats.size() ||
         !std::all_of(boats.begin(), boats.end(), [](const Boat& b){ return validBoat(b); }))
@@ -528,9 +555,13 @@ void Startup::arm(DWORD pid, const Path& config, const Path& logFolder, const Ex
     if (!validExchange(host) || !validBoat(guest) || !std::filesystem::is_directory(config)) {
         throw std::runtime_error("Проверь профили лодок и папку документов SH3.");
     }
-    const auto boats = profilePlan(roster.empty() ? Fleet{host.boat, guest} : roster, guestSide ? localSlot : 0);
+    const auto fleet = roster.empty() ? Fleet{host.boat, guest} : roster;
+    const auto slot = guestSide ? localSlot : 0;
+    auto boats = profilePlan(fleet, slot);
     if (!(boats[1] == host.boat) || !(boats[guestSide ? 0 : 2] == guest))
         throw std::runtime_error("Лодки изменились. Подготовь выход заново.");
+    if (host.orders == career::Orders::patrol)
+        boats = profilePlan(missionProfiles(fleet, host.equipmentMode), slot);
     cancel();
     stop_ = false;
     applied_ = false;
@@ -563,13 +594,16 @@ void Startup::arm(DWORD pid, const Path& config, const Path& logFolder, const Ex
     }
     // Each PC has its own local crew. Never install a remote captain's
     // presets just because their numbered profile has the same hull class.
-    auto armament = std::make_unique<LobbyArmament>(pid, boats.front(), journal);
+    const bool stock = host.equipmentMode == EquipmentMode::stock;
+    log(journal, std::string("equipment_mode=") + (stock ? "stock" :
+        host.equipmentMode == EquipmentMode::mounts ? "mounts_emblems" : "full"));
+    auto armament = stock ? nullptr : std::make_unique<LobbyArmament>(pid, boats.front(), journal);
     plan_ = host;
     guestSide_ = guestSide;
     peerBoat_ = guestSide ? host.boat : guest;
     {
         const std::lock_guard lock(mutex_);
-        status_ = {State::waiting, armament->active()
+        status_ = {State::waiting, stock ? "Используется штатное оснащение SH3." : armament->active()
             ? "Посты ПВО подготовлены. Перед Ready повторно выбери класс лодки в SH3."
             : "Доступен только перенос профиля. Подготовка постов ПВО пропущена, см. launch.log.", journal};
     }
@@ -687,19 +721,24 @@ void Startup::arm(DWORD pid, const Path& config, const Path& logFolder, const Ex
             const auto generated = readSection(targets.front().generated).fields;
             std::string mismatch;
             for (size_t i = 0; i < 7; ++i) {
+                if (boats.front().equipment[i].empty()) continue;
                 const auto found = generated.find(keys[i]);
                 if (found != generated.end() && found->second == boats.front().equipment[i]) continue;
                 if (!mismatch.empty()) mismatch += ',';
                 mismatch += keys[i];
             }
-            log(journal, "armament generated_local=" + (mismatch.empty() ? std::string("match") : "different fields=" + mismatch));
-            publish(State::applied, mismatch.empty()
+            log(journal, "armament generated_local=" + (!armament ? std::string("stock") : mismatch.empty() ? std::string("match") : "different fields=" + mismatch));
+            publish(State::applied, !armament ? "Штатное оснащение SH3 без подстановки рубки и приборов." : mismatch.empty()
                 ? "SH3 создала нужную рубку и орудия. Проверь посты ПВО и боезапас."
                 : "Исходное вооружение SH3 отличается. Профили заменены, проверь посты ПВО и боезапас.");
             const auto releaseBy = Clock::now() + 90s;
             for (size_t i = 0; i < targets.size(); ++i) {
                 const auto& target = targets[i];
                 log(journal, "installed " + target.file.filename().string() + " " + boats[i].type + " " + boats[i].name);
+                const auto source = readSection(target.generated).fields;
+                const auto changes = equipmentDifferences(source, boats[i]);
+                log(journal, "equipment_changes " + target.file.filename().string() +
+                    " fields=" + (changes.empty() ? "none" : changes));
                 write(evidence / (target.file.filename().wstring() + L".generated"), target.generated);
                 write(evidence / (target.file.filename().wstring() + L".applied"), target.installed);
             }
@@ -710,7 +749,7 @@ void Startup::arm(DWORD pid, const Path& config, const Path& logFolder, const Ex
             while (!stop_ && gameOpen()) {
                 // Keep the presets only through initialisation. A stale menu
                 // clock cannot release them until it actually advances.
-                if (armament->active() && (running_ || Clock::now() >= releaseBy)) armament->restore();
+                if (armament && armament->active() && (running_ || Clock::now() >= releaseBy)) armament->restore();
                 if (endRealism_) releaseSettings();
                 else checkSettings();
                 // Restarting the same LAN match regenerates the entire stock profile set.
@@ -778,7 +817,7 @@ void Startup::arm(DWORD pid, const Path& config, const Path& logFolder, const Ex
             }
             publish(State::finished, "Проверка завершена. Журнал сохранён.");
         } catch (const std::exception& e) {
-            armament->restore();
+            if (armament) armament->restore();
             for (const auto& target : targets) {
                 if (target.changed && bytes(target.file) == std::optional{target.installed}) {
                     if (!MoveFileExW(target.rollback.c_str(), target.file.c_str(), MOVEFILE_REPLACE_EXISTING)) {

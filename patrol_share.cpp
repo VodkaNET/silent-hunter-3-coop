@@ -313,8 +313,9 @@ Scenario parseScenario(std::string_view packet, const patrol::Exchange& offer, c
     const auto boats = fleet.empty() ? patrol::Fleet{offer.boat, guest} : fleet;
     require(boats.size() >= 2 && boats.size() <= maxCaptains && boats.front() == offer.boat &&
             std::find(boats.begin()+1, boats.end(), guest) != boats.end());
-    for (size_t i = 0; i < boats.size(); ++i)
-        require(data.find(unit(static_cast<int>(i + 1), boats[i])) != data.npos,
+    const auto profiles = patrol::missionProfiles(boats, offer.equipmentMode);
+    for (size_t i = 0; i < profiles.size(); ++i)
+        require(data.find(unit(static_cast<int>(i + 1), profiles[i])) != data.npos,
                 "Миссия не совпадает с составом лодок.");
     require(offer.orders == career::Orders::patrol);
     const auto area = career::station(offer.grid);

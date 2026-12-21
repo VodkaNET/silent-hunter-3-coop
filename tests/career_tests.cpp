@@ -604,6 +604,18 @@ void patrolWatch() {
     const auto packet = decode(encode(e));
     check(packet && packet->progress.seconds == 86399 && packet->progress.inside &&
           packet->realism == 0 && !samePatrol(old, *packet), "Order exchange");
+    check(packet->equipmentMode == EquipmentMode::full, "Legacy loadout changed");
+    for (auto mode : {EquipmentMode::mounts, EquipmentMode::stock}) {
+        auto changed = e;
+        changed.equipmentMode = mode;
+        auto wire = encode(changed);
+        auto reply = decode(wire);
+        check(reply && reply->equipmentMode == mode && !samePatrol(e, *reply), "Stale loadout accepted");
+        wire.replace(wire.find(" E"), 3, " E3");
+        check(!decode(wire), "Invalid equipment selection");
+    }
+    const auto names = career::unitNames({"U-707", "u-707", "U-707-2"});
+    check(names[1] == "u-707-3" && names[2] == "U-707-2", "Hull alias collision");
     auto retired = encode(e);
     retired.replace(retired.find(" Q1 "), 4, " Q2 ");
     check(!decode(retired), "Retired harbour mode accepted");
@@ -1098,7 +1110,7 @@ struct CareerPanelFixture {
             "Z01=7\nRadarUpg=1276\n")).c_str());
     }
 
-    static void run(const fs::path& root, bool port = false) {
+    static void run(const fs::path& root, bool port = false, bool stock = false) {
         const auto code = sh3::newRoomCode();
         CareerPanel host(root/"host/career", {L"", code, 36339});
         CareerPanel guest(root/"guest/career", {L"127.0.0.1", code, 36339});
@@ -1178,6 +1190,17 @@ struct CareerPanelFixture {
         check(host.fleet_[1].equipment[14] == "FuMO61", "Wrong guest radar");
         check(host.nativeExchange()->orders == career::Orders::patrol &&
               guest.nativeExchange()->orders == career::Orders::patrol, "Missing automatic orders");
+        using patrol::EquipmentMode;
+        check(host.nativeExchange()->equipmentMode == EquipmentMode::mounts &&
+              guest.nativeExchange()->equipmentMode == EquipmentMode::mounts, "Unsafe default gear");
+        for (auto mode : {EquipmentMode::stock, EquipmentMode::mounts}) {
+            if (stock && mode == EquipmentMode::mounts) break;
+            host.equipmentMode_ = mode;
+            step();
+            check(host.fleet_.empty(), "Stale equipment reply kept fleet ready");
+            wait([&]{return host.fleet_.size() == 2 && guest.nativeExchange() &&
+                           guest.nativeExchange()->equipmentMode == mode;}, "Loadout not echoed");
+        }
         host.lanRealism_ = port ? 0 : sh3::realism::all;
         step();
         check(host.fleet_.empty(), "Stale realism reply kept fleet ready");
@@ -1189,6 +1212,7 @@ struct CareerPanelFixture {
         const auto map = read(host.gamePath_ / "data/MultiMissions/English" / name / (name + ".mis"));
         check(map.find("[Objective 1]") != map.npos && map.find("ZoneName=Coop_BD39") != map.npos &&
               map.find("CO-OP TEST") == map.npos && map.find("Patrol grid BD39 for 24 hours") != map.npos, "Wrong group orders");
+        check(map.find("[Unit 2]\r\nName=U-707-2\r\n") != map.npos, "Duplicate mission name");
         check(map.find("Lat=5673292.000000") != map.npos, "Wrong second VIIC spawn");
         wchar_t image[32768]{};
         check(GetModuleFileNameW(nullptr, image, 32768) != 0, "Test image");
@@ -1226,7 +1250,12 @@ struct CareerPanelFixture {
             const auto& cfg = panel->cfgPath_;
             const auto first = read(cfg / "PlayerSettings0.cfg");
             const auto second = read(cfg / "PlayerSettings1.cfg");
-            check(first.find("Turm7c_3_hd") != first.npos && second.find("Turm7c_4_hd") != second.npos &&
+            check(second.find("UnitName=U-707-2") != second.npos &&
+                  first.find("H01=GHG") != first.npos && first.find("H02=KDB") == first.npos &&
+                  first.find("R01=NULL") != first.npos && second.find("R01=NULL") != second.npos,
+                  "Changed LAN sensors or missed hull alias");
+            check(first.find(stock ? "Turm7c_2_hd" : "Turm7c_3_hd") != first.npos &&
+                  second.find(stock ? "Turm7c_2_hd" : "Turm7c_4_hd") != second.npos &&
                   first.find("PatrolArea=BD39") != first.npos && second.find("PatrolArea=BD39") != second.npos &&
                   read(cfg / "PlayerSettings.cfg") == (panel == &host ? first : second),
                   "Same class and hull name mixed up two captains");
@@ -1237,6 +1266,11 @@ struct CareerPanelFixture {
                   panel->nativeStartup_.status().liveRealism == -1 &&
                   !fs::exists(panel->cfgPath_ / "GameplaySettings.cfg"),
                   "Unsupported game bypassed the realism guard or changed the local config");
+            if (stock) {
+                check(journal.find("armament generated_local=stock") != std::string::npos &&
+                      journal.find("armament skipped") == std::string::npos, "Stock preset touched armament");
+                continue;
+            }
             check(journal.find("armament skipped unsupported game image") != std::string::npos &&
                   journal.find("armament generated_local=different fields=Z01") != std::string::npos,
                   "Unsupported build or stock mount mismatch was not reported");
@@ -1261,12 +1295,17 @@ struct CareerPanelFixture {
         guest.overlay(guestTab, true);
         check(hostTab.caption == guestTab.caption && guestTab.caption.find(L"Обе задачи выполнены") !=
               std::wstring::npos, "Guest did not see completion");
+        for (auto panel : {&host, &guest}) {
+            const auto logs = panel->nativeJournal_.parent_path();
+            check(read(logs / "patrol.partial").find("Seconds=86400\nReached=1\nComplete=1") != std::string::npos &&
+                  !fs::exists(logs / "patrol.state"), "Missing progress or premature return");
+        }
         auto restart = [&] {
             for (auto file : {"PlayerSettings.cfg", "PlayerSettings0.cfg", "PlayerSettings1.cfg"})
                 write(guest.cfgPath_ / file, (base + "Z01=data/objects/Turm7c_2_hd\nR01=NULL\n").c_str());
         };
         restart();
-        wait([&]{return read(guest.cfgPath_ / "PlayerSettings1.cfg").find("Turm7c_4_hd") != std::string::npos;},
+        wait([&]{return read(guest.cfgPath_ / "PlayerSettings1.cfg").find("UnitName=U-707-2") != std::string::npos;},
              "Repeated start lost the guest profile");
         write(guest.cfgPath_ / "themap.map", "different mission");
         restart();
@@ -1312,6 +1351,28 @@ int main(int argc, char** argv) {
             return 0;
         }
         Workspace workspace;
+        if (argc == 4 && std::string_view(argv[1]) == "--check-profile") {
+            // Replay a captured generated/applied pair in the isolated test directory.
+            const auto temp = workspace.directory() / "boat.psc";
+            const auto parse = [&](const std::string& data) {
+                write(temp, data.c_str());
+                return patrol::readBoat(temp);
+            };
+            const auto data = read(argv[2]);
+            const auto generated = parse(data), saved = parse(read(argv[3]));
+            using patrol::EquipmentMode;
+            for (auto mode : {EquipmentMode::mounts, EquipmentMode::stock, EquipmentMode::full}) {
+                const auto plan = patrol::missionProfiles({saved}, mode);
+                const auto result = parse(patrol::applyBoat(data, plan.front(), "194306020429", "BE52"));
+                for (size_t i = 0; i < saved.equipment.size(); ++i) {
+                    const bool retain = mode == EquipmentMode::stock || (mode == EquipmentMode::mounts && i >= 9);
+                    check(result.equipment[i] == (retain || saved.equipment[i].empty() ?
+                          generated : saved).equipment[i], "Equipment replay mismatch");
+                }
+            }
+            std::cout << "All modes passed for " << saved.name << '\n';
+            return 0;
+        }
         if (argc == 2 && std::string_view(argv[1]) == "--watch") {
             patrolWatch();
             std::cout << "Patrol orders, transit, gaps, re-entry and 24 hours passed\n";
@@ -1330,6 +1391,11 @@ int main(int argc, char** argv) {
         if (argc == 2 && std::string_view(argv[1]) == "--crew") {
             crewArmament(workspace.directory());
             std::cout << "Crew presets and restoration passed\n";
+            return 0;
+        }
+        if (argc == 2 && std::string_view(argv[1]) == "--stock-lobby") {
+            CareerPanelFixture::run(workspace.directory(), false, true);
+            std::cout << "Stock equipment lobby passed\n";
             return 0;
         }
         if (argc == 2 && std::string_view(argv[1]) == "--port-lobby") {

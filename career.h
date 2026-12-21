@@ -24,6 +24,8 @@ struct Station {
 };
 std::optional<Station> station(std::string_view grid);
 std::string reachSection(const Station& area, std::string_view name, std::string_view grid);
+// Stable, case-insensitive unit identifiers for SH3 only. Save names never change.
+std::vector<std::string> unitNames(std::vector<std::string> names);
 struct Manifest {
     std::string id;
     int patrol = 1;

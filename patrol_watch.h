@@ -28,6 +28,8 @@ public:
     static void testPositions();
 #endif
     size_t count() const { return copies_.size(); }
+    const char* status() const { return status_; }
+    size_t plausible() const { return plausible_; }
 private:
 #ifdef SH3_ARMAMENT_TEST
     explicit HostTrack(Position start);
@@ -36,12 +38,15 @@ private:
         std::uintptr_t address;
         unsigned stride;
         bool wide, reversed;
-        Position last;
+        bool confirmed = false;
     };
     Handle game_;
     Position departure_;
     std::vector<Copy> copies_;
-    std::int64_t last_ = 0;
+    Position anchor_{};
+    std::int64_t last_ = 0, lastConfirmed_ = 0;
+    const char* status_ = "waiting";
+    size_t plausible_ = 0;
     bool acquired_ = false;
 };
 

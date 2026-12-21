@@ -69,6 +69,9 @@ void LiveSession::connect(DWORD pid) {
              << "wall_utc_ms,elapsed_ms,role,pid,selected_scale,applied_scale,scale_limit,"
                 "game_time_gmt,event,detail,completed_limit\r\n";
     started_ = std::chrono::steady_clock::now();
+    lastClock_.clear();
+    lastAdvance_ = started_;
+    lastApplied_ = lastSelected_ = 0;
     state_.pid = pid;
     state_.recording = true;
     sample();
@@ -109,6 +112,12 @@ void LiveSession::sample(bool allowClockSearch) {
             awaitingNormal_ = false;
         }
         state_.missionTime = client_->readMissionTime(allowClockSearch && !override_);
+        if (!state_.missionTime.empty() && state_.missionTime != lastClock_) {
+            lastClock_ = state_.missionTime;
+            lastApplied_ = fields.appliedScale;
+            lastSelected_ = fields.selectedScale;
+            lastAdvance_ = std::chrono::steady_clock::now();
+        }
     } else {
         state_.scale.reset();
         state_.missionTime.clear();
@@ -142,11 +151,17 @@ void LiveSession::tick() {
         if (const auto value = client_->exitCode()) std::snprintf(code, sizeof(code), "exit_code=0x%08lX", *value);
         stopAcceleration();
         awaitingNormal_ = false;
-        record("process_exited", code);
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - lastAdvance_).count();
+        char snapshot[192]{};
+        std::snprintf(snapshot, sizeof(snapshot), "%s last_gmt=%s applied=%.0f selected=%.0f since_clock_ms=%lld",
+            code, lastClock_.empty() ? "unknown" : lastClock_.c_str(), lastApplied_, lastSelected_,
+            static_cast<long long>(elapsed));
+        record("process_exited", snapshot);
         try {
             if (!faultQuery_.valid() || faultQuery_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
                 faultQuery_ = std::async(std::launch::async, collectGameFault,
-                                         state_.journal, state_.pid, client_->creationTime());
+                                         state_.journal, state_.pid, client_->creationTime(), std::string(snapshot));
             } else record("event_query_busy");
         } catch (const std::exception&) {
             record("event_query_unavailable");
