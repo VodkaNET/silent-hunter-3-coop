@@ -30,7 +30,7 @@ target_link_libraries(sh3_imgui PUBLIC d3d11 dxgi d3dcompiler dwmapi)
 
 add_executable(sh3_panel WIN32 panel.cpp discord_presence.cpp panel_graphics.cpp panel_tabs.cpp panel_images.cpp player_panel.cpp panel_assets.rc
     live_session.cpp game_exit.cpp live_link.cpp lan_transport.cpp patrol_share.cpp mission_cleanup.cpp player_profile.cpp game_input.cpp career.cpp career_panel.cpp career_renown.cpp native_patrol.cpp patrol_watch.cpp port_save.cpp armament.cpp lan_score_image.cpp realism.cpp game_overlay.cpp)
-set_target_properties(sh3_panel PROPERTIES OUTPUT_NAME sh3_sync_panel_v25)
+set_target_properties(sh3_panel PROPERTIES OUTPUT_NAME sh3_sync_panel_v26)
 target_compile_definitions(sh3_panel PRIVATE UNICODE _UNICODE)
 target_include_directories(sh3_panel PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 set_property(SOURCE panel_assets.rc APPEND PROPERTY OBJECT_DEPENDS
@@ -46,6 +46,15 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(sh3_mouse_tests tests/mouse_tests.cpp game_input.cpp)
+    target_compile_features(sh3_mouse_tests PRIVATE cxx_std_17)
+    target_include_directories(sh3_mouse_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_definitions(sh3_mouse_tests PRIVATE UNICODE _UNICODE)
+    if(MSVC)
+        target_compile_options(sh3_mouse_tests PRIVATE /W4 /permissive- /utf-8)
+    endif()
+    add_test(NAME sh3_mouse_sensitivity COMMAND sh3_mouse_tests)
+
     add_executable(sh3_discord_tests tests/discord_tests.cpp discord_presence.cpp)
     target_compile_features(sh3_discord_tests PRIVATE cxx_std_17)
     target_include_directories(sh3_discord_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

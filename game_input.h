@@ -14,6 +14,37 @@ struct TimeHud {
     int stepAt(POINT cursor, SIZE client) const;
 };
 
+// Local to one panel. Keep fractional pixels across packets, including
+// direction changes, so a slow hand can still move a single pixel.
+class MouseSensitivity {
+public:
+    static constexpr int minimum = 10, maximum = 200, normal = 100;
+    static int load(const std::filesystem::path& ini, bool host);
+    static bool save(const std::filesystem::path& ini, bool host, int percent);
+    void reset() { remainder_ = {}; }
+    void set(int percent);
+    int percent() const { return percent_; }
+    // Consume a physical move only if the game owns the whole move and
+    // either this packet is subpixel or we actually placed the cursor.
+    template<class Inside, class Move>
+    bool filter(POINT from, POINT to, Inside inside, Move move) {
+        if (percent_ == normal) return false;
+        if (inside(from) && inside(to)) {
+            const auto target = scale(from, to);
+            if (target.x == to.x && target.y == to.y) return false;
+            if (target.x == from.x && target.y == from.y) return true;
+            if (inside(target) && move(target)) return true;
+        }
+        reset();
+        return false;
+    }
+
+private:
+    POINT scale(POINT from, POINT to);
+    int percent_ = normal;
+    POINT remainder_{};
+};
+
 class GameInput {
 public:
     GameInput() = default;
@@ -23,6 +54,8 @@ public:
     bool start(HWND receiver, UINT message, UINT mapStopMessage, UINT tabMessage, UINT scoreMessage, bool host);
     void stop();
     void setGame(DWORD pid, bool enabled, bool mapBlocked);
+    void setSensitivity(int percent) { sensitivity_.set(percent); }
+    bool mouseReady() const { return mouse_ != nullptr; }
     bool hasHud() const { return mouse_ && hud_.has_value(); }
 
 private:
@@ -31,6 +64,7 @@ private:
     HWND foregroundGame() const;
     int hudStepAt(HWND window, POINT position) const;
     bool handleKey(WPARAM message, const KBDLLHOOKSTRUCT& key);
+    bool moveMouse(const MSLLHOOKSTRUCT& event);
     bool handleMouse(WPARAM message, POINT position);
 
     static GameInput* active_;
@@ -52,6 +86,8 @@ private:
     int pressedHud_ = 0;
     unsigned pressedMapButtons_ = 0;
     std::optional<TimeHud> hud_;
+    MouseSensitivity sensitivity_;
+    bool positioning_ = false;
 };
 
 } // namespace sh3

@@ -324,7 +324,7 @@ PanelSettings readSettings() {
         result.logs = result.shared / L"logs";
         std::filesystem::create_directories(result.shared);
     } else if (count != 1) {
-        throw std::runtime_error("Usage: sh3_sync_panel_v25 [--host SHARED_FOLDER | --guest SHARED_FOLDER]");
+        throw std::runtime_error("Usage: sh3_sync_panel_v26 [--host SHARED_FOLDER | --guest SHARED_FOLDER]");
     } else if (_wcsicmp(executable.filename().c_str(), L"SH3-LAN-Host.exe") == 0) {
         result.lan.emplace();
         result.lan->roomCode = sh3::newRoomCode();
@@ -467,6 +467,10 @@ public:
     explicit Panel(PanelSettings settings)
         : settings_(std::move(settings)), guest_(settings_.role == sh3::LinkRole::guest),
           paired_(settings_.lanGuest || settings_.lan || !settings_.shared.empty()) {
+        if (paired_) {
+            mousePercent_ = sh3::MouseSensitivity::load(settings_.profile, !guest_);
+            input_.setSensitivity(mousePercent_);
+        }
         if (settings_.lanGuest || settings_.lan) {
             discordEnabled_ = GetPrivateProfileIntW(L"Discord", L"Enabled", 1, settings_.profile.c_str()) != 0;
             discord_.emplace();
@@ -485,6 +489,7 @@ public:
 
     ~Panel() {
         input_.stop();
+        if (mouseDirty_) saveMouse();
         if (renderReady_) ImGui_ImplDX11_Shutdown();
         if (platformReady_) ImGui_ImplWin32_Shutdown();
         if (ImGui::GetCurrentContext()) ImGui::DestroyContext();
@@ -533,6 +538,11 @@ public:
 
     void update() {
         if (!controller_) {
+            // A guest may already be setting up a boat before joining a room.
+            if (mousePercent_ != sh3::MouseSensitivity::normal && !closing_) {
+                if (std::chrono::steady_clock::now() >= refreshAt_) refresh();
+                input_.setGame(ids_.size() == 1 ? ids_.front() : 0, false, false);
+            } else input_.setGame(0, false, false);
             if (discord_) discord_->update(discordEnabled_, 0, false, {}, 1);
             if (closing_) DestroyWindow(window_);
             return;
@@ -570,7 +580,7 @@ public:
             }
         }
         if (paired_) {
-            input_.setGame(view_.live.pid, available() && !guest_ && canToggle(), view_.link.mapBlocked);
+            input_.setGame(closing_ ? 0 : view_.live.pid, available() && !guest_ && canToggle(), view_.link.mapBlocked);
             updateNotice();
         }
     }
@@ -617,8 +627,9 @@ public:
                     ImGui::EndTabItem();
                 }
             }
-            if (controller_ && paired_ && !guest_ && beginPanelTab("Опции", PanelTabIcon::gear)) {
-                drawHostOptions();
+            if (paired_ && beginPanelTab("Опции", PanelTabIcon::gear)) {
+                drawMouseOptions();
+                if (controller_ && !guest_) drawHostOptions();
                 ImGui::EndTabItem();
             }
             if (beginPanelTab("Debug", PanelTabIcon::bug)) {
@@ -751,6 +762,37 @@ private:
         ImGui::TextColored(muted, "UDP / TCP  %u", static_cast<unsigned>(lan.port));
         ImGui::EndChild();
         ImGui::EndTable();
+    }
+
+    void saveMouse() {
+        mouseSaveFailed_ = !sh3::MouseSensitivity::save(settings_.profile, !guest_, mousePercent_);
+        mouseDirty_ = false;
+    }
+
+    void drawMouseOptions() {
+        using Mouse = sh3::MouseSensitivity;
+        beginCard("mouse", "Управление в SH3");
+        ImGui::TextUnformatted("Чувствительность мыши");
+        const auto reset = "Сбросить";
+        const float button = ImGui::CalcTextSize(reset).x + ImGui::GetStyle().FramePadding.x * 2;
+        ImGui::SetNextItemWidth(std::max(80.f * scale_, std::min(360.f * scale_,
+            ImGui::GetContentRegionAvail().x - button - ImGui::GetStyle().ItemSpacing.x)));
+        if (ImGui::SliderInt("##mouseSensitivity", &mousePercent_, Mouse::minimum, Mouse::maximum,
+                             "%d %%", ImGuiSliderFlags_AlwaysClamp)) {
+            input_.setSensitivity(mousePercent_);
+            mouseDirty_ = true;
+        }
+        if (mouseDirty_ && !ImGui::IsItemActive()) saveMouse();
+        ImGui::SameLine();
+        if (ImGui::Button(reset)) {
+            mousePercent_ = Mouse::normal;
+            input_.setSensitivity(mousePercent_);
+            saveMouse();
+        }
+        ImGui::TextWrapped("Только для тебя, пока активно окно SH3. При 100 %% мышь работает как обычно.");
+        if (!input_.mouseReady()) ImGui::TextColored(warning, "Обработчик мыши недоступен.");
+        if (mouseSaveFailed_) ImGui::TextColored(warning, "Настройка действует до закрытия панели.");
+        ImGui::EndChild();
     }
 
     void drawHostOptions() {
@@ -1029,6 +1071,8 @@ private:
     PlayerPanel players_{settings_.profile.parent_path(), guest_};
     GameOverlay overlay_{graphics_};
     sh3::GameInput input_;
+    int mousePercent_ = sh3::MouseSensitivity::normal;
+    bool mouseDirty_ = false, mouseSaveFailed_ = false;
     HWND window_ = nullptr;
     bool tabHeld_ = false;
     BOOL animateIcons_ = TRUE;

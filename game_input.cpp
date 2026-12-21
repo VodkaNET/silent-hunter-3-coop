@@ -142,6 +142,33 @@ int TimeHud::stepAt(POINT cursor, SIZE client) const {
     return PtInRect(&minus, native) ? -1 : 0;
 }
 
+int MouseSensitivity::load(const std::filesystem::path& ini, bool host) {
+    const auto value = GetPrivateProfileIntW(host ? L"Host" : L"Guest", L"MouseSensitivity",
+                                             normal, ini.c_str());
+    return value >= minimum && value <= maximum ? static_cast<int>(value) : normal;
+}
+
+bool MouseSensitivity::save(const std::filesystem::path& ini, bool host, int percent) {
+    return percent >= minimum && percent <= maximum &&
+        WritePrivateProfileStringW(host ? L"Host" : L"Guest", L"MouseSensitivity",
+                                   std::to_wstring(percent).c_str(), ini.c_str()) != FALSE;
+}
+
+void MouseSensitivity::set(int percent) {
+    if (percent < minimum || percent > maximum) percent = normal;
+    if (percent_ != percent) reset();
+    percent_ = percent;
+}
+
+POINT MouseSensitivity::scale(POINT from, POINT to) {
+    const auto axis = [this](LONG start, LONG end, LONG& remainder) {
+        const auto value = (static_cast<long long>(end) - start) * percent_ + remainder;
+        remainder = static_cast<LONG>(value % normal);
+        return static_cast<LONG>(start + value / normal);
+    };
+    return {axis(from.x, to.x, remainder_.x), axis(from.y, to.y, remainder_.y)};
+}
+
 GameInput* GameInput::active_ = nullptr;
 
 GameInput::~GameInput() { stop(); }
@@ -179,6 +206,7 @@ void GameInput::stop() {
 
 void GameInput::setGame(DWORD pid, bool enabled, bool mapBlocked) {
     if (pid != pid_) {
+        sensitivity_.reset();
         pid_ = pid;
         tabHeld_ = false;
         if (host_) {
@@ -254,6 +282,37 @@ bool GameInput::handleKey(WPARAM message, const KBDLLHOOKSTRUCT& key) {
     return held;
 }
 
+bool GameInput::moveMouse(const MSLLHOOKSTRUCT& event) {
+    if (positioning_ || sensitivity_.percent() == MouseSensitivity::normal ||
+        (event.flags & LLMHF_INJECTED)) return false;
+
+    const auto window = foregroundGame();
+    const auto bypass = [this] { sensitivity_.reset(); return false; };
+    if (!window) return bypass();
+
+    // The hook gives the proposed physical position. Read the actual cursor
+    // for every packet: SH3 can re-centre it between camera movements.
+    POINT from{};
+    if (!GetPhysicalCursorPos(&from)) return bypass();
+    const auto previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    if (!previous) return bypass();
+    WINDOWINFO info{sizeof(WINDOWINFO)};
+    const bool valid = GetWindowInfo(window, &info) != FALSE;
+    SetThreadDpiAwarenessContext(previous);
+    const auto inside = [&](POINT p) {
+        return PtInRect(&info.rcClient, p) &&
+            GetAncestor(WindowFromPhysicalPoint(p), GA_ROOT) == window;
+    };
+    if (!valid) return bypass();
+    return sensitivity_.filter(from, event.pt, inside, [&](POINT target) {
+        if (foregroundGame() != window) return false;
+        positioning_ = true;
+        const bool moved = SetPhysicalCursorPos(target.x, target.y) != FALSE;
+        positioning_ = false;
+        return moved;
+    });
+}
+
 bool GameInput::handleMouse(WPARAM message, POINT position) {
     if (message == WM_LBUTTONDOWN && enabled_) {
         pressedHud_ = hudStepAt(foregroundGame(), position);
@@ -309,8 +368,10 @@ LRESULT CALLBACK GameInput::onKey(int code, WPARAM message, LPARAM data) {
 }
 
 LRESULT CALLBACK GameInput::onMouse(int code, WPARAM message, LPARAM data) {
-    if (code == HC_ACTION && active_ && active_->handleMouse(message, reinterpret_cast<const MSLLHOOKSTRUCT*>(data)->pt)) {
-        return 1;
+    if (code == HC_ACTION && active_) {
+        const auto& event = *reinterpret_cast<const MSLLHOOKSTRUCT*>(data);
+        if (message == WM_MOUSEMOVE ? active_->moveMouse(event) : active_->handleMouse(message, event.pt))
+            return 1;
     }
     return CallNextHookEx(nullptr, code, message, data);
 }
