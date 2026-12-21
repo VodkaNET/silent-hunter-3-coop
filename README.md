@@ -18,7 +18,7 @@ Try a classic wolf pack attack. Approach a convoy from opposite sides and time y
 
 *Let's see how brave that lone destroyer feels now.*
 
-**How does it work?** Version 26 supports **2–8 captains** in a LAN room, one host and up to seven guests. SH3 runs the battle through its built-in multiplayer mode. The tools turn a career save into a shared patrol, synchronize time compression, and send every captain the patrol results. You can also take your boats into a standard LAN mission.
+**How does it work?** Version 27 supports **2–8 captains** in a LAN room, one host and up to seven guests. SH3 runs the battle through its built-in multiplayer mode. The tools turn a career save into a shared patrol, synchronize time compression, and send every captain the patrol results. You can also take your boats into a standard LAN mission.
 
 **Career progress**<br>
 Results stay in the co-op logs. You can't yet resume a LAN patrol at sea or carry awards and progress back into your SH3 career.
@@ -27,7 +27,7 @@ Results stay in the co-op logs. You can't yet resume a LAN patrol at sea or carr
 
 **1.** Install the same Windows build of Silent Hunter III and the same mods on every PC. Back up your careers in `Documents\SH3\data\cfg\Careers`.
 
-**2.** Use **v26** on every PC to share boat profiles and optional realism settings. Extract your copy to a writable folder outside the game directory. If you have the source code, [build both executables](#build-from-source) first.
+**2.** Use **v27** on every PC to share boat profiles and optional realism settings. Extract your copy to a writable folder outside the game directory. If you have the source code, [build both executables](#build-from-source) first.
 
 **3.** Connect all PCs to the same LAN or a trusted VPN that supports SH3's LAN lobby. Allow the tools through the firewall on **UDP and TCP port 36312**. Career and mission transfers are unencrypted.
 
@@ -138,16 +138,29 @@ Above ×32, keep SH3 in focus on every PC. The tools switch all players to the m
 
 During a patrol, each panel writes a progress snapshot to `patrol.partial` in the session log folder. If SH3 closes unexpectedly, keep that file, `launch.log`, the CSV and its matching `.exit.log`. A snapshot helps diagnose an interrupted patrol. It cannot reload the battle or award points.
 
-Confirming the return date or saving the results freezes the shared patrol time. Each panel records the grid, accumulated seconds and both objective statuses in `patrol.state` in the session log folder. This does not grant career awards or change single-player saves.
+Confirming the return date or saving the results freezes the shared patrol time. Each panel records the grid, accumulated seconds and both objective statuses in `patrol.state` in the session log folder. Confirming the scores also writes `results.state`. Keep the entire session folder, including `departure`.
 
 **1. Host**<br>
 Open **Personal Results** in SH3 with all players visible. If the preview doesn't appear automatically, press **Ctrl + Shift + F8**.
 
 **2.** Check each captain's tonnage and renown. If names differ between SH3 and the tools, match each captain to one row under **Карьера → Совместный выход** and click **Сохранить итоги и отправить гостям** instead of using the shortcut.
 
+If a boat was lost, check **Лодка потеряна** beside that captain before confirming the scores. SH3's multiplayer results do not report the fate of each boat to the tools.
+
 **3.** To confirm the preview in SH3, press **Ctrl + Shift + F9** while it's visible. Wait for **Все гости сохранили итоги** (All guests saved the results) before closing the game.
 
 **Сохранить только дату возвращения** records the return date and patrol progress without a scoreboard. Confirm the results table even if no one sank a ship.
+
+### Sail again with your personal results
+
+**Experimental in v27.** Use a career with a completed patrol and a matching **До похода** snapshot for the LAN departure. A standalone sea save is insufficient. Every captain needs their own copy of this career and their own session log. Use matching Basic.cfg and Flotilla.cfg files.
+
+1. Close SH3 after the results have arrived. Before joining the next room, open **Карьера → Возвращение** on each PC. Guests can do this offline.
+2. Check the latest report or choose your own `results.state`. Locate sh3.exe and the original `Patrols_0.cfg` if prompted. For older reports, tick **Моя лодка потеряна** if needed.
+3. Review the personal tonnage, renown, awards, boat and next orders. Click **Создать продолжение в SH3**. The tools create a separate `COOP_…` career and refuse to replace an existing folder.
+4. Open that career in SH3 and check the new **До похода** entry. Equip your boat and save. For the next LAN match, select the new career on both panels and have the host generate the mission as usual.
+
+The tools apply each captain's confirmed score once. Co-op uses positive renown as captain XP, reads medal thresholds from Basic.cfg and adds crew awards to the pool for manual distribution in port. A lost boat gets a new number, keeping the class, upgrades and crew. The shared calendar includes refit days. The next grid comes from the flotilla's monthly orders. The LAN scoreboard only reports tonnage and renown. Individual ship counts, aircraft kills, damage and casualties cannot be reconstructed from those totals.
 
 ## Build from source
 
@@ -158,8 +171,8 @@ Run these commands in PowerShell from the repository root.
 ```powershell
 cmake -S . -B build -G "Visual Studio 17 2022" -A Win32 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
 cmake --build build --config Release --target sh3_panel
-Copy-Item .\build\Release\sh3_sync_panel_v26.exe .\build\Release\SH3-LAN-Host.exe
-Copy-Item .\build\Release\sh3_sync_panel_v26.exe .\build\Release\SH3-LAN-Guest.exe
+Copy-Item .\build\Release\sh3_sync_panel_v27.exe .\build\Release\SH3-LAN-Host.exe
+Copy-Item .\build\Release\sh3_sync_panel_v27.exe .\build\Release\SH3-LAN-Guest.exe
 ```
 
 The two copies use their filenames to select the host and guest roles. Keep those names when sharing the executables. To work in Visual Studio, open `build\SilentHunter3Coop.sln` and select **Release | Win32**.

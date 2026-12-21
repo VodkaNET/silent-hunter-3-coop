@@ -324,7 +324,7 @@ PanelSettings readSettings() {
         result.logs = result.shared / L"logs";
         std::filesystem::create_directories(result.shared);
     } else if (count != 1) {
-        throw std::runtime_error("Usage: sh3_sync_panel_v26 [--host SHARED_FOLDER | --guest SHARED_FOLDER]");
+        throw std::runtime_error("Usage: sh3_sync_panel_v27 [--host SHARED_FOLDER | --guest SHARED_FOLDER]");
     } else if (_wcsicmp(executable.filename().c_str(), L"SH3-LAN-Host.exe") == 0) {
         result.lan.emplace();
         result.lan->roomCode = sh3::newRoomCode();
@@ -623,9 +623,19 @@ public:
                 const auto careerFlags = openInvite && !multiplayerInvite ?
                     ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
                 if (beginPanelTab("Карьера", PanelTabIcon::captain, false, careerFlags)) {
-                    career_->draw(window_, graphics_);
+                    career_->draw(window_, graphics_, returns_);
                     ImGui::EndTabItem();
                 }
+            }
+            if (!career_ && settings_.lanGuest && beginPanelTab("Карьера", PanelTabIcon::captain)) {
+                if (ImGui::BeginTabBar("careerTabs")) {
+                    if (ImGui::BeginTabItem("Возвращение")) {
+                        returns_.draw(window_,true,settings_.logs,renownGame_);
+                        ImGui::EndTabItem();
+                    }
+                    ImGui::EndTabBar();
+                }
+                ImGui::EndTabItem();
             }
             if (paired_ && beginPanelTab("Опции", PanelTabIcon::gear)) {
                 drawMouseOptions();
@@ -1071,6 +1081,7 @@ private:
     PlayerPanel players_{settings_.profile.parent_path(), guest_};
     GameOverlay overlay_{graphics_};
     sh3::GameInput input_;
+    ReturnPanel returns_;
     int mousePercent_ = sh3::MouseSensitivity::normal;
     bool mouseDirty_ = false, mouseSaveFailed_ = false;
     HWND window_ = nullptr;
