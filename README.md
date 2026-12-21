@@ -18,7 +18,7 @@ Try a classic wolf pack attack. Approach a convoy from opposite sides and time y
 
 *Let's see how brave that lone destroyer feels now.*
 
-**How does it work?** Version 20 supports **2–8 captains** in a LAN room, one host and up to seven guests. SH3 runs the battle through its built-in multiplayer mode. The tools turn a career save into a shared patrol, synchronize time compression, and send every captain the patrol results. You can also take your boats into a standard LAN mission.
+**How does it work?** Version 24 supports **2–8 captains** in a LAN room, one host and up to seven guests. SH3 runs the battle through its built-in multiplayer mode. The tools turn a career save into a shared patrol, synchronize time compression, and send every captain the patrol results. You can also take your boats into a standard LAN mission.
 
 **Career progress**<br>
 Results stay in the co-op logs. You can't yet resume a LAN patrol at sea or carry awards and progress back into your SH3 career.
@@ -27,7 +27,7 @@ Results stay in the co-op logs. You can't yet resume a LAN patrol at sea or carr
 
 **1.** Install the same Windows build of Silent Hunter III and the same mods on every PC. Back up your careers in `Documents\SH3\data\cfg\Careers`.
 
-**2.** Use **v23** on every PC to share boat profiles and optional realism settings. Extract your copy to a writable folder outside the game directory. If you have the source code, [build both executables](#build-from-source) first.
+**2.** Use **v24** on every PC to share boat profiles and optional realism settings. Extract your copy to a writable folder outside the game directory. If you have the source code, [build both executables](#build-from-source) first.
 
 **3.** Connect all PCs to the same LAN or a trusted VPN that supports SH3's LAN lobby. Allow the tools through the firewall on **UDP and TCP port 36312**. Career and mission transfers are unencrypted.
 
@@ -84,13 +84,9 @@ Open **Карьера → Совместный выход → Из базы SH3*
 Wait for **Карьера доступна** (Career available). Equip your boat in the local copy of the career and let SH3 save your changes. Click **Из базы SH3** and select your own **До похода** or latest **После похода** (After mission) record. The host supplies the orders and date. You can also use **Выбрать свой .psc** for a sea save or **Оставить лодку хоста** to keep the host’s equipment. Your local copy is preserved on reconnect.
 
 **4. Host**<br>
-Check each captain’s slot, boat class, tower and radar. Pick a group order before creating the mission.
+Check each captain’s slot, boat class, tower and radar. The host’s save assigns two shared orders automatically. **Reach the assigned grid** and **patrol it for 24 in-game hours**. Check the grid and the estimated centre on the career panel before sailing.
 
-* **Штатный запуск** leaves the briefing as it was in v21. This is the default.
-* **Тест у порта · 2 мин** tests the counter in a 1 km square around the host's starting point. It gives no patrol credit.
-* **Патруль 24 ч** gives the group two orders, to reach the sector and spend 24 in-game hours inside. Experimental coverage uses approximate boundaries from the installed SH3 chart for AJ–AL, BA–BE and CA–CF. Other sectors keep the standard launch and port test.
-
-SH3 receives a circular reach objective at the centre. The tools track the square separately. Network play may ignore the native objective. Use **Tab** for shared progress. The tools do not write completion or rewards to your career.
+SH3 shows a circular arrival target in the mission orders. The tools track the host inside the surrounding rectangle using approximate chart boundaries. The two indicators can differ near the edges. Sail towards the centre and hold **Tab** to see the shared count. Coastal and irregular grids still need verification at sea.
 
 Verify the departure date, which can include days spent in port. Click **Создать и отправить миссию** (Create and send mission). Wait for every guest to confirm installation and note the `Coop_…` mission name.
 
@@ -108,9 +104,11 @@ Open **Мультиплеер** (Multiplayer). Select your own **Из базы S
 
 **Experimental crew stations.** On the supported SH3 1.4 build, each panel temporarily sets the local hull’s tower and gun presets in memory during LAN preparation. The panel checks the installed equipment catalog and crew layout first. It restores the presets when the simulation starts, preparation is cancelled or the loading timeout expires. It leaves Basic.cfg untouched. On unsupported builds only profile substitution is available. If you leave the lobby before launch, cancel preparation in the tools before starting another mission.
 
-**4.** At **×1**, check every boat, the date and the time. Open crew management, assign gunners to every AA station and verify ammunition before accelerating. The tools transfer boat names and supported upgrades. SH3's LAN mode still supplies the crews and torpedoes. For the harbour drill, leave the host stationary at ×1. Hold Tab on each PC to check progress. Time on station counts even at all stop. The counter pauses on exit and resumes on return. Brief position gaps of up to eight game seconds count only after the next fix confirms the boat stayed well inside the square. Longer gaps earn no time. Keep the host's patrol.log for troubleshooting.
+**4.** At **×1**, check every boat, the date and the time. Open crew management, assign gunners to every AA station and verify ammunition before accelerating. The tools transfer boat names and supported upgrades. SH3's LAN mode still supplies the crews and torpedoes. Let the tools locate the host before accelerating. Hold **Tab** to check the grid and status on each PC.
 
 ## On patrol
+
+Once the host is inside the grid, even a stationary boat earns time. Leaving pauses the counter and returning resumes it. The entire group shares one clock. Brief position gaps of up to eight game seconds count only if both fixes are well inside the grid. Longer outages and jumps over 15 game minutes earn no time. Keep the host’s `patrol.log` if tracking stops.
 
 ![Navigating the chart during a shared patrol](https://i.ibb.co/tMP50HNT/sh3map.gif)
 
@@ -119,11 +117,13 @@ Open **Мультиплеер** (Multiplayer). Select your own **Из базы S
 | Change time compression | Host presses **Numpad +** or **Numpad −** in SH3. Tap several times to select a speed from **×1 to ×1024**. |
 | Adjust the delay after the last tap | Host opens **Опции → Ожидание до ускорения** and picks **0.5, 1, or 2 seconds**. |
 | Plot a course at high speed | By default, interacting with the map above ×32 requests ×1 for the entire group. Repeat the action at ×1. The host can disable this safeguard under **Опции → Свободная карта**. |
-| Check shared results | Hold **Tab** in SH3 after the host confirms the scores. |
+| Check patrol progress or results | Hold **Tab** in SH3. The scoreboard appears once the host confirms the results. |
 
 Above ×32, keep SH3 in focus on every PC. The tools switch all players to the map. The host waits for all players to acknowledge the speed change. A lost connection or a clock stall of one second at high speed triggers a request for ×1.
 
 ### Record a career patrol
+
+Confirming the return date or saving the results freezes the shared patrol time. Each panel records the grid, accumulated seconds and both objective statuses in `patrol.state` in the session log folder. This does not grant career awards or change single-player saves.
 
 **1. Host**<br>
 Open **Personal Results** in SH3 with all players visible. If the preview doesn't appear automatically, press **Ctrl + Shift + F8**.
@@ -132,7 +132,7 @@ Open **Personal Results** in SH3 with all players visible. If the preview doesn'
 
 **3.** To confirm the preview in SH3, press **Ctrl + Shift + F9** while it's visible. Wait for **Все гости сохранили итоги** (All guests saved the results) before closing the game.
 
-**Сохранить только дату возвращения** saves only the return date. Confirm the results table even if no one sank a ship.
+**Сохранить только дату возвращения** records the return date and patrol progress without a scoreboard. Confirm the results table even if no one sank a ship.
 
 ## Build from source
 
@@ -143,8 +143,8 @@ Run these commands in PowerShell from the repository root.
 ```powershell
 cmake -S . -B build -G "Visual Studio 17 2022" -A Win32 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
 cmake --build build --config Release --target sh3_panel
-Copy-Item .\build\Release\sh3_sync_panel_v23.exe .\build\Release\SH3-LAN-Host.exe
-Copy-Item .\build\Release\sh3_sync_panel_v23.exe .\build\Release\SH3-LAN-Guest.exe
+Copy-Item .\build\Release\sh3_sync_panel_v24.exe .\build\Release\SH3-LAN-Host.exe
+Copy-Item .\build\Release\sh3_sync_panel_v24.exe .\build\Release\SH3-LAN-Guest.exe
 ```
 
 The two copies use their filenames to select the host and guest roles. Keep those names when sharing the executables. To work in Visual Studio, open `build\SilentHunter3Coop.sln` and select **Release | Win32**.
