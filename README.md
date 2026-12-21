@@ -27,7 +27,7 @@ Results stay in the co-op logs. You can't yet resume a LAN patrol at sea or carr
 
 **1.** Install the same Windows build of Silent Hunter III and the same mods on every PC. Back up your careers in `Documents\SH3\data\cfg\Careers`.
 
-**2.** Use **v22** on every PC to share boat profiles and optional realism settings. Extract your copy to a writable folder outside the game directory. If you have the source code, [build both executables](#build-from-source) first.
+**2.** Use **v23** on every PC to share boat profiles and optional realism settings. Extract your copy to a writable folder outside the game directory. If you have the source code, [build both executables](#build-from-source) first.
 
 **3.** Connect all PCs to the same LAN or a trusted VPN that supports SH3's LAN lobby. Allow the tools through the firewall on **UDP and TCP port 36312**. Career and mission transfers are unencrypted.
 
@@ -108,7 +108,7 @@ Open **Мультиплеер** (Multiplayer). Select your own **Из базы S
 
 **Experimental crew stations.** On the supported SH3 1.4 build, each panel temporarily sets the local hull’s tower and gun presets in memory during LAN preparation. The panel checks the installed equipment catalog and crew layout first. It restores the presets when the simulation starts, preparation is cancelled or the loading timeout expires. It leaves Basic.cfg untouched. On unsupported builds only profile substitution is available. If you leave the lobby before launch, cancel preparation in the tools before starting another mission.
 
-**4.** At **×1**, check every boat, the date and the time. Open crew management, assign gunners to every AA station and verify ammunition before accelerating. The tools transfer boat names and supported upgrades. SH3's LAN mode still supplies the crews and torpedoes. For a group order, keep the host stationary for ten seconds at ×1 after loading, then travel 30–50 m. The host panel looks for matching positions moving away from the host spawn. Hold Tab on each PC. If the panel cannot identify the host boat, the counter pauses. Leaving the square pauses the counter and returning resumes it. Only consecutive confirmed samples count. Keep the host's patrol.log for troubleshooting.
+**4.** At **×1**, check every boat, the date and the time. Open crew management, assign gunners to every AA station and verify ammunition before accelerating. The tools transfer boat names and supported upgrades. SH3's LAN mode still supplies the crews and torpedoes. For the harbour drill, leave the host stationary at ×1. Hold Tab on each PC to check progress. Time on station counts even at all stop. The counter pauses on exit and resumes on return. Brief position gaps of up to eight game seconds count only after the next fix confirms the boat stayed well inside the square. Longer gaps earn no time. Keep the host's patrol.log for troubleshooting.
 
 ## On patrol
 
@@ -143,8 +143,8 @@ Run these commands in PowerShell from the repository root.
 ```powershell
 cmake -S . -B build -G "Visual Studio 17 2022" -A Win32 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
 cmake --build build --config Release --target sh3_panel
-Copy-Item .\build\Release\sh3_sync_panel_v22.exe .\build\Release\SH3-LAN-Host.exe
-Copy-Item .\build\Release\sh3_sync_panel_v22.exe .\build\Release\SH3-LAN-Guest.exe
+Copy-Item .\build\Release\sh3_sync_panel_v23.exe .\build\Release\SH3-LAN-Host.exe
+Copy-Item .\build\Release\sh3_sync_panel_v23.exe .\build\Release\SH3-LAN-Guest.exe
 ```
 
 The two copies use their filenames to select the host and guest roles. Keep those names when sharing the executables. To work in Visual Studio, open `build\SilentHunter3Coop.sln` and select **Release | Win32**.
