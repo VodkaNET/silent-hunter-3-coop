@@ -18,7 +18,7 @@ Try a classic wolf pack attack. Approach a convoy from opposite sides and time y
 
 *Let's see how brave that lone destroyer feels now.*
 
-**How does it work?** Version 25 supports **2–8 captains** in a LAN room, one host and up to seven guests. SH3 runs the battle through its built-in multiplayer mode. The tools turn a career save into a shared patrol, synchronize time compression, and send every captain the patrol results. You can also take your boats into a standard LAN mission.
+**How does it work?** Version 26 supports **2–8 captains** in a LAN room, one host and up to seven guests. SH3 runs the battle through its built-in multiplayer mode. The tools turn a career save into a shared patrol, synchronize time compression, and send every captain the patrol results. You can also take your boats into a standard LAN mission.
 
 **Career progress**<br>
 Results stay in the co-op logs. You can't yet resume a LAN patrol at sea or carry awards and progress back into your SH3 career.
@@ -27,7 +27,7 @@ Results stay in the co-op logs. You can't yet resume a LAN patrol at sea or carr
 
 **1.** Install the same Windows build of Silent Hunter III and the same mods on every PC. Back up your careers in `Documents\SH3\data\cfg\Careers`.
 
-**2.** Use **v25** on every PC to share boat profiles and optional realism settings. Extract your copy to a writable folder outside the game directory. If you have the source code, [build both executables](#build-from-source) first.
+**2.** Use **v26** on every PC to share boat profiles and optional realism settings. Extract your copy to a writable folder outside the game directory. If you have the source code, [build both executables](#build-from-source) first.
 
 **3.** Connect all PCs to the same LAN or a trusted VPN that supports SH3's LAN lobby. Allow the tools through the firewall on **UDP and TCP port 36312**. Career and mission transfers are unencrypted.
 
@@ -124,10 +124,13 @@ Once the host is inside the grid, even a stationary boat earns time. Leaving pau
 
 | Action | Control |
 | :---: | :---: |
+| Adjust mouse sensitivity | Open **Опции → Чувствительность мыши** on either panel. Try **50%** for slower movement. **Сбросить** restores 100%. |
 | Change time compression | Host presses **Numpad +** or **Numpad −** in SH3. Tap several times to select a speed from **×1 to ×1024**. |
 | Adjust the delay after the last tap | Host opens **Опции → Ожидание до ускорения** and picks **0.5, 1, or 2 seconds**. |
 | Plot a course at high speed | By default, interacting with the map above ×32 requests ×1 for the entire group. Repeat the action at ×1. The host can disable this safeguard under **Опции → Свободная карта**. |
 | Check patrol progress or results | Hold **Tab** in SH3. The scoreboard appears once the host confirms the results. |
+
+Mouse sensitivity is local to each captain. The slider scales cursor movement from 10% to 200% inside the active SH3 window, including menus and the chart. The tools save host and guest values separately in `sh3-coop.ini` and leave Windows pointer settings alone. Guests can set it before joining. Mods that read raw mouse input may ignore cursor scaling.
 
 Above ×32, keep SH3 in focus on every PC. The tools switch all players to the map. The host waits for all players to acknowledge the speed change. A lost connection or a clock stall of one second at high speed triggers a request for ×1.
 
@@ -155,8 +158,8 @@ Run these commands in PowerShell from the repository root.
 ```powershell
 cmake -S . -B build -G "Visual Studio 17 2022" -A Win32 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
 cmake --build build --config Release --target sh3_panel
-Copy-Item .\build\Release\sh3_sync_panel_v25.exe .\build\Release\SH3-LAN-Host.exe
-Copy-Item .\build\Release\sh3_sync_panel_v25.exe .\build\Release\SH3-LAN-Guest.exe
+Copy-Item .\build\Release\sh3_sync_panel_v26.exe .\build\Release\SH3-LAN-Host.exe
+Copy-Item .\build\Release\sh3_sync_panel_v26.exe .\build\Release\SH3-LAN-Guest.exe
 ```
 
 The two copies use their filenames to select the host and guest roles. Keep those names when sharing the executables. To work in Visual Studio, open `build\SilentHunter3Coop.sln` and select **Release | Win32**.
