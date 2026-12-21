@@ -15,13 +15,14 @@ struct PatrolZone {
     double latitude = 0;
     double radiusKm = 0;
 };
-enum class Orders { none, patrol, drill };
+enum class Orders { none, patrol };
+inline constexpr int patrolSeconds = 24 * 60 * 60;
 struct Station {
     double x, y, halfWidth, halfHeight;
     int seconds;
     bool contains(double east, double north) const;
 };
-std::optional<Station> station(std::string_view grid, Orders mode, double startX, double startY);
+std::optional<Station> station(std::string_view grid);
 std::string reachSection(const Station& area, std::string_view name, std::string_view grid);
 struct Manifest {
     std::string id;
@@ -129,7 +130,7 @@ std::string missionName(const Manifest& manifest);
 std::string boatDisplayName(const Manifest& manifest, const std::filesystem::path& game);
 void installMission(const Manifest& manifest, const std::filesystem::path& game, std::string_view language,
                     const Manifest* guest = nullptr, const std::filesystem::path& careerSave = {},
-                    const std::vector<Manifest>& additional = {}, Orders orders = Orders::none);
+                    const std::vector<Manifest>& additional = {});
 std::string encode(const PortView& view);
 std::string encode(const GuestUpdate& guest);
 std::optional<PortView> decodeHost(std::string_view text);

@@ -15,6 +15,8 @@
 #include "game_overlay.h"
 
 #include <chrono>
+#include <cctype>
+#include <set>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -27,6 +29,11 @@ namespace fs = std::filesystem;
 using namespace std::chrono_literals;
 namespace career = sh3::career;
 namespace patrol = sh3::patrol;
+
+std::string read(const fs::path& path) {
+    std::ifstream input(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(input), {}};
+}
 
 void check(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
@@ -269,6 +276,8 @@ void lan(const fs::path& root) {
     check(patrol::encode(launch).empty(), "Invalid realism sent");
     launch.realism = 0;
     check(!patrol::samePatrol(launch, *patrol::decode(legacy)), "Mismatched realism acknowledged");
+    launch.orders = career::Orders::patrol;
+    launch.progress = {3600, true, true};
     auto reply = launch;
     reply.boat = {"U-6", "SSTypeIIA", {}};
     reply.installed = false;
@@ -281,15 +290,19 @@ void lan(const fs::path& root) {
             seenByGuest && seenByGuest->boat == launch.boat && seenByGuest->installed &&
             seenByGuest->date == launch.date && seenByHost->realism == 0 && seenByGuest->realism == 0;
     }), "The native departure profiles did not travel over the LAN link");
+    launch.progress = {86400, true, true};
     launch.returnDate = "193909062025";
     host.setCareerFrame(patrol::encode(launch));
     check(wait([&] {
         const auto returned = patrol::decode(guest.careerFrame());
         if (!returned || returned->realism != 0 || returned->returnDate != launch.returnDate) return false;
+        if (returned->progress.seconds != 86400) return false;
+        reply.progress = returned->progress;
         reply.returnDate = returned->returnDate;
         guest.setCareerFrame(patrol::encode(reply));
         const auto confirmed = patrol::decode(host.careerFrame());
-        return confirmed && confirmed->returnDate == launch.returnDate;
+        return confirmed && confirmed->returnDate == launch.returnDate &&
+            confirmed->progress.seconds == launch.progress.seconds;
     }), "The guest did not receive and confirm the host's return date");
     launch.scores = patrol::Scoreboard{{22068, 0, 65000}, {6396, 950, -7025}};
     host.setCareerFrame(patrol::encode(launch));
@@ -304,6 +317,12 @@ void lan(const fs::path& root) {
         const auto confirmed = patrol::decode(host.careerFrame());
         return confirmed && confirmed->scores == launch.scores;
     }), "The guest did not persist both players' scores before confirming");
+    const auto hostLog = root / "logs-host";
+    fs::create_directories(hostLog);
+    patrol::recordScores(hostLog, launch);
+    check(read(hostLog / "patrol.state") == read(guestLog / "patrol.state") &&
+          read(guestLog / "patrol.state").find("PatrolGridObjCompleted=Yes") != std::string::npos,
+          "The guest saved a different watch");
     std::ifstream saved(guestLog / "results.state");
     std::string version, id, grid, departure, returned;
     int revision = 0, hostTrade = 0, hostWar = 0, hostPoints = 0, guestTrade = 0, guestWar = 0, guestPoints = 0;
@@ -324,16 +343,15 @@ void lan(const fs::path& root) {
     launch.scores.reset();
     launch.date.clear();
     launch.grid.clear();
+    check(patrol::encode(launch).empty(), "Standard LAN accepted career objectives");
+    launch.orders = career::Orders::none;
+    launch.progress = {};
     host.setCareerFrame(patrol::encode(launch));
     check(wait([&] {
         const auto ordinary = patrol::decode(guest.careerFrame());
         return ordinary && ordinary->date.empty() && ordinary->grid.empty() && ordinary->boat == launch.boat &&
             ordinary->armed && ordinary->installed && !patrol::samePatrol(*ordinary, reply);
     }), "The ordinary mission profile did not travel without a career calendar");
-}
-std::string read(const fs::path& path) {
-    std::ifstream input(path, std::ios::binary);
-    return {std::istreambuf_iterator<char>(input), {}};
 }
 
 void missionCleanup(const fs::path& root) {
@@ -397,6 +415,7 @@ void sharePatrol(const fs::path& root, const fs::path& careerSave, const fs::pat
     write(careerFolder / "0/unrelated.exe", "skip");
     write(careerFolder / "Careers.cfg.bak", "backup");
     auto shared = launch;
+    shared.orders = career::Orders::patrol;
     shared.revision = mission.revision;
     const auto guestCfg = root / "guest-config";
     const auto destination = guestCfg / "Careers/native-career";
@@ -494,13 +513,20 @@ void patrolWatch() {
     using namespace sh3::patrol;
     using career::Orders;
     HostTrack::testPositions();
-    const auto area = career::station("BD39", Orders::patrol, 0, 0);
-    const auto nw = career::station("BD11", Orders::patrol, 0, 0);
-    const auto se = career::station("BD99", Orders::patrol, 0, 0);
+    const auto area = career::station("BD39");
+    const auto nw = career::station("BD11");
+    const auto se = career::station("BD99");
     check(area && nw && se && area->seconds == 86400 && !area->contains(-286145,5673412) &&
           std::abs(area->x - se->x) < .001 && nw->y > area->y && area->y > se->y &&
-          !career::station("XX11", Orders::patrol, 0, 0) && !career::station("BD01", Orders::patrol, 0, 0),
+          !career::station("XX11") && !career::station("BD01"),
           "Wrong chart bounds or unsupported square accepted");
+    const auto gibraltar = career::station("CH74");
+    check(gibraltar && gibraltar->contains(-442300,4323900), "Gibraltar chart reference");
+    for (auto grid : {"BE52", "BD39", "AL36", "AM24", "AN82", "AF87", "CN21", "GR11"}) {
+        const auto square = career::station(grid);
+        check(square && square->seconds == 86400 && !square->contains(-286145,5673412) &&
+              square->contains(square->x, square->y), "Career grid lookup");
+    }
     const Position centre{area->x, area->y}, outside{area->x + area->halfWidth + 1, area->y};
     auto t = gmtSeconds("1944-02-28T23:59:59Z");
     check(t && gmtSeconds("1944-03-01T00:00:00Z")-t == 86401 && !gmtSeconds("1900-01-01T00:00:00Z"),
@@ -526,9 +552,9 @@ void patrolWatch() {
     check(timer.progress.seconds == 86400, "24 hours not capped");
     timer.sample(*area,t-5000,centre);
     check(timer.progress.seconds == 0, "Rewind credited");
-    const auto drill = career::station("BD39", Orders::drill, -286145, 5673412);
-    check(drill && drill->seconds == 120 && drill->contains(-286145,5673412) &&
-          !drill->contains(-286145,5673913), "Drill extent");
+    const career::Station pierArea{-286145, 5673412, 500, 500, 120};
+    check(pierArea.contains(-286145,5673412) &&
+          !pierArea.contains(-286145,5673913), "Test area extent");
     // Replay the 27 missing-fix intervals of the BE52 harbour run (seconds
     // since first entry). Keep the boat stationary for the entire replay.
     constexpr int gaps[][2] = {
@@ -538,7 +564,7 @@ void patrolWatch() {
         {148,149},{159,160},{174,175}
     };
     Watch harbour, station;
-    const Position pier{drill->x, drill->y};
+    const Position pier{pierArea.x, pierArea.y};
     int completedAt = -1;
     for (int i = 0; i <= 204; ++i) {
         bool missing = false;
@@ -548,27 +574,27 @@ void patrolWatch() {
               "Transient position loss toggled patrol notifications");
         if (!missing) check(station.progress.seconds == i, "Short gap in centre lost patrol time");
         if (completedAt < 0) {
-            const auto event = harbour.sample(*drill, t+i, missing ? std::nullopt : std::optional{pier});
+            const auto event = harbour.sample(pierArea, t+i, missing ? std::nullopt : std::optional{pier});
             if (event == StationEvent::completed) completedAt = i;
         }
     }
-    check(completedAt == 120 && harbour.progress.seconds == 120, "Stationary drill timing");
-    const Position edge{drill->x + 499, drill->y}, beyond{drill->x + 501, drill->y};
+    check(completedAt == 120 && harbour.progress.seconds == 120, "Stationary counter timing");
+    const Position edge{pierArea.x + 499, pierArea.y}, beyond{pierArea.x + 501, pierArea.y};
     Watch border;
-    border.sample(*drill,t,edge);
-    border.sample(*drill,t+1,{});
-    check(border.sample(*drill,t+3,edge) == StationEvent::none && border.progress.seconds == 0,
+    border.sample(pierArea,t,edge);
+    border.sample(pierArea,t+1,{});
+    check(border.sample(pierArea,t+3,edge) == StationEvent::none && border.progress.seconds == 0,
           "Unverified gap near boundary credited");
-    check(border.sample(*drill,t+15,{}) == StationEvent::none && !border.progress.located &&
-          border.sample(*drill,t+16,edge) == StationEvent::none && border.progress.seconds == 0,
+    check(border.sample(pierArea,t+15,{}) == StationEvent::none && !border.progress.located &&
+          border.sample(pierArea,t+16,edge) == StationEvent::none && border.progress.seconds == 0,
           "Long outage credited or announced as movement");
-    check(border.sample(*drill,t+17,{}) == StationEvent::none &&
-          border.sample(*drill,t+18,beyond) == StationEvent::exited &&
-          border.sample(*drill,t+19,beyond) == StationEvent::none &&
-          border.sample(*drill,t+20,edge) == StationEvent::entered,
+    check(border.sample(pierArea,t+17,{}) == StationEvent::none &&
+          border.sample(pierArea,t+18,beyond) == StationEvent::exited &&
+          border.sample(pierArea,t+19,beyond) == StationEvent::none &&
+          border.sample(pierArea,t+20,edge) == StationEvent::entered,
           "Confirmed exit or return notification missing");
-    border.sample(*drill,0,{});
-    check(border.sample(*drill,t+22,pier) == StationEvent::none && border.progress.seconds == 0,
+    border.sample(pierArea,0,{});
+    check(border.sample(pierArea,t+22,pier) == StationEvent::none && border.progress.seconds == 0,
           "Missing clock credited or announced a second entry");
     Exchange e{"123456789ABC", 1, "194306020429", "BD39", true, true, {"U-707","SSTypeVIIC",{}}};
     e.realism = 0;
@@ -578,9 +604,11 @@ void patrolWatch() {
     const auto packet = decode(encode(e));
     check(packet && packet->progress.seconds == 86399 && packet->progress.inside &&
           packet->realism == 0 && !samePatrol(old, *packet), "Order exchange");
-    e.orders = Orders::drill;
-    check(encode(e).empty(), "Real progress in a drill");
-    e.orders = Orders::patrol;
+    auto retired = encode(e);
+    retired.replace(retired.find(" Q1 "), 4, " Q2 ");
+    check(!decode(retired), "Retired harbour mode accepted");
+    e.progress.seconds = 86401;
+    check(encode(e).empty(), "Overlong patrol accepted");
     e.progress = {-1,true,true};
     check(encode(e).empty(), "Inconsistent arrival");
 }
@@ -671,8 +699,9 @@ void nativeDeparture(const fs::path& root) {
     const auto stock = career::missionName(mission);
     const auto briefing = read(game / "data/MultiMissions/English" / stock / (stock + ".mis"));
     check(briefing.find("Briefing=Boat Series: VIIB|Departure: Longitude    0\xb0 00' West, Latitude    0\xb0 00' South, "
-                        "heading 0\xb0|Patrol sector AL36|Departing from: Saint-Nazaire|Returning to: Lorient\r\n")
-              != std::string::npos && briefing.find("[Objective ") == std::string::npos &&
+                        "heading 0\xb0|Patrol sector AL36|Departing from: Saint-Nazaire|Returning to: Lorient"
+                        "||Reach patrol grid AL36|Patrol grid AL36 for 24 hours\r\n")
+              != std::string::npos && briefing.find("[Objective 1]") != std::string::npos &&
           briefing.find("Long=1218729.000000") != std::string::npos,
           "Career briefing must use localized stock labels, the selected patrol's ports and preparation coordinates");
     sharePatrol(root, careerSave, guestSave, mission, launch, briefing);
@@ -687,7 +716,7 @@ void nativeDeparture(const fs::path& root) {
         boats.push_back(guest);
         boats.back().name = slot.boat;
     }
-    career::installMission(expanded, game, "English", &guestMission, careerSave, extra, career::Orders::patrol);
+    career::installMission(expanded, game, "English", &guestMission, careerSave, extra);
     auto eight = launch;
     eight.orders = career::Orders::patrol;
     eight.revision = expanded.revision;
@@ -745,13 +774,26 @@ void nativeDeparture(const fs::path& root) {
     rejects([&]{career::installMission(expanded, game, "English", &guestMission, careerSave, extra);},
             "A ninth captain was allowed to sail");
     eight.returnDate = "193909032025";
+    eight.progress = {86400, true, true};
     eight.scores = patrol::Scoreboard{{100,0,500}, {200,300,0}};
     for (int i = 2; i < 8; ++i) eight.scores->others.push_back({i, 1, -25});
     const auto totals = eight.scores->total();
     const auto parsed = patrol::decode(patrol::encode(eight));
     check(parsed && parsed->scores == eight.scores && totals.merchantTonnage == 327 &&
           totals.warshipTonnage == 306 && totals.renownHundredths == 350, "Fleet totals or encoding incorrect");
+    check(parsed && parsed->progress.seconds == 86400, "Final watch lost in transfer");
     patrol::recordScores(archive, eight);
+    patrol::recordScores(archive, *parsed);
+    check(read(archive / "patrol.state") == "[Patrol]\nPatrolArea=AL36\nSeconds=86400\n"
+          "ReachGridObjCompleted=Yes\nPatrolGridObjCompleted=Yes\n", "Missing final orders");
+    auto partial = eight;
+    partial.progress = {300, true, false};
+    rejects([&]{patrol::recordReturn(archive, partial);}, "Changed finalized patrol progress");
+    const auto early = root / "early-return";
+    fs::create_directory(early);
+    patrol::recordReturn(early, partial);
+    check(read(early / "patrol.state").find("Seconds=300\nReachGridObjCompleted=Yes\nPatrolGridObjCompleted=No")
+          != std::string::npos, "Transit and partial watch confused");
     check(read(archive / "results.state").find("SH3COOP-SCORES-2 8 ") == 0,
           "Missing eight-player receipt");
     eight.scores->others.push_back({});
@@ -1134,7 +1176,8 @@ struct CareerPanelFixture {
         }
         wait([&]{return host.fleet_.size() == 2;}, "Custom guest save not sent");
         check(host.fleet_[1].equipment[14] == "FuMO61", "Wrong guest radar");
-        host.orders_ = port ? career::Orders::drill : career::Orders::patrol;
+        check(host.nativeExchange()->orders == career::Orders::patrol &&
+              guest.nativeExchange()->orders == career::Orders::patrol, "Missing automatic orders");
         host.lanRealism_ = port ? 0 : sh3::realism::all;
         step();
         check(host.fleet_.empty(), "Stale realism reply kept fleet ready");
@@ -1145,7 +1188,7 @@ struct CareerPanelFixture {
         const auto name = career::missionName(*host.nativeMission_);
         const auto map = read(host.gamePath_ / "data/MultiMissions/English" / name / (name + ".mis"));
         check(map.find("[Objective 1]") != map.npos && map.find("ZoneName=Coop_BD39") != map.npos &&
-              (map.find("CO-OP TEST") != map.npos) == port, "Wrong group orders");
+              map.find("CO-OP TEST") == map.npos && map.find("Patrol grid BD39 for 24 hours") != map.npos, "Wrong group orders");
         check(map.find("Lat=5673292.000000") != map.npos, "Wrong second VIIC spawn");
         wchar_t image[32768]{};
         check(GetModuleFileNameW(nullptr, image, 32768) != 0, "Test image");
@@ -1198,6 +1241,26 @@ struct CareerPanelFixture {
                   journal.find("armament generated_local=different fields=Z01") != std::string::npos,
                   "Unsupported build or stock mount mismatch was not reported");
         }
+        // Feed the same confirmed fixes the real tracker supplies, then
+        // exercise both panels and Tab through the normal room exchange.
+        const auto square = *career::station(host.nativeMission_->grid);
+        auto now = patrol::gmtSeconds(live.missionTime);
+        const patrol::Position centre{square.x, square.y};
+        host.watch_.sample(square, now, centre);
+        host.watch_.sample(square, now += 512, centre);
+        step();
+        OverlayContent hostTab, guestTab;
+        host.overlay(hostTab, true);
+        guest.overlay(guestTab, true);
+        check(hostTab.orders && guestTab.orders && hostTab.caption == guestTab.caption &&
+              guestTab.caption.find(L"00:08:32") != std::wstring::npos, "Guest Tab did not follow host");
+        for (int i = 512; i < 86400; i += 512)
+            host.watch_.sample(square, now += std::min(512, 86400-i), centre);
+        step();
+        host.overlay(hostTab, true);
+        guest.overlay(guestTab, true);
+        check(hostTab.caption == guestTab.caption && guestTab.caption.find(L"Обе задачи выполнены") !=
+              std::wstring::npos, "Guest did not see completion");
         auto restart = [&] {
             for (auto file : {"PlayerSettings.cfg", "PlayerSettings0.cfg", "PlayerSettings1.cfg"})
                 write(guest.cfgPath_ / file, (base + "Z01=data/objects/Turm7c_2_hd\nR01=NULL\n").c_str());
@@ -1224,6 +1287,28 @@ int main(int argc, char** argv) {
     try {
         if (argc == 4 && std::string_view(argv[1]) == "--check-armament") {
             std::cout << patrol::checkArmament(std::stoul(argv[2]), patrol::readBoat(argv[3])) << '\n';
+            return 0;
+        }
+        if (argc == 3 && std::string_view(argv[1]) == "--check-grids") {
+            std::ifstream input(argv[2]);
+            std::set<std::string> grids;
+            for (std::string line; std::getline(input, line);) {
+                const auto eq = line.find('=');
+                if (eq == line.npos) continue;
+                const auto pos = line.find_first_not_of(" \t", eq + 1);
+                if (pos == line.npos || pos + 4 > line.size()) continue;
+                const auto grid = line.substr(pos, 4);
+                if (grid.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ", 0) != 2 ||
+                    grid.find_first_not_of("0123456789", 2) != grid.npos ||
+                    (pos+4 < line.size() && std::isalnum(static_cast<unsigned char>(line[pos+4])))) continue;
+                const auto area = career::station(grid);
+                if (!area || !area->contains(area->x, area->y) || area->seconds != 86400 ||
+                    career::reachSection(*area, grid, grid).find("ZoneName=Coop_" + grid) == std::string::npos)
+                    throw std::runtime_error("Missing patrol square " + grid);
+                grids.insert(grid);
+            }
+            check(!grids.empty(), "No patrol squares in Flotilla.cfg");
+            std::cout << grids.size() << " unique patrol squares resolved\n";
             return 0;
         }
         Workspace workspace;

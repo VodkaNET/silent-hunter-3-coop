@@ -99,7 +99,7 @@ void writeScores(std::ostream& out, const Scoreboard& scores) {
 bool validExchange(const Exchange& data) {
     const auto& p = data.progress;
     if (data.orders != career::Orders::none) {
-        const auto area = career::station(data.grid, data.orders, 0, 0);
+        const auto area = career::station(data.grid);
         if (data.date.empty() || !area || p.seconds < -1 || p.seconds > area->seconds ||
             (p.inside && (!p.located || p.seconds < 0))) return false;
     } else if (p.seconds != -1 || p.inside || p.located) return false;
@@ -302,7 +302,7 @@ std::string encode(const Exchange& data) {
     }
     if (data.realism >= 0) out << " R" << data.realism;
     if (data.orders != career::Orders::none)
-        out << " Q" << static_cast<int>(data.orders) << ' ' << data.progress.seconds << ' '
+        out << " Q1 " << data.progress.seconds << ' '
             << (data.progress.inside ? 2 : data.progress.located ? 1 : 0);
     if (!data.returnDate.empty()) out << ' ' << data.returnDate;
     if (data.scores) {
@@ -338,9 +338,9 @@ std::optional<Exchange> decode(std::string_view text) {
     if (!(in >> std::ws).eof() && in.peek() == 'Q') {
         std::string tag;
         int status = -1;
-        if (!(in >> tag >> exchange.progress.seconds >> status) || (tag != "Q1" && tag != "Q2") ||
+        if (!(in >> tag >> exchange.progress.seconds >> status) || tag != "Q1" ||
             status < 0 || status > 2) return {};
-        exchange.orders = tag == "Q1" ? career::Orders::patrol : career::Orders::drill;
+        exchange.orders = career::Orders::patrol;
         exchange.progress.located = status != 0;
         exchange.progress.inside = status == 2;
     }
@@ -390,6 +390,14 @@ void recordReturn(const Path& directory, const Exchange& patrol) {
     line << "SH3COOP-RETURN-1 " << patrol.id << ' ' << patrol.revision << ' ' << patrol.grid << ' '
          << patrol.date << ' ' << patrol.returnDate << '\n';
     writeReceipt(directory / "return.state", line.str());
+    if (patrol.orders == career::Orders::patrol) {
+        const int seconds = patrol.progress.seconds;
+        std::ostringstream result;
+        result << "[Patrol]\nPatrolArea=" << patrol.grid << "\nSeconds=" << std::max(seconds, 0)
+               << "\nReachGridObjCompleted=" << (seconds >= 0 ? "Yes" : "No")
+               << "\nPatrolGridObjCompleted=" << (seconds == career::patrolSeconds ? "Yes" : "No") << '\n';
+        writeReceipt(directory / "patrol.state", result.str());
+    }
 }
 
 void recordScores(const Path& directory, const Exchange& patrol) {

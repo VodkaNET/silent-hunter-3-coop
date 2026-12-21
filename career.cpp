@@ -595,32 +595,51 @@ bool Station::contains(double east, double north) const {
     return std::abs(east - x) <= halfWidth && std::abs(north - y) <= halfHeight;
 }
 
-std::optional<Station> station(std::string_view grid, Orders mode, double startX, double startY) {
-    if (mode == Orders::drill) return Station{startX, startY, 500, 500, 120};
-    if (mode != Orders::patrol || grid.size() != 4 ||
-        grid.substr(2).find_first_not_of("123456789") != grid.npos) return {};
-    // Approximate straight Atlantic bands from documentation/SH3_MAP.jpg.
-    // Avoid coastal cells with stepped boundaries. Two nested 3x3 keypads,
-    // numbered west to east from the north-west corner, not decimal indices.
-    struct Band { const char* name; double west, east, north, south; };
-    static constexpr Band bands[]{
-        {"AJ",-54.5,-40.7,60.9,52.8}, {"AK",-40.7,-26.5,60.9,52.8},
-        {"AL",-26.5,-15.5,60.9,52.8},
-        {"BA",-80.5,-66.7,52.8,44.7}, {"BB",-66.7,-52.9,52.8,44.7},
-        {"BC",-52.9,-39.1,52.8,44.7}, {"BD",-39.1,-25.3,52.8,44.7},
-        {"BE",-25.3,-11.5,52.8,44.7},
-        {"CA",-80.5,-69.2,44.7,36.6}, {"CB",-69.2,-58.1,44.7,36.6},
-        {"CC",-58.1,-47.1,44.7,36.6}, {"CD",-47.1,-36.1,44.7,36.6},
-        {"CE",-36.1,-25.1,44.7,36.6}, {"CF",-25.1,-14.1,44.7,36.6}
+std::optional<Station> station(std::string_view grid) {
+    if (grid.size() != 4 || grid.substr(2).find_first_not_of("123456789") != grid.npos) return {};
+    // Rectangular chart approximations for SH3 career destinations. Each strip
+    // starts at its NW corner, with consecutive sector letters from west to east.
+    // SH3_MAP.jpg and Gridmap.tga use different projections. Keep the North
+    // Sea and Mediterranean strips separate from the open Atlantic bands.
+    struct Strip {
+        char first;
+        std::string_view sectors;
+        double west, north, width, height;
     };
-    for (const auto& b : bands) if (grid.substr(0, 2) == b.name) {
+    static constexpr Strip chart[]{
+        {'A',"DEFG",-44.5,67.2,20.25,6.3},
+        {'A',"HJ",-67,59.1,13.5,8.1},
+        {'A',"K",-40,60.9,13.5,9.9},
+        {'A',"L",-26.5,60.9,10.8,9.9},
+        {'A',"MN",-15.7,60.9,13.5,9.9},
+        {'B',"ABCDEF",-78.8,51,13.5,8.1},
+        {'C',"ABCDE",-78.5,42.9,10.8,8.1},
+        {'C',"F",-24.5,42.9,9.6,8.1},
+        {'C',"GH",-14.9,42.9,10.8,8.1},
+        {'C',"J",6.7,45.6,10.8,8.1},
+        {'C',"NO",6.7,37.5,10.8,8.1},
+        {'D',"ABCDEFGHJ",-98.9,34.8,10.8,8.1},
+        {'D',"KLMNOPQRSTU",-100.6,26.7,8.1,8.1},
+        {'E',"ABCDEFGHJK",-92.5,18.6,8.1,8.1},
+        {'E',"LMNOPQRSTUVW",-84.4,10.5,8.1,8.1},
+        {'F',"ABCDEFGH",-52,2.4,8.1,8.1},
+        {'F',"JKLMNOP",-42.1,-5.7,8.1,8.1},
+        {'F',"QRSTUVW",-42.1,-13.8,8.1,8.1},
+        {'G',"ABCDEFGHJ",-52,-21.9,8.1,8.1},
+        {'G',"KLMNOPQR",-63.7,-30,10.8,8.1}
+    };
+    for (const auto& b : chart) {
+        if (grid[0] != b.first) continue;
+        const auto sector = b.sectors.find(grid[1]);
+        if (sector == b.sectors.npos) continue;
+        // Two nested 3x3 keypads, numbered from the north-west corner.
         const int major = grid[2] - '1', minor = grid[3] - '1';
         const double col = 3 * (major % 3) + minor % 3 + .5;
         const double row = 3 * (major / 3) + minor / 3 + .5;
-        const double width = (b.east - b.west) / 9, height = (b.north - b.south) / 9;
+        const double width = b.width / 9, height = b.height / 9;
         constexpr double metres = 120000;
-        return Station{(b.west + col * width) * metres, (b.north - row * height) * metres,
-                       width * metres / 2, height * metres / 2, 86400};
+        return Station{(b.west + sector * b.width + col * width) * metres, (b.north - row * height) * metres,
+                       width * metres / 2, height * metres / 2, patrolSeconds};
     }
     return {};
 }
@@ -639,7 +658,7 @@ std::string reachSection(const Station& area, std::string_view name, std::string
 
 void installMission(const Manifest& m, const std::filesystem::path& game, std::string_view language,
                     const Manifest* guest, const std::filesystem::path& careerSave,
-                    const std::vector<Manifest>& additional, Orders orders) {
+                    const std::vector<Manifest>& additional) {
     if (additional.size() > 6 || (!guest && !additional.empty()) ||
         std::any_of(additional.begin(), additional.end(), [](const auto& entry) {return !valid(entry);}))
         throw std::runtime_error("Invalid submarine roster.");
@@ -678,8 +697,8 @@ void installMission(const Manifest& m, const std::filesystem::path& game, std::s
         << "Fog=0\r\nFogRand=0\r\nClouds=1\r\nCloudsRand=0\r\nPrecip=0\r\nPrecipRand=0\r\n"
         << "WindHeading=0\r\nWindSpeed=4.000000\r\nWeatherRndInterval=5\r\nSeaType=0\r\n"
         << "Briefing=";
-    const auto area = station(m.grid, orders, m.longitude, m.latitude);
-    if (orders != Orders::none && (!area || careerSave.empty())) throw std::runtime_error("Unsupported patrol area.");
+    const auto area = careerSave.empty() ? std::optional<Station>{} : station(m.grid);
+    if (!careerSave.empty() && !area) throw std::runtime_error("Unsupported patrol area: " + m.grid);
     std::string reach;
     if (careerSave.empty()) {
         out << "CO-OP Career||Patrol grid: " << m.grid << "|Required submarine: " << m.boatClass
@@ -687,28 +706,21 @@ void installMission(const Manifest& m, const std::filesystem::path& game, std::s
             << "|See Orders for the objectives.";
     } else {
         out << nativeBriefing(m, game, language, careerSave);
-        if (area) {
-            if (orders == Orders::drill) {
-                reach = "CO-OP TEST - departure area " + m.grid;
-                out << "||TEST - Stay near the departure point for 2 minutes. No patrol credit.";
-            } else {
-                const auto menu = menuStrings(game, language);
-                const auto order = [&](const char* key, std::string fallback) {
-                    auto line = value(menu, key);
-                    if (line.empty() || line.size() > 85 || line.find_first_of("[]\r\n|") != line.npos ||
-                        line.find("%s") == line.npos) line = fallback;
-                    line.replace(line.find("%s"), 2, m.grid);
-                    if (auto t = line.find("%d"); t != line.npos) line.replace(t, 2, "24");
-                    if (line.find('%') != line.npos) {
-                        line = fallback;
-                        line.replace(line.find("%s"), 2, m.grid);
-                    }
-                    return line;
-                };
-                reach = order("4212", "Reach patrol grid %s");
-                out << "||" << reach << '|' << order("4213", "Patrol grid %s for 24 hours");
+        const auto menu = menuStrings(game, language);
+        const auto order = [&](const char* key, std::string fallback) {
+            auto line = value(menu, key);
+            if (line.empty() || line.size() > 85 || line.find_first_of("[]\r\n|") != line.npos ||
+                line.find("%s") == line.npos) line = fallback;
+            line.replace(line.find("%s"), 2, m.grid);
+            if (auto t = line.find("%d"); t != line.npos) line.replace(t, 2, "24");
+            if (line.find('%') != line.npos) {
+                line = fallback;
+                line.replace(line.find("%s"), 2, m.grid);
             }
-        }
+            return line;
+        };
+        reach = order("4212", "Reach patrol grid %s");
+        out << "||" << reach << '|' << order("4213", "Patrol grid %s for 24 hours");
     }
     out << "\r\n\r\n";
     const auto boat = [&](int slot, const std::string& name, const std::string& boatClass,

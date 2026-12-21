@@ -273,7 +273,8 @@ void CareerPanel::readFleet() {
         boats.push_back(reply->boat);
         installed = installed && sent;
         armed = armed && reply->armed;
-        returned = returned && reply->returnDate == host->returnDate;
+        returned = returned && reply->returnDate == host->returnDate &&
+            reply->progress.seconds == host->progress.seconds;
         scores = scores && reply->scores == host->scores;
     }
     if (guest_ && !localSlot_) return;
@@ -336,23 +337,37 @@ namespace {
 using sh3::career::Orders;
 std::wstring progressText(const sh3::patrol::Exchange& offer) {
     const auto& p = offer.progress;
-    const bool test = offer.orders == Orders::drill;
-    const auto name = test ? std::wstring(L"ТЕСТ") : std::wstring(offer.grid.begin(), offer.grid.end());
-    if (p.seconds >= (test ? 120 : 86400)) return name + L" · Обе задачи выполнены";
+    const std::wstring name(offer.grid.begin(), offer.grid.end());
+    if (p.seconds == sh3::career::patrolSeconds) return name + L" · Обе задачи выполнены";
+    const bool finished = !offer.returnDate.empty();
+    if (p.seconds < 0) return name + (finished ? L" · Квадрат не достигнут" :
+        p.located ? L" · Выйти в квадрат · 0 / 24 ч" : L" · Жду позицию хоста · 0 / 24 ч");
     wchar_t line[120]{};
-    swprintf_s(line, L"%s · Вход %s · %02d:%02d:%02d / %s · %s", name.c_str(), p.seconds >= 0 ? L"да" : L"нет",
-        std::max(p.seconds, 0)/3600, std::max(p.seconds, 0)/60%60, std::max(p.seconds, 0)%60,
-        test ? L"02 мин" : L"24 ч", !p.located ? L"нет позиции" : p.inside ? L"в зоне" : L"вне зоны");
+    swprintf_s(line, L"%s · Вход засчитан · %02d:%02d:%02d / 24 ч · %s", name.c_str(),
+        p.seconds/3600, p.seconds/60%60, p.seconds%60,
+        finished ? L"Не завершён" : !p.located ? L"нет позиции" : p.inside ? L"в зоне" : L"пауза");
     return line;
 }
 }
 
 void CareerPanel::updateWatch(const sh3::LiveState& live, sh3::patrol::State state) {
     using namespace std::chrono;
-    if (guest_ || orders_ == Orders::none || !nativeMission_ || nativeReturn_ ||
-        state != sh3::patrol::State::applied) return;
+    if (nativeReturn_ || state != sh3::patrol::State::applied) return;
+    if (guest_) {
+        if (!nativePeer_ || !nativeStartup_.appliedFor(*nativePeer_) || !nativePeer_->returnDate.empty() ||
+            nativePeer_->orders != Orders::patrol) return;
+        // Only the host measures position. Mirror milestones once per patrol.
+        const auto seconds = nativePeer_->progress.seconds;
+        if (seconds > watch_.progress.seconds) {
+            if (seconds == sh3::career::patrolSeconds) notify(L"Патруль выполнен · 24 часа");
+            else if (watch_.progress.seconds < 0) notify(L"Квадрат достигнут · начало патруля");
+            watch_.progress = nativePeer_->progress;
+        }
+        return;
+    }
+    if (!nativeMission_) return;
     const auto& m = *nativeMission_;
-    const auto area = sh3::career::station(m.grid, orders_, m.longitude, m.latitude);
+    const auto area = sh3::career::station(m.grid);
     if (!area || watch_.progress.seconds == area->seconds) return;
     const auto now = sh3::patrol::gmtSeconds(live.missionTime);
     if (!now || !live.pid) {
@@ -361,7 +376,10 @@ void CareerPanel::updateWatch(const sh3::LiveState& live, sh3::patrol::State sta
     }
     if (!searchStarted_) {
         // Ignore an old career clock that survived entry into the lobby.
-        if (nativeDate_ != m.date) return;
+        const auto& d = m.date;
+        const auto start = sh3::patrol::gmtSeconds(d.substr(0,4) + "-" + d.substr(4,2) + "-" +
+            d.substr(6,2) + "T" + d.substr(8,2) + ":" + d.substr(10,2) + ":00Z");
+        if (!start || now < start || now - start > 300) return;
         searchStarted_ = true;
         logPatrol("orders grid=" + m.grid + " duration=" + std::to_string(area->seconds) +
                   " centre=" + std::to_string(area->x) + "," + std::to_string(area->y));
@@ -381,13 +399,17 @@ void CareerPanel::updateWatch(const sh3::LiveState& live, sh3::patrol::State sta
     const auto point = track_->sample(now);
     const auto event = watch_.sample(*area, now, point);
     const auto& p = watch_.progress;
-    if (p.inside != before.inside || p.located != before.located || p.seconds/600 != before.seconds/600 ||
+    // Sample the outbound track sparingly, so a failed approach can be
+    // diagnosed without relying on the player to take timed screenshots.
+    const bool transit = point && p.seconds < 0 && (!lastTransitLog_ || now - lastTransitLog_ >= 1800);
+    if (transit) lastTransitLog_ = now;
+    if (transit || p.inside != before.inside || p.located != before.located || p.seconds/600 != before.seconds/600 ||
         p.seconds == area->seconds || (p.seconds < 0 && before.seconds >= 0)) {
         logPatrol("station gmt=" + live.missionTime + " grid=" + m.grid +
                   (point ? " x=" + std::to_string(point->x) + " y=" + std::to_string(point->y) : " no_fix") +
                   " inside=" + std::to_string(p.inside) + " seconds=" + std::to_string(p.seconds));
     }
-    if (event == sh3::patrol::StationEvent::completed) notify(orders_ == Orders::drill ? L"Тест у порта выполнен" : L"Патруль выполнен · 24 часа");
+    if (event == sh3::patrol::StationEvent::completed) notify(L"Патруль выполнен · 24 часа");
     else if (event == sh3::patrol::StationEvent::entered) notify(L"Вход в район · идёт отсчёт");
     else if (event == sh3::patrol::StationEvent::exited) notify(L"Выход из района · отсчёт приостановлен");
 }
@@ -482,7 +504,7 @@ void CareerPanel::update(const sh3::LiveState& live, const std::string& received
         track_.reset();
         locating_ = {};
         searchStarted_ = false;
-        lastSample_ = 0;
+        lastSample_ = lastTransitLog_ = 0;
         lastNativeClock_.clear();
         lastPatrolDate_.clear();
         scoreDate_.clear();
@@ -629,6 +651,7 @@ std::optional<sh3::patrol::Exchange> CareerPanel::nativeExchange() const {
         local.scores.reset();
         if (nativeReturn_ && sh3::patrol::samePatrol(local, *nativeReturn_)) {
             local.returnDate = nativeReturn_->returnDate;
+            local.progress = nativeReturn_->progress;
             local.scores = nativeReturn_->scores;
         }
         return local;
@@ -642,8 +665,8 @@ std::optional<sh3::patrol::Exchange> CareerPanel::nativeExchange() const {
         local = {multiplayerId_, 1, {}, {}, installedGuest_.has_value(), false, *nativeBoat_};
     }
     if (nativeMission_) {
-        local.orders = orders_;
-        if (orders_ != Orders::none) local.progress = watch_.progress;
+        local.orders = Orders::patrol;
+        local.progress = watch_.progress;
     }
     local.realism = lanRealism_;
     local.armed = nativeStartup_.armedFor(local) && preparedIds_.size() == roomRoster_.size() &&
@@ -651,6 +674,7 @@ std::optional<sh3::patrol::Exchange> CareerPanel::nativeExchange() const {
                    [](auto id, const auto& member){ return id == member.id; });
     if (nativeReturn_ && sh3::patrol::samePatrol(local, *nativeReturn_)) {
         local.returnDate = nativeReturn_->returnDate;
+        local.progress = nativeReturn_->progress;
         local.scores = nativeReturn_->scores;
     }
     return local;
@@ -666,12 +690,14 @@ void CareerPanel::selectNativeMode(bool career) {
             nativeMission_ = port_->mission;
             nativeMission_->id = id;
         } else nativeMission_ = sh3::career::importSave(nativeSource_, id).next;
+        if (!sh3::career::station(nativeMission_->grid))
+            throw std::runtime_error("Неизвестный квадрат патрулирования " + nativeMission_->grid +
+                                     ". Проверь приказ в сохранении хоста.");
     } else {
         nativeMission_.reset();
         multiplayerId_ = sh3::newRoomCode();
     }
     nativeEnabled_ = true;
-    orders_ = Orders::none;
     watch_ = {};
     departureRoster_.clear();
     nativeReturn_.reset();
@@ -763,7 +789,7 @@ void CareerPanel::prepareMission() {
         additional.push_back(std::move(extra));
     }
     sh3::career::installMission(prepared, gamePath_, german_ ? "German" : "English", &second,
-                                port_ ? port_->patrolFolder() : nativeSource_, additional, orders_);
+                                port_ ? port_->patrolFolder() : nativeSource_, additional);
     freezeFleet();
     departurePacket_ = sh3::share::packMission(gamePath_, prepared, german_);
     if (publisher_) publisher_->setMission(prepared.revision, departurePacket_);
@@ -1242,22 +1268,9 @@ void CareerPanel::drawNative(HWND window, bool career, const PanelGraphics& grap
         ImGui::PushID("lanRealism");
         ImGui::BeginDisabled(working || installedGuest_.has_value() || nativeReturn_.has_value());
         realismOptions(lanRealism_, cfgPath_ / "GameplaySettings.cfg");
-        const auto oldOrders = orders_;
-        if (career && nativeMission_) {
-            const bool mapped = sh3::career::station(nativeMission_->grid, Orders::patrol, 0, 0).has_value();
-            ImGui::TextUnformatted("Приказы группы · эксперимент");
-            if (ImGui::RadioButton("Штатный запуск", orders_ == Orders::none)) orders_ = Orders::none;
-            ImGui::SameLine();
-            ImGui::BeginDisabled(!mapped);
-            if (ImGui::RadioButton("Патруль 24 ч", orders_ == Orders::patrol)) orders_ = Orders::patrol;
-            ImGui::EndDisabled();
-            ImGui::SameLine();
-            if (ImGui::RadioButton("Тест у порта · 2 мин", orders_ == Orders::drill)) orders_ = Orders::drill;
-            if (!mapped) ImGui::TextWrapped("Для этого квадрата границы пока не определены. Доступен тест у порта.");
-        }
         ImGui::EndDisabled();
         ImGui::PopID();
-        if (before != lanRealism_ || oldOrders != orders_) return; // Give the roster a frame to invalidate old acknowledgements.
+        if (before != lanRealism_) return; // Give the roster a frame to invalidate old acknowledgements.
     }
     const auto local = showGuestReturn ? nativeReturn_ : nativeExchange();
     if (local && local->realism >= 0) {
@@ -1316,29 +1329,28 @@ void CareerPanel::drawNative(HWND window, bool career, const PanelGraphics& grap
 
     const bool ready = matched && !fleet_.empty() && !peerError_ && (!sharing_ || (guest_ ? missionRevision_ == local->revision : peerInstalled_)) &&
         (guest_ ? nativePeer_->installed : !career || installedGuest_.has_value());
-    if (career && local && local->returnDate.empty()) {
-        ImGui::Text("Старт · %s   ·   Квадрат %s", dateText(local->date).c_str(), local->grid.c_str());
-        if (local->orders == Orders::none) {
-            ImGui::TextDisabled("Только инструктаж. Учёт времени в квадрате отключён.");
-        } else {
-            const auto& progress = local->progress;
-            const bool drill = local->orders == Orders::drill;
-            const auto area = sh3::career::station(local->grid, local->orders, 0, 0);
-            if (area) {
-                if (drill) ImGui::TextWrapped("ТЕСТ без зачёта похода. Район 1 × 1 км с центром в точке старта хоста.");
-                else ImGui::TextWrapped("Границы приблизительные по карте SH3. Центр %.2f° %s, %.2f° %s.",
+    if (career && local && local->orders == Orders::patrol) {
+        const auto& progress = local->progress;
+        const bool returned = !local->returnDate.empty();
+        const int seconds = std::max(progress.seconds, 0);
+        ImGui::Text("Приказы группы · %s   ·   %s GMT", local->grid.c_str(), dateText(local->date).c_str());
+        if (!returned) {
+            if (const auto area = sh3::career::station(local->grid)) {
+                ImGui::TextDisabled("Ориентир по карте SH3 · %.2f° %s, %.2f° %s",
                     std::abs(area->y/120000), area->y > 0 ? "N" : "S", std::abs(area->x/120000), area->x > 0 ? "E" : "W");
-                ImGui::BulletText("%s · %s", drill ? "Войти в район старта" : "Войти в квадрат",
-                                  progress.seconds >= 0 ? "Выполнено" : "Не выполнено");
-                ImGui::BulletText("Патрулировать · %02d:%02d:%02d / %s · %s",
-                    std::max(progress.seconds, 0)/3600, std::max(progress.seconds, 0)/60%60,
-                    std::max(progress.seconds, 0)%60, drill ? "2 мин" : "24 ч",
-                    progress.seconds == area->seconds ? "Выполнено" : !progress.located ? "Жду позицию хоста" :
-                    progress.inside ? "Идёт отсчёт" : "Вне района");
-                ImGui::TextWrapped("Внутри района можно стоять на месте. Общий прогресс по Tab.");
             }
         }
-        if (ready) {
+        ImGui::BulletText("Выйти в квадрат %s · %s", local->grid.c_str(),
+            progress.seconds >= 0 ? "Выполнена" : "Выполнена не полностью");
+        ImGui::BulletText("Патрулировать квадрат %s в течение 24 часов · %s", local->grid.c_str(),
+            seconds == sh3::career::patrolSeconds ? "Выполнена" : returned ? "Выполнена не полностью" :
+            !nativeStartup_.appliedFor(*local) ? "До выхода" : !progress.located ? "Жду позицию хоста" :
+            progress.inside ? "Идёт отсчёт" : progress.seconds < 0 ? "В пути" : "Пауза");
+        char timer[32]{};
+        std::snprintf(timer, sizeof(timer), "%02d:%02d:%02d / 24:00:00", seconds/3600, seconds/60%60, seconds%60);
+        ImGui::ProgressBar(float(seconds) / sh3::career::patrolSeconds, {-1, 0}, timer);
+        if (!returned) ImGui::TextDisabled("Засчитывается и стоянка хоста в квадрате. Общий прогресс по Tab.");
+        if (ready && !returned) {
             const auto name = "Coop_" + local->id + "_1_R" + std::to_string(local->revision);
             ImGui::Text("Миссия SH3 · %s", name.c_str());
         }
@@ -1637,8 +1649,8 @@ void CareerPanel::overlay(OverlayContent& content, bool tab) const {
     const auto now = steady_clock::now();
     const bool preview = scoreReady() && now < previewUntil_;
     if (!preview && (!tab || !nativeReturn_ || !nativeReturn_->scores)) {
-        if (tab && !nativeReturn_) {
-            const auto offer = nativeExchange();
+        if (tab) {
+            const auto offer = nativeReturn_ ? nativeReturn_ : nativeExchange();
             if (offer && offer->orders != Orders::none && nativeStartup_.appliedFor(*offer)) {
                 content.caption = progressText(*offer);
                 content.orders = true;
@@ -1658,6 +1670,8 @@ void CareerPanel::overlay(OverlayContent& content, bool tab) const {
     content = {};
     content.score = content.patrol = true;
     content.caption = preview ? L"Сверь итоги · Ctrl+Shift+F9 сохранить · Ctrl+Shift+F8 перечитать" : L"Итоги похода";
+    if (!preview && nativeReturn_->orders == Orders::patrol)
+        content.caption = progressText(*nativeReturn_);
     const auto row = [&](int index, const sh3::patrol::Score& value) {
         wchar_t points[24]{};
         swprintf_s(points, L"%.2f", value.renownHundredths / 100.0);
