@@ -7,12 +7,16 @@ namespace sh3::patrol {
 struct Position { double x, y; };
 std::int64_t gmtSeconds(const std::string& gmt);
 
+enum class StationEvent { none, entered, exited, completed };
+
 class Watch {
 public:
     Progress progress;
-    void sample(const career::Station& area, std::int64_t now, std::optional<Position> point);
+    StationEvent sample(const career::Station& area, std::int64_t now, std::optional<Position> point);
 private:
-    std::int64_t last_ = 0;
+    std::int64_t lastTime_ = 0, lastFix_ = 0;
+    double clearance_ = 0;
+    bool gap_ = false, lastInside_ = false;
 };
 
 // Read only. Bind to the host spawn from Unit 1 while the boat is stopped.

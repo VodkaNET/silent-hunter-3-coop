@@ -33,19 +33,43 @@ std::int64_t gmtSeconds(const std::string& gmt) {
     return ((std::int64_t(ft.dwHighDateTime) << 32) + ft.dwLowDateTime) / 10000000;
 }
 
-void Watch::sample(const career::Station& area, std::int64_t now, std::optional<Position> point) {
-    if (now && last_ && now < last_) progress = {};
-    const bool inside = now && point && area.contains(point->x, point->y);
-    if (inside) {
-        if (progress.seconds < 0) progress.seconds = 0;
-        // Count only consecutive confirmed samples. No credit for gaps, clock
-        // jumps during loading, time outside the grid or real-world seconds.
-        if (progress.inside && now > last_ && now - last_ <= 900)
-            progress.seconds = std::min(area.seconds, progress.seconds + int(now - last_));
+StationEvent Watch::sample(const career::Station& area, std::int64_t now, std::optional<Position> point) {
+    constexpr std::int64_t maxGap = 8; // game seconds between confirmed positions
+    if (now && now < lastTime_) *this = {};
+    if (now) lastTime_ = now;
+    if (!now || !point || !std::isfinite(point->x) || !std::isfinite(point->y)) {
+        // A missing fix is not an exit. Hold the display briefly without
+        // advancing the counter. A missing clock breaks continuity entirely.
+        gap_ = true;
+        if (!now || !lastFix_ || now - lastFix_ > maxGap) {
+            progress.located = progress.inside = false;
+            lastFix_ = 0;
+        }
+        return StationEvent::none;
     }
-    progress.inside = inside;
-    progress.located = now && point.has_value();
-    if (now) last_ = now;
+
+    const bool inside = area.contains(point->x, point->y);
+    const auto dt = now - lastFix_;
+    const double clearance = std::min(area.halfWidth - std::abs(point->x - area.x),
+                                      area.halfHeight - std::abs(point->y - area.y));
+    // Only bridge brief dropouts well inside the square. Use the same
+    // conservative speed and position tolerance as the host tracker.
+    const bool continuous = !gap_ ||
+        (dt <= maxGap && std::min(clearance_, clearance) > 15.0 * double(dt) + 8);
+    StationEvent event = StationEvent::none;
+    if (inside != lastInside_) event = inside ? StationEvent::entered : StationEvent::exited;
+    if (inside && progress.seconds < area.seconds) {
+        if (progress.seconds < 0) progress.seconds = 0;
+        if (lastInside_ && lastFix_ && continuous && dt > 0 && dt <= 900)
+            progress.seconds = std::min(area.seconds, progress.seconds + int(dt));
+        if (progress.seconds == area.seconds) event = StationEvent::completed;
+    }
+    lastFix_ = now;
+    clearance_ = clearance;
+    gap_ = false;
+    progress.located = true;
+    progress.inside = lastInside_ = inside;
+    return event;
 }
 
 HostTrack::HostTrack(DWORD pid, Position departure)
@@ -97,7 +121,11 @@ std::optional<Position> HostTrack::sample(std::int64_t now) {
     if (last_ && now < last_) copies_.clear();
     const double limit = last_ ? 15.0 * double(now - last_) + 8 : 100;
     last_ = now;
-    std::vector<Copy> moving;
+    // Spawn coordinates may also be stored in static mission records.
+    // Accept a stationary start only while the readings still agree there.
+    // Once a moving pair is identified, permanently discard static records.
+    constexpr double spawnTolerance = 6;
+    std::vector<Copy> candidates;
     copies_.erase(std::remove_if(copies_.begin(), copies_.end(), [&](Copy& copy) {
         char data[24]{};
         SIZE_T read{};
@@ -107,25 +135,30 @@ std::optional<Position> HostTrack::sample(std::int64_t now) {
         const auto pos = coordinates(data, copy.stride, copy.wide, copy.reversed);
         if (!(distance(pos, copy.last) <= limit)) return true;
         copy.last = pos;
-        if (acquired_ || distance(pos, departure_) >= 15) moving.push_back(copy);
         return false;
     }), copies_.end());
 
-    // A saved spawn, route marker or single camera vector is insufficient.
+    const auto departed = [&](const Copy& copy) {
+        return distance(copy.last, departure_) > spawnTolerance;
+    };
+    const bool atSpawn = !acquired_ && std::none_of(copies_.begin(), copies_.end(), departed);
+    for (const auto& copy : copies_) {
+        if (atSpawn || acquired_ || departed(copy)) candidates.push_back(copy);
+    }
     // Require agreement from separate vectors and reject competing clusters.
     std::optional<Position> fix;
-    for (size_t i = 0; i < moving.size(); ++i) {
-        for (size_t j = i + 1; j < moving.size(); ++j) {
-            if (moving[j].address - moving[i].address < 24 ||
-                distance(moving[i].last, moving[j].last) > 3) continue;
-            if (fix && distance(*fix, moving[i].last) > 6) return {};
-            fix = moving[i].last;
+    for (size_t i = 0; i < candidates.size(); ++i) {
+        for (size_t j = i + 1; j < candidates.size(); ++j) {
+            if (candidates[j].address - candidates[i].address < 24 ||
+                distance(candidates[i].last, candidates[j].last) > 3) continue;
+            if (fix && distance(*fix, candidates[i].last) > 6) return {};
+            fix = candidates[i].last;
             break;
         }
     }
-    if (fix && !acquired_) {
+    if (fix && !acquired_ && !atSpawn) {
         copies_.erase(std::remove_if(copies_.begin(), copies_.end(), [&](const Copy& copy) {
-            return distance(*fix, copy.last) > 6;
+            return !departed(copy) || distance(*fix, copy.last) > 6;
         }), copies_.end());
         acquired_ = true;
     }
@@ -147,7 +180,9 @@ void HostTrack::testPositions() {
         track.copies_.push_back({reinterpret_cast<std::uintptr_t>(&row),16,true,false,start});
     }
     const auto test = [](bool ok) { if (!ok) throw std::runtime_error("Patrol position verification"); };
-    test(!track.sample(1));
+    auto anchored = track.sample(1);
+    test(anchored && anchored->x == start.x && anchored->y == start.y);
+    test(track.sample(2).has_value() && track.count() == 5);
     data[0].y += 20;
     test(!track.sample(3)); // One moving vector could be a camera.
     data[1].y += 20;
@@ -157,8 +192,11 @@ void HostTrack::testPositions() {
     data[4].x += 10;
     auto fix = track.sample(6);
     test(fix && fix->x == start.x && fix->y == start.y + 20);
+    test(track.count() == 2);
+    auto stopped = track.sample(126);
+    test(stopped && stopped->y == start.y + 20);
     data[0].x += 2000;
-    test(!track.sample(7)); // Impossible displacement, only one usable copy left.
+    test(!track.sample(127)); // Impossible displacement, only one usable copy left.
 }
 #endif
 

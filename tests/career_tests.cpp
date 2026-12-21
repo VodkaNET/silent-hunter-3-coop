@@ -529,6 +529,47 @@ void patrolWatch() {
     const auto drill = career::station("BD39", Orders::drill, -286145, 5673412);
     check(drill && drill->seconds == 120 && drill->contains(-286145,5673412) &&
           !drill->contains(-286145,5673913), "Drill extent");
+    // Replay the 27 missing-fix intervals of the BE52 harbour run (seconds
+    // since first entry). Keep the boat stationary for the entire replay.
+    constexpr int gaps[][2] = {
+        {2,3},{16,17},{21,25},{26,30},{36,38},{53,54},{56,57},{60,64},{65,68},
+        {70,72},{77,79},{81,83},{86,89},{92,94},{96,99},{101,104},{107,109},
+        {112,114},{117,119},{122,125},{128,129},{133,134},{138,139},{143,144},
+        {148,149},{159,160},{174,175}
+    };
+    Watch harbour, station;
+    const Position pier{drill->x, drill->y};
+    int completedAt = -1;
+    for (int i = 0; i <= 204; ++i) {
+        bool missing = false;
+        for (const auto& gap : gaps) missing |= gap[0] <= i && i < gap[1];
+        const auto full = station.sample(*area, t+i, missing ? std::nullopt : std::optional{centre});
+        check(full == (i ? StationEvent::none : StationEvent::entered) && station.progress.inside,
+              "Transient position loss toggled patrol notifications");
+        if (!missing) check(station.progress.seconds == i, "Short gap in centre lost patrol time");
+        if (completedAt < 0) {
+            const auto event = harbour.sample(*drill, t+i, missing ? std::nullopt : std::optional{pier});
+            if (event == StationEvent::completed) completedAt = i;
+        }
+    }
+    check(completedAt == 120 && harbour.progress.seconds == 120, "Stationary drill timing");
+    const Position edge{drill->x + 499, drill->y}, beyond{drill->x + 501, drill->y};
+    Watch border;
+    border.sample(*drill,t,edge);
+    border.sample(*drill,t+1,{});
+    check(border.sample(*drill,t+3,edge) == StationEvent::none && border.progress.seconds == 0,
+          "Unverified gap near boundary credited");
+    check(border.sample(*drill,t+15,{}) == StationEvent::none && !border.progress.located &&
+          border.sample(*drill,t+16,edge) == StationEvent::none && border.progress.seconds == 0,
+          "Long outage credited or announced as movement");
+    check(border.sample(*drill,t+17,{}) == StationEvent::none &&
+          border.sample(*drill,t+18,beyond) == StationEvent::exited &&
+          border.sample(*drill,t+19,beyond) == StationEvent::none &&
+          border.sample(*drill,t+20,edge) == StationEvent::entered,
+          "Confirmed exit or return notification missing");
+    border.sample(*drill,0,{});
+    check(border.sample(*drill,t+22,pier) == StationEvent::none && border.progress.seconds == 0,
+          "Missing clock credited or announced a second entry");
     Exchange e{"123456789ABC", 1, "194306020429", "BD39", true, true, {"U-707","SSTypeVIIC",{}}};
     e.realism = 0;
     auto old = e;

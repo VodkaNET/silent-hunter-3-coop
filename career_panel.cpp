@@ -379,7 +379,7 @@ void CareerPanel::updateWatch(const sh3::LiveState& live, sh3::patrol::State sta
     lastSample_ = now;
     const auto before = watch_.progress;
     const auto point = track_->sample(now);
-    watch_.sample(*area, now, point);
+    const auto event = watch_.sample(*area, now, point);
     const auto& p = watch_.progress;
     if (p.inside != before.inside || p.located != before.located || p.seconds/600 != before.seconds/600 ||
         p.seconds == area->seconds || (p.seconds < 0 && before.seconds >= 0)) {
@@ -387,9 +387,9 @@ void CareerPanel::updateWatch(const sh3::LiveState& live, sh3::patrol::State sta
                   (point ? " x=" + std::to_string(point->x) + " y=" + std::to_string(point->y) : " no_fix") +
                   " inside=" + std::to_string(p.inside) + " seconds=" + std::to_string(p.seconds));
     }
-    if (p.seconds == area->seconds) notify(orders_ == Orders::drill ? L"Тест у порта выполнен" : L"Патруль выполнен · 24 часа");
-    else if (p.inside && !before.inside) notify(L"Вход в район · идёт отсчёт");
-    else if (before.inside && !p.inside) notify(L"Патруль · отсчёт приостановлен");
+    if (event == sh3::patrol::StationEvent::completed) notify(orders_ == Orders::drill ? L"Тест у порта выполнен" : L"Патруль выполнен · 24 часа");
+    else if (event == sh3::patrol::StationEvent::entered) notify(L"Вход в район · идёт отсчёт");
+    else if (event == sh3::patrol::StationEvent::exited) notify(L"Выход из района · отсчёт приостановлен");
 }
 
 void CareerPanel::update(const sh3::LiveState& live, const std::string& received, const sh3::Roster& room) {
@@ -1335,7 +1335,7 @@ void CareerPanel::drawNative(HWND window, bool career, const PanelGraphics& grap
                     std::max(progress.seconds, 0)%60, drill ? "2 мин" : "24 ч",
                     progress.seconds == area->seconds ? "Выполнено" : !progress.located ? "Жду позицию хоста" :
                     progress.inside ? "Идёт отсчёт" : "Вне района");
-                ImGui::TextWrapped("Хост начинает на ×1, после загрузки ждёт 10 секунд и проходит 30–50 м. Общий прогресс по Tab.");
+                ImGui::TextWrapped("Внутри района можно стоять на месте. Общий прогресс по Tab.");
             }
         }
         if (ready) {
