@@ -291,7 +291,7 @@ Path installCareer(std::string_view packet, const Path& cfg, const patrol::Excha
     }
     regular(Path(stage.path / source).replace_extension(".sav"), false);
     const auto saved = stage.path / source;
-    const auto m = career::importSave(saved, offer.id).next;
+    const auto m = career::importSave(saved, offer.id);
     require(m.grid == offer.grid && m.date == offer.date && patrol::readBoat(saved) == offer.boat,
             l10n::textCopyDoesNotMatchHostAdvertised());
     writeNew(stage.path / marker, name.u8string());

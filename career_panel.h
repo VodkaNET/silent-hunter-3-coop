@@ -22,7 +22,7 @@ struct OverlayContent;
 
 namespace sh3::ui {
 
-enum class FileMode { careerSave, game, openArchive, saveArchive, patrol, results, scoreImage };
+enum class FileMode { careerSave, game, patrol, results, scoreImage };
 std::filesystem::path configDirectory();
 std::filesystem::path selectFile(HWND owner, FileMode mode, const std::filesystem::path& initial = {});
 
@@ -59,19 +59,8 @@ public:
     void playerNames(std::string host, std::string guest);
     bool ordinaryInvite() const { return nativePeer_ && nativePeer_->date.empty(); }
     std::string outgoing() const;
-    std::optional<sh3::career::PortView> score() const;
 
 private:
-    struct ReportFields {
-        int tonnage = 0;
-        std::array<char, 32> renown{};
-        bool hasCounts = false;
-        sh3::career::ShipCounts counts;
-        void draw(const char* role);
-        void set(const sh3::career::Result& result);
-        std::optional<sh3::career::Result> read(bool requireRenown) const;
-    };
-
     void importBoat(HWND window, bool share = false);
     void choosePort(sh3::patrol::PortSave slot, bool career);
     void drawPortSelector(bool career);
@@ -93,19 +82,7 @@ private:
     void notify(std::wstring text, int seconds = 5);
     void drawNativeScores(HWND window, const sh3::patrol::Exchange& local);
     std::optional<sh3::patrol::Exchange> nativeExchange() const;
-    void drawHost(HWND window, const PanelGraphics& graphics);
-    void drawGuest(HWND window);
-    void drawSetup(HWND window, const PanelGraphics& graphics);
-    void drawLocalSetup(HWND window, const sh3::career::Manifest& mission);
-    void drawFinish();
-    void drawProgress(const sh3::career::PortView& state, bool guest) const;
-    void install(const sh3::career::Manifest& mission);
-    void commit(sh3::career::Campaign campaign);
-    void resetReports();
-    const sh3::career::GuestUpdate* matchingGuest() const;
-
     std::filesystem::path directory_;
-    std::filesystem::path file_;
     std::filesystem::path gamePath_;
     std::filesystem::path cfgPath_;
     bool guest_;
@@ -125,24 +102,7 @@ private:
     std::string pendingPacket_, departurePacket_;
     std::wstring transferNotice_;
     bool german_ = false;
-    bool fileError_ = false;
-    bool editing_ = false;
     DWORD lastPid_ = 0;
-    std::optional<sh3::career::Campaign> campaign_, draft_;
-    std::optional<sh3::career::PortView> remote_;
-    std::optional<sh3::career::GuestUpdate> request_;
-    std::optional<sh3::career::Result> submitted_, hostReport_;
-    std::string identity_;
-    std::string lastMission_;
-    std::string preparedMission_;
-    std::string gameDate_;
-    std::string message_, setupMessage_;
-    std::array<char, 32> returnDate_{};
-    ReportFields hostFields_, guestFields_;
-    int outcome_ = 0;
-    std::chrono::steady_clock::time_point nextLocalRead_{};
-    std::string localClass_;
-    std::optional<int> localRealism_;
     int lanRealism_ = -1;
     sh3::patrol::EquipmentMode equipmentMode_ = sh3::patrol::EquipmentMode::mounts;
     sh3::patrol::Watch watch_;

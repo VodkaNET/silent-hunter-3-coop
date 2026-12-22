@@ -326,7 +326,7 @@ PanelSettings readSettings() {
         result.logs = result.shared / L"logs";
         std::filesystem::create_directories(result.shared);
     } else if (count != 1) {
-        throw std::runtime_error(l10n::textUsageSh3SyncPanelV29Host());
+        throw std::runtime_error(l10n::textUsageSh3SyncPanelV30Host());
     } else if (_wcsicmp(executable.filename().c_str(), L"SH3-LAN-Host.exe") == 0) {
         result.lan.emplace();
         result.lan->roomCode = sh3::newRoomCode();
@@ -403,49 +403,6 @@ ImFont* setupStyle(float scale) {
         throw std::runtime_error(l10n::textNotLoadSegoeUi());
     }
     return io.Fonts->AddFontFromFileTTF(fontPath.c_str(), 26.0f * scale);
-}
-
-OverlayContent scoreContent(const std::optional<sh3::career::PortView>& state) {
-    OverlayContent result;
-    result.score = true;
-    for (auto& row : result.rows) {
-        for (size_t column = 1; column < row.size(); ++column) row[column] = L"—";
-    }
-    const sh3::career::Result* host = nullptr;
-    const sh3::career::Result* guest = nullptr;
-    if (state && state->underway) {
-        host = state->hostReport ? &*state->hostReport : nullptr;
-        guest = state->guestReport ? &*state->guestReport : nullptr;
-        result.caption = (host || guest) ? l10n::overlayPatrolPlayerReports() : l10n::overlayPatrolNoReportsYet();
-    } else if (state && state->last) {
-        host = &state->last->host;
-        guest = &state->last->guest;
-        result.caption = state->last->completed ?
-            (*state->last->completed ? l10n::overlayLastPatrolComplete() : l10n::overlayLastPatrolIncomplete()) :
-            l10n::overlayLastPatrol();
-    } else {
-        result.caption = l10n::overlayNoReportsYet();
-    }
-    const auto setRow = [](auto& row, const sh3::career::Result& report) {
-        row[1] = std::to_wstring(report.tonnage) + l10n::overlayTonnes();
-        if (!report.ships) return;
-        const auto& ships = *report.ships;
-        row[2] = std::to_wstring(ships.merchant + ships.warship + ships.other);
-        row[3] = std::to_wstring(ships.merchant);
-        row[4] = std::to_wstring(ships.warship);
-        row[5] = std::to_wstring(ships.other);
-    };
-    if (host) setRow(result.rows[0], *host);
-    if (guest) setRow(result.rows[1], *guest);
-    if (host && guest) {
-        sh3::career::Result combined{host->tonnage + guest->tonnage, 0, {}};
-        if (host->ships && guest->ships) {
-            combined.ships = sh3::career::ShipCounts{host->ships->merchant + guest->ships->merchant,
-                host->ships->warship + guest->ships->warship, host->ships->other + guest->ships->other};
-        }
-        setRow(result.rows[2], combined);
-    }
-    return result;
 }
 
 void beginCard(const char* id, const char* heading) {
@@ -1053,7 +1010,9 @@ private:
         }
         OverlayContent content;
         if (tabHeld_) {
-            content = scoreContent(career_ ? career_->score() : std::nullopt);
+            content.score = true;
+            content.caption = l10n::overlayNoReportsYet();
+            for (auto& row : content.rows) row.fill(L"—");
         } else if (view_.link.mapStopPending) {
             content.caption = l10n::overlayMapAllPlayersReturning1Label();
         } else if (view_.link.mapReadyToEdit) {

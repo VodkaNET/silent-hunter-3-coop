@@ -106,77 +106,29 @@ void cycle(const fs::path& root) {
     check(layers.size() == 2 && layers[0].tower && !layers[1].tower && layers[1].position[0] == 609,
           "Conning tower or gun failed to match local menu resources");
     check(career::boatLayers(game, "SSTypeVIIC", {"Unknown", "TestGun"}).empty(), "Unknown tower matched");
-    const auto file = root / "host" / "campaign.state";
-    const auto guestFile = root / "guest" / "guest.id";
-    check(!career::load(file), "Missing campaign should allow import");
-    const auto identity = career::guestIdentity(guestFile, "FEDCBA987654");
-    check(career::guestIdentity(guestFile, "ABCDEF012345") == identity, "Guest identity changed across restarts");
-    auto campaign = career::importSave(source, "001122ABCDEF");
-    check(campaign.next.date == "193909011040" && campaign.next.grid == "AL36", "Bad imported departure");
-    campaign.next.zone = career::PatrolZone{1500.0, 3300.0, 17.5};
-    campaign.next.realism = 343;
+    const auto departure = career::importSave(source, "001122ABCDEF");
+    check(departure.date == "193909011040" && departure.grid == "AL36", "Bad imported departure");
     check(!career::validDate("194102290000") && career::validDate("194002290000"), "Invalid calendar accepted");
 
-    auto request = career::GuestUpdate{identity, campaign.next.id, campaign.next.patrol, false, {}};
-    rejects([&] { career::prepare(campaign, request); }, "Unready captain started a patrol");
-    request.ready = true;
-    const auto start = career::decodeGuest(career::encode(request));
-    check(start.has_value(), "Guest ready did not round-trip");
-    campaign = career::prepare(campaign, *start);
-    career::installMission(campaign.next, game, "English");
-    career::installMission(campaign.next, game, "English");
-    const auto name = career::missionName(campaign.next);
+    auto guest = departure;
+    guest.boat = "U-46";
+    career::installMission(departure, game, "English", guest, source);
+    career::installMission(departure, game, "English", guest, source);
+    const auto name = career::missionName(departure);
     const auto mission = game / "data/MultiMissions/English" / name / (name + ".mis");
     std::ifstream contents(mission, std::ios::binary);
     const std::string text{std::istreambuf_iterator<char>(contents), {}};
     check(text.find("[Unit 1]\r\nName=U-45") != std::string::npos &&
-          text.find("[Unit 2]\r\nName=Coop Guest") != std::string::npos, "Both boats must exist in the LAN mission");
+          text.find("[Unit 2]\r\nName=U-46") != std::string::npos, "Both boats must exist in the LAN mission");
     check(text.find("Year=1939\r\nMonth=9\r\nDay=1") != std::string::npos, "Mission date mismatch");
-    check(text.find("[MapZone 1]\r\nName=CoopPatrolZone\r\nRadius=17.500000") != std::string::npos &&
-          text.find("Obj=1\r\nObjType=0\r\nRenownAwarded=0\r\nZoneName=CoopPatrolZone") != std::string::npos &&
-          text.find("Obj=2\r\nObjType=0\r\nRenownAwarded=0\r\nTonnage=1000") != std::string::npos,
-          "Orders must contain native reach-zone and tonnage objectives");
-    auto conflict = campaign.next;
+    check(text.find("ZoneName=Coop_AL36") != std::string::npos &&
+          text.find("Tonnage=") == std::string::npos, "Unexpected patrol orders");
+    auto conflict = departure;
     conflict.heading = 70;
-    rejects([&] { career::installMission(conflict, game, "English"); }, "Conflicting mission was overwritten");
-
-    career::save(file, campaign);
-    campaign = career::load(file).value();
-    check(campaign.underway && campaign.next.patrol == 1, "Open patrol status did not survive restart");
-    rejects([&] { career::finish(campaign, "193909010000", {100, 10}, {400, 50}); }, "Calendar moved backwards");
-    campaign = career::finish(campaign, "193909032025", {22068, 6500, career::ShipCounts{3, 1, 0}},
-                              {6396, 700, career::ShipCounts{1, 0, 0}}, true);
-    career::save(file, campaign);
-    rejects([&] { career::finish(campaign, "193909032025", {22068, 6500}, {6396, 700}); }, "Duplicate award accepted");
-    campaign = career::load(file).value();
-    const auto guest = career::decodeHost(career::encode(career::view(campaign)));
-    check(guest && guest->mission.date == "193909032025" && guest->mission.patrol == 2 &&
-          guest->guest.tonnage == 6396 && guest->guest.renownTenths == 700 &&
-          guest->host.tonnage == 22068 && guest->host.renownTenths == 6500 && guest->last &&
-          guest->last->completed == true && guest->last->host.ships && guest->last->host.ships->merchant == 3 &&
-          guest->mission.realism == 343 && guest->mission.zone && guest->mission.zone->radiusKm == 17.5,
-          "First results or patrol setup did not match across peers");
-    rejects([&] { career::prepare(campaign, request); }, "Obsolete readiness accepted");
-    request.patrol = 2;
-    auto outdated = request;
-    ++campaign.next.revision;
-    rejects([&] { career::prepare(campaign, outdated); }, "Obsolete revision was accepted");
-    request.revision = campaign.next.revision;
-    auto impostor = request;
-    impostor.identity = "998877ABCDEF";
-    rejects([&] { career::prepare(campaign, impostor); }, "Another guest took the existing captain slot");
-    campaign = career::prepare(campaign, request);
-    career::installMission(campaign.next, game, "English");
-    check(career::missionName(campaign.next) != name, "Patrol IDs must be unique");
-    campaign = career::finish(campaign, "193909051109", {10, 15}, {20, 25});
-    career::save(file, campaign);
-    campaign = career::load(file).value();
-    const auto result = career::view(campaign);
-    check(result.mission.patrol == 3 && result.mission.date == "193909051109" &&
-          result.host.tonnage == 22078 && result.host.renownTenths == 6515 &&
-          result.guest.tonnage == 6416 && result.guest.renownTenths == 725, "Second patrol totals did not persist");
-    check(!career::decodeHost(career::encode(result) + " unexpected"), "Extra host data was accepted");
-    check(!career::decodeGuest("G FEDCBA987654 001122ABCDEF 3 1 1 -10 70"), "Invalid guest report accepted");
+    rejects([&] { career::installMission(conflict, game, "English", guest, source); }, "Conflicting mission was overwritten");
+    auto revised = departure;
+    ++revised.revision;
+    check(career::missionName(revised) != name, "Mission revisions must be unique");
 }
 
 void players(const fs::path& root) {
@@ -234,14 +186,11 @@ void lan(const fs::path& root) {
     sh3::LiveLink guest({L"127.0.0.1", code, port});
     sh3::LiveSession first(root / "logs-host");
     sh3::LiveSession second(root / "logs-guest", true);
-    const auto campaign = career::load(root / "host/campaign.state").value();
-    auto view = career::view(campaign);
-    view.hostReport = career::Result{20, 15, career::ShipCounts{1, 0, 0}};
-    const auto onWire = career::decodeHost(career::encode(view));
-    check(onWire && onWire->hostReport && onWire->hostReport->ships && onWire->hostReport->ships->merchant == 1,
-          "Live report did not round-trip");
-    const auto state = career::encode(view);
-    const auto info = career::encode(career::GuestUpdate{campaign.guestId, campaign.next.id, 3, true, {}});
+    const auto mission = career::importSave(root / "source/123.psc", "001122ABCDEF");
+    patrol::Exchange launch{mission.id, mission.revision, mission.date, mission.grid,
+                            true, true, patrol::readBoat(root / "source/123.psc")};
+    const auto state = "C10 " + patrol::encode(launch);
+    const auto info = "B10 " + launch.id;
     host.setPlayer({"Моряк", sh3::Avatar::custom, std::string(sh3::avatarBytes, '\0')});
     guest.setPlayer({"Wolf", sh3::Avatar::wolf, {}});
     host.setCareerFrame(state);
@@ -267,8 +216,6 @@ void lan(const fs::path& root) {
     guest.setCareerFrame({});
     check(wait([&] { return host.careerFrame().empty() && guest.careerFrame() == state; }),
           "Outdated guest readiness did not expire while time packets kept flowing");
-    patrol::Exchange launch{campaign.next.id, campaign.next.revision, campaign.next.date, campaign.next.grid,
-                            true, true, patrol::readBoat(root / "source/123.psc")};
     const auto legacy = patrol::encode(launch);
     check(patrol::decode(legacy)->realism == -1, "Legacy LAN override");
     for (const auto& malformed : {" R", " R-1", " R131072", " R2x", " R1 R0", " R999999999999"})
@@ -365,10 +312,11 @@ void missionCleanup(const fs::path& root) {
     write(game / "data/Submarine/NSS_Uboat7/NSS_Uboat7.cfg",
           "[Unit]\nClassName=SSTypeVIIB\nUnitType=200\nHumanPlayable=YES\n");
     write(english / "Storm/Storm.mis", "stock");
-    auto mission = career::importSave(root / "source/123.psc", "112233445566").next;
+    const auto source = root / "source/123.psc";
+    auto mission = career::importSave(source, "112233445566");
     const auto install = [&](int revision, const char* language) {
         mission.revision = revision;
-        career::installMission(mission, game, language);
+        career::installMission(mission, game, language, mission, source);
         const auto name = career::missionName(mission);
         return folders / language / name / (name + ".mis");
     };
@@ -378,7 +326,7 @@ void missionCleanup(const fs::path& root) {
     auto invalid = mission;
     invalid.boatClass = "SSTypeMissing";
     ++invalid.revision;
-    rejects([&] { career::installMission(invalid, game, "English"); }, "Unavailable class accepted");
+    rejects([&] { career::installMission(invalid, game, "English", mission, source); }, "Unavailable class accepted");
     check(fs::exists(old), "Failed install pruned previous scenario");
     const auto changed = install(2, "German");
     check(!fs::exists(old.parent_path()) && fs::exists(changed), "Cross-language cleanup failed");
@@ -635,8 +583,8 @@ void nativeDeparture(const fs::path& root) {
           "DeparturePointLat=6420918.0\nDeparturePointHeading=160.709961\n");
     const auto hostBoat = patrol::readBoat(hostSave);
     const auto guest = patrol::readBoat(guestSave);
-    auto mission = career::importSave(hostSave, "AAAA11BBBB22").next;
-    const auto guestMission = career::importSave(guestSave, mission.id).next;
+    auto mission = career::importSave(hostSave, "AAAA11BBBB22");
+    const auto guestMission = career::importSave(guestSave, mission.id);
     const patrol::Exchange launch{mission.id, 1, mission.date, mission.grid, true, true, hostBoat};
     const auto payload = patrol::encode(launch);
     const auto decoded = patrol::decode(payload);
@@ -685,7 +633,7 @@ void nativeDeparture(const fs::path& root) {
     const auto game = root / "game";
     write(game / "data/Submarine/NSS_Uboat2A/NSS_Uboat2A.cfg",
           "[Unit]\nClassName=SSTypeIIA\nUnitType=200\nHumanPlayable=YES\n");
-    career::installMission(mission, game, "English", &guestMission);
+    career::installMission(mission, game, "English", guestMission, hostSave);
     const auto name = career::missionName(mission);
     const auto content = read(game / "data/MultiMissions/English" / name / (name + ".mis"));
     check(content.find("Name=U-45\r\nClass=SSTypeVIIB") != std::string::npos &&
@@ -708,7 +656,7 @@ void nativeDeparture(const fs::path& root) {
           "Patrol sector %s|Departing from: %s|Returning to: %s\n"
           "4270=Longitude\n4271=Latitude\n2122=West\n2118=South\n754=Saint-Nazaire\n755=Lorient\n900=Wrong Port\n");
     ++mission.revision;
-    career::installMission(mission, game, "English", &guestMission, careerSave);
+    career::installMission(mission, game, "English", guestMission, careerSave);
     const auto stock = career::missionName(mission);
     const auto briefing = read(game / "data/MultiMissions/English" / stock / (stock + ".mis"));
     check(briefing.find("Briefing=Boat Series: VIIB|Departure: Longitude    0\xb0 00' West, Latitude    0\xb0 00' South, "
@@ -729,7 +677,7 @@ void nativeDeparture(const fs::path& root) {
         boats.push_back(guest);
         boats.back().name = slot.boat;
     }
-    career::installMission(expanded, game, "English", &guestMission, careerSave, extra);
+    career::installMission(expanded, game, "English", guestMission, careerSave, extra);
     auto eight = launch;
     eight.orders = career::Orders::patrol;
     eight.revision = expanded.revision;
@@ -753,12 +701,12 @@ void nativeDeparture(const fs::path& root) {
     longBoat.boatClass = "SSTypeIXD2";
     write(game / "data/Submarine/NSS_Uboat9d2/NSS_Uboat9d2.cfg",
           "[Unit]\nClassName=SSTypeIXD2\nUnitType=200\nHumanPlayable=YES\nLength=87.7\n");
-    career::installMission(longBoat, game, "English", &longBoat, careerSave);
+    career::installMission(longBoat, game, "English", longBoat, careerSave);
     checkSpacing(sh3::share::packMission(game, longBoat, false), 2, 120);
     ++longBoat.revision;
     write(game / "data/Submarine/NSS_Uboat9d2/NSS_Uboat9d2.cfg",
           "[Unit]\nClassName=SSTypeIXD2\nUnitType=200\nHumanPlayable=YES\nLength=130.0\n");
-    career::installMission(longBoat, game, "English", &longBoat, careerSave);
+    career::installMission(longBoat, game, "English", longBoat, careerSave);
     checkSpacing(sh3::share::packMission(game, longBoat, false), 2, 133);
     const auto eightGame = root / "guest-game";
     check(packet.find("[Objective 1]\r\nObjName=Reach patrol grid AL36") != packet.npos &&
@@ -784,7 +732,7 @@ void nativeDeparture(const fs::path& root) {
     const auto last = patrol::decode(read(archive / "departure/guest-7.state"));
     check(last && last->boat == boats[7], "Last profile not archived");
     extra.push_back(guestMission);
-    rejects([&]{career::installMission(expanded, game, "English", &guestMission, careerSave, extra);},
+    rejects([&]{career::installMission(expanded, game, "English", guestMission, careerSave, extra);},
             "A ninth captain was allowed to sail");
     eight.returnDate = "193909032025";
     eight.progress = {86400, true, true};
@@ -1077,13 +1025,7 @@ void clockWatch() {
     check(!sample(6000, 512), "Guard remained active after release");
 }
 
-void legacyAndRealism(const fs::path& root) {
-    auto legacy = root / "legacy" / "campaign.state";
-    write(legacy, "SH3COOP-PORT-1\n001122ABCDEF 2 193909032025 \"U-45\" SSTypeVIIB AL36 1218729 6521451 50.251987\n"
-          "FEDCBA987654 0\n193909032025 22068 6500 6396 700\n");
-    const auto loaded = career::load(legacy);
-    check(loaded && loaded->history.size() == 1 && !loaded->history.front().host.ships &&
-          !loaded->history.front().completed && loaded->next.tonnageGoal == 1000, "v7 campaign migration failed");
+void realismSettings(const fs::path& root) {
     const auto cfg = root / "legacy" / "GameplaySettings.cfg";
     write(cfg, "[Current]\r\nLimitedBatteries=false\r\nCustom=Yes\r\n\r\n[MiscSettings]\r\nAlwaysAutotargeting=0\r\n");
     sh3::realism::apply(cfg, 343);
@@ -1538,7 +1480,7 @@ int main(int argc, char** argv) {
                     }
                 auto second = next.mission;
                 second.id = m.id;
-                career::installMission(m, target, "English", &second, host->patrolFolder());
+                career::installMission(m, target, "English", second, host->patrolFolder());
                 const auto name = career::missionName(m);
                 const auto map = read(target / "data/MultiMissions/English" / name / (name + ".mis"));
                 check(map.find("Name=" + host->boat.name) != std::string::npos &&
@@ -1621,7 +1563,7 @@ int main(int argc, char** argv) {
         missionCleanup(workspace.directory());
         players(workspace.directory());
         lan(workspace.directory());
-        legacyAndRealism(workspace.directory());
+        realismSettings(workspace.directory());
         nativeDeparture(workspace.directory());
         std::cout << "Career import, two persisted patrols, awards, missions and LAN synchronization passed\n";
         return 0;

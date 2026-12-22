@@ -10,11 +10,6 @@
 
 namespace sh3::career {
 
-struct PatrolZone {
-    double longitude = 0;
-    double latitude = 0;
-    double radiusKm = 0;
-};
 enum class Orders { none, patrol };
 inline constexpr int patrolSeconds = 24 * 60 * 60;
 struct Station {
@@ -37,9 +32,6 @@ struct Manifest {
     double latitude = 0;
     double heading = 0;
     int revision = 1;
-    int tonnageGoal = 1000;
-    int realism = -1;
-    std::optional<PatrolZone> zone;
 };
 
 struct BoatLayer {
@@ -67,76 +59,14 @@ struct SavedLoadout {
     std::optional<Crew> crew;
 };
 
-struct ShipCounts {
-    int merchant = 0;
-    int warship = 0;
-    int other = 0;
-};
-struct Result {
-    int tonnage = 0;
-    int renownTenths = 0;
-    std::optional<ShipCounts> ships;
-};
-
-struct Totals {
-    std::int64_t tonnage = 0;
-    std::int64_t renownTenths = 0;
-};
-
-struct Entry {
-    std::string date;
-    Result host;
-    Result guest;
-    std::optional<bool> completed;
-};
-
-struct Campaign {
-    Manifest next;
-    std::string guestId;
-    bool underway = false;
-    std::vector<Entry> history;
-};
-
-struct PortView {
-    Manifest mission;
-    std::string guestId;
-    bool underway = false;
-    Totals host;
-    Totals guest;
-    std::optional<Entry> last;
-    std::optional<Result> hostReport, guestReport;
-};
-
-struct GuestUpdate {
-    std::string identity;
-    std::string campaign;
-    int patrol = 0;
-    bool ready = false;
-    std::optional<Result> report;
-    int revision = 1;
-};
-
 bool validManifest(const Manifest& mission);
 bool validDate(std::string_view date);
-bool validResult(const Result& result);
-bool validSettings(const Manifest& manifest);
-Campaign importSave(const std::filesystem::path& save, std::string id);
+Manifest importSave(const std::filesystem::path& save, std::string id);
 SavedLoadout readSavedLoadout(const std::filesystem::path& save);
-std::optional<Campaign> load(const std::filesystem::path& file);
-void save(const std::filesystem::path& file, const Campaign& campaign);
-Campaign prepare(const Campaign& campaign, const GuestUpdate& request);
-Campaign finish(const Campaign& campaign, std::string endDate, Result host, Result guest,
-                std::optional<bool> completed = std::nullopt);
-PortView view(const Campaign& campaign);
 std::string missionName(const Manifest& manifest);
 std::string boatDisplayName(const Manifest& manifest, const std::filesystem::path& game);
 void installMission(const Manifest& manifest, const std::filesystem::path& game, std::string_view language,
-                    const Manifest* guest = nullptr, const std::filesystem::path& careerSave = {},
+                    const Manifest& guest, const std::filesystem::path& careerSave,
                     const std::vector<Manifest>& additional = {});
-std::string encode(const PortView& view);
-std::string encode(const GuestUpdate& guest);
-std::optional<PortView> decodeHost(std::string_view text);
-std::optional<GuestUpdate> decodeGuest(std::string_view text);
-std::string guestIdentity(const std::filesystem::path& file, std::string fresh);
 
 } // namespace sh3::career
