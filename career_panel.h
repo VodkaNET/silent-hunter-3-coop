@@ -9,6 +9,7 @@
 #include "native_patrol.h"
 #include "patrol_watch.h"
 #include "guest_saves.h"
+#include "career_saves.h"
 #include "patrol_share.h"
 #include "lan_score_image.h"
 #include "player_profile.h"
@@ -61,12 +62,15 @@ public:
     std::string outgoing() const;
 
 private:
-    void importBoat(HWND window, bool share = false);
     void choosePort(sh3::patrol::PortSave slot, bool career);
-    void drawPortSelector(bool career);
+    void drawSavePicker(HWND window, bool career);
+    void applySave(const sh3::saves::Record& record, bool career);
     std::optional<sh3::patrol::PortSave> port_;
-    std::vector<sh3::patrol::PortSave> portChoices_;
-    std::vector<std::filesystem::path> portFolders_;
+    std::vector<sh3::saves::Record> saves_;
+    std::filesystem::path pickerFolder_, manualFolder_, pickerGame_;
+    std::string pickerError_;
+    size_t saveIndex_ = 0;
+    bool scrollToSave_ = false;
     void loadBoat(const std::filesystem::path& source);
     void startSharing();
     void prepareMission();

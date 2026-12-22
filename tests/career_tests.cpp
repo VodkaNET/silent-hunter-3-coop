@@ -1056,6 +1056,42 @@ struct CareerPanelFixture {
             "Z01=7\nRadarUpg=1276\n")).c_str());
     }
 
+    static void browser(const fs::path& root) {
+        using namespace sh3::saves;
+        const auto game = root/"SH3";
+        const auto folder = root/"Documents/SH3/data/cfg/Careers";
+        const auto dir = folder/L"Тест";
+        check(list(folder,game).empty(), "Missing Documents should allow manual selection");
+        portFiles(dir,false);
+        const auto first = dir/"Careers_0.cfg";
+        const auto orders = dir/"Patrols_0.cfg";
+        auto before = read(first);
+        before.replace(before.find("001"),3,"000");
+        write(first,(before+"Renown=42.25\n"+read(first)).c_str());
+        auto patrol = read(orders);
+        patrol.replace(patrol.find("001"),3,"000");
+        write(orders,(patrol+"Flotilla=904\nRealYear=2026\nRealMonth=12\nRealDay=21\nRealHour=1\nRealMin=24\n"+read(orders)).c_str());
+        write(game/"data/Menu/en_menu.txt","904=7th\n");
+        const auto sea = dir/"0/1.psc";
+        write(sea,"[PLAYER_SUBMARINE]\nUnitName=U-99\nClassName=SSTypeVIIB\nCrtYear=1943\nCrtMonth=5\nCrtDay=6\n");
+        write(dir/"0/1.sav","test");
+        write(dir/"0/incomplete.psc","[PLAYER_SUBMARINE]");
+        check(resolveFolder(root/"Documents")==folder && resolveFolder(dir)==dir,"Manual folder resolution");
+        const auto saves = list(folder,game);
+        check(saves.size()==4 && saves[0].stage==Stage::before && saves[1].stage==Stage::sea &&
+              saves[2].stage==Stage::after && saves[3].stage==Stage::before && saves[3].index==1,
+              "Saved career order or unpaired save");
+        check(saves[0].saved=="202612210124" && saves[0].flotilla=="7th" && saves[0].renown=="42.25" &&
+              saves[1].boat=="U-99" && saves[1].type=="VIIB" && saves[1].date=="194305060000" &&
+              !saves[1].departure() && !saves[2].departure(),"Wrong career summary");
+        CareerPanel guest(root/"guest/career", {L"127.0.0.1", "001122ABCDEF", 36339});
+        rejects([&]{ guest.applySave(saves[1],true); }, "Foreign guest career accepted");
+        guest.applySave(saves[1],false);
+        check(guest.nativeBoat_->name=="U-99", "At-sea multiplayer import failed");
+        fs::last_write_time(sea,saves[1].stamp+5s);
+        rejects([&]{ guest.applySave(saves[1],false); }, "Stale selection was used");
+    }
+
     static void continuation(const fs::path& root) {
         const auto game = root / "SH3";
         write(game / "data/Cfg/Basic.cfg",
@@ -1157,7 +1193,9 @@ struct CareerPanelFixture {
             check(slots.size() == 2 && slots.front().after && slots.front().error.empty() &&
                   slots.front().boat.equipment[14] == "NULL", "Post-patrol equipment");
             rejects([&]{host.choosePort(slots.front(), true);}, "Previous return supplied new orders");
-            host.choosePort(slots.back(), true);
+            const auto saves = sh3::saves::list(dir,host.gamePath_);
+            check(saves.size()==2 && !saves[0].departure() && saves[1].departure(), "Incorrect REC markers");
+            host.applySave(saves.back(),true);
             const auto& gear = host.nativeBoat_->equipment;
             check(host.nativeMission_->date == "194306020429" && gear[2] == "Shield" &&
                   gear[10] == "Mask7" && gear[11] == "NULL" && gear[12] == "KDB", "Port catalog or date");
@@ -1165,8 +1203,9 @@ struct CareerPanelFixture {
             write(save, shared.c_str());
             write(save.parent_path() / "1.sav", "host");
             write(save.parent_path().parent_path() / "Careers.cfg", "[CAREER 000]\n");
-            host.loadBoat(save);
-            host.startSharing();
+            const auto saves = sh3::saves::list(host.cfgPath_/"Careers",host.gamePath_);
+            check(saves.size()==1 && saves[0].source==save, "Missing save at sea");
+            host.applySave(saves[0],true);
         }
         sh3::LiveState live;
         const auto step = [&] {
@@ -1550,6 +1589,10 @@ int main(int argc, char** argv) {
         if (argc == 2 && std::string_view(argv[1]) == "--lobby") {
             CareerPanelFixture::run(workspace.directory());
             std::cout << "Host and guest lobby preparation passed\n";
+            return 0;
+        }
+        if (argc == 2 && std::string_view(argv[1]) == "--browser") {
+            CareerPanelFixture::browser(workspace.directory());
             return 0;
         }
         if (argc == 2 && std::string_view(argv[1]) == "--renown-debug") {

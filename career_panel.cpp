@@ -610,24 +610,6 @@ void CareerPanel::selectNativeMode(bool career) {
     nativeMessage_.clear();
 }
 
-void CareerPanel::importBoat(HWND window, bool share) {
-    const auto source = selectFile(window, FileMode::careerSave,
-                                   cfgPath_.empty() ? cfgPath_ : cfgPath_ / "Careers");
-    if (source.empty()) return;
-    if (share) {
-        const auto folder = source.parent_path().parent_path();
-        if (cfgPath_.empty() || !std::filesystem::equivalent(folder.parent_path(), cfgPath_ / "Careers"))
-            throw std::runtime_error(l10n::textSelectSaveFromDocumentsSh3Data());
-        sh3::career::importSave(source, "123456789ABC");
-    }
-    loadBoat(source);
-    if (share) startSharing();
-    else {
-        if (!guest_) selectNativeMode(false);
-        nativeMessage_ = l10n::textBoatProfileImported();
-    }
-}
-
 void CareerPanel::loadBoat(const std::filesystem::path& source) {
     auto boat = sh3::patrol::readBoat(source);
     const sh3::patrol::Exchange sample{"123456789ABC", 1, "193909011040", "AL36", false, false, boat};
@@ -1003,110 +985,30 @@ void CareerPanel::choosePort(sh3::patrol::PortSave slot, bool career) {
     nativeMessage_.clear();
 }
 
-void CareerPanel::drawPortSelector(bool career) {
-    namespace fs = std::filesystem;
-    const bool ownCopy = career && guest_;
-    if (ImGui::Button(l10n::textFromSh3Base())) {
-        portFolders_.clear();
-        portChoices_.clear();
-        if (gamePath_.empty()) throw std::runtime_error(l10n::textStartSh3First());
-        if (ownCopy) portFolders_.push_back(seedRoot_);
-        else if (!cfgPath_.empty() && fs::is_directory(cfgPath_ / "Careers")) {
-            for (const auto& entry : fs::directory_iterator(cfgPath_ / "Careers")) {
-                if (entry.is_directory() && fs::is_regular_file(entry.path() / "Careers.cfg"))
-                    portFolders_.push_back(entry.path());
-            }
-            std::sort(portFolders_.begin(), portFolders_.end());
-        }
-        if (portFolders_.empty()) throw std::runtime_error(l10n::textNoSavedCareersSh3DocumentsFolder());
-        if (portFolders_.size() == 1) portChoices_ = sh3::patrol::portSaves(portFolders_.front(), gamePath_);
-        ImGui::OpenPopup(l10n::textPortSaves());
-    }
-    ImGui::SetNextWindowSizeConstraints({360, 0}, {650, 420});
-    if (!ImGui::BeginPopup(l10n::textPortSaves())) return;
-    std::optional<sh3::patrol::PortSave> selected;
-    std::optional<fs::path> folder;
-    ImGui::TextDisabled("%s", career && !guest_ ? l10n::textSelectDepartureOrdersShareCareer() : l10n::textSelectSavedLoadout());
-    for (const auto& root : portFolders_) {
-        if (ImGui::SmallButton(root.filename().u8string().c_str())) folder = root;
-    }
-    ImGui::Separator();
-    if (portChoices_.empty()) ImGui::TextDisabled(l10n::textSelectCareerWithPortSaves());
-    for (const auto& slot : portChoices_) {
-        ImGui::PushID(&slot);
-        const auto& tower = slot.boat.equipment[0];
-        const bool locked = career && !guest_ && slot.after;
-        const auto caption = slot.root.filename().u8string() + "  ·  " + std::to_string(slot.index + 1) +
-            (slot.after ? l10n::textAfterMission() : l10n::textBeforeMission()) + "  " + slot.mission.grid;
-        ImGui::BeginDisabled(locked || !slot.error.empty());
-        if (ImGui::Selectable(caption.c_str())) selected = slot;
-        ImGui::EndDisabled();
-        if (!slot.error.empty()) ImGui::TextWrapped("%s", l10n::display(slot.error).c_str());
-        else ImGui::TextDisabled("%s  ·  %s  ·  %s  ·  %s", dateText(slot.mission.date).c_str(),
-            slot.boat.name.c_str(), tower.substr(tower.find_last_of('/') + 1).c_str(), slot.boat.equipment[14].c_str());
-        if (locked) ImGui::TextDisabled(l10n::textNoNewOrdersAvailableStandardMissions());
-        ImGui::PopID();
-    }
-    ImGui::EndPopup();
-    if (folder) {
-        portChoices_.clear();
-        portChoices_ = sh3::patrol::portSaves(*folder, gamePath_);
-    }
-    if (selected) choosePort(std::move(*selected), career);
-}
-
 void CareerPanel::drawNative(HWND window, bool career, const PanelGraphics& graphics) {
     const auto state = nativeStartup_.status();
     const bool working = state.state == sh3::patrol::State::waiting || state.state == sh3::patrol::State::applied;
     if (!working && (!guest_ || (!career && !sharing_) || (career && sharing_ && nativeBoat_ &&
         nativePeer_ && !nativePeer_->armed && seedId_ == nativePeer_->id && !nativeReturn_))) {
-        drawPortSelector(career);
-        if (!career || !guest_) ImGui::SameLine();
+        drawSavePicker(window, career);
     }
-    if (career && !guest_) {
-        ImGui::BeginDisabled(working);
-        const bool send = ImGui::Button(l10n::textSelectPscShareCareer());
-        ImGui::EndDisabled();
-        if (send) importBoat(window, true);
-        if (!sharing_) ImGui::TextWrapped(l10n::textShareCareerHint());
-    }
+    if (career && !guest_ && !sharing_) ImGui::TextWrapped("%s",l10n::saveShareHint());
     if (career && sharing_ && !nativeReturn_) {
         drawShare();
         if (!nativeSource_.empty()) ImGui::TextDisabled(l10n::textProfile(), (nativeSource_.parent_path().filename() / nativeSource_.filename()).generic_u8string().c_str());
-        if (guest_ && nativeBoat_ && nativePeer_ && seedId_ == nativePeer_->id && !working && !nativePeer_->armed) {
-            if (guestChoosing_) {
-                ImGui::TextWrapped(l10n::textChooseLoadoutHint());
-                if (ImGui::Button(l10n::textKeepHostBoat())) {
-                    guestSaves_.start(seedRoot_, gamePath_);
-                    acceptGuestBoat(false);
-                    shareText_ = l10n::textHostLoadoutConfirmed();
-                }
-                ImGui::SameLine();
-            }
-            if (ImGui::Button(l10n::textSelectMyPsc())) {
-                const auto save = selectFile(window, FileMode::careerSave, seedRoot_);
-                if (!save.empty()) {
-                    if (!std::filesystem::equivalent(save.parent_path().parent_path(), seedRoot_) ||
-                        !std::filesystem::is_regular_file(std::filesystem::path(save).replace_extension(".sav")))
-                        throw std::runtime_error(l10n::textSelectPscWithMatchingSavFrom());
-                    const auto prior = *nativeBoat_;
-                    loadBoat(save);
-                    guestSaves_.start(seedRoot_, gamePath_);
-                    acceptGuestBoat(!(prior == *nativeBoat_));
-                    shareText_ = l10n::textSelectedBoatSentHost();
-                }
+        if (guest_ && guestChoosing_ && nativeBoat_ && nativePeer_ && seedId_ == nativePeer_->id &&
+            !working && !nativePeer_->armed) {
+            ImGui::TextWrapped(l10n::textChooseLoadoutHint());
+            if (ImGui::Button(l10n::textKeepHostBoat())) {
+                guestSaves_.start(seedRoot_, gamePath_);
+                acceptGuestBoat(false);
+                shareText_ = l10n::textHostLoadoutConfirmed();
             }
         }
     }
-    if (!career) {
-        ImGui::BeginDisabled(working || (guest_ && sharing_));
-        const bool chooseBoat = ImGui::Button(l10n::textImportMyBoatPsc());
-        ImGui::EndDisabled();
-        if (chooseBoat) importBoat(window);
-    }
     if (!nativeBoat_) {
         if (career && guest_ && !sharing_) ImGui::TextWrapped(l10n::textWaitingHostCareer());
-        if (!career) ImGui::TextWrapped(l10n::textSelectBoatFromSh3BaseOr());
+        if (!career) ImGui::TextWrapped("%s",l10n::saveLoadoutHint());
         if (!nativeMessage_.empty()) ImGui::TextWrapped("%s", l10n::display(nativeMessage_).c_str());
         return;
     }

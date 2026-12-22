@@ -29,8 +29,8 @@ target_include_directories(sh3_imgui PUBLIC ${imgui_dir} ${imgui_dir}/backends)
 target_link_libraries(sh3_imgui PUBLIC d3d11 dxgi d3dcompiler dwmapi)
 
 add_executable(sh3_panel WIN32 panel.cpp ui_text.cpp discord_presence.cpp panel_graphics.cpp panel_tabs.cpp panel_images.cpp player_panel.cpp panel_assets.rc
-    live_session.cpp game_exit.cpp live_link.cpp lan_transport.cpp patrol_share.cpp mission_cleanup.cpp player_profile.cpp game_input.cpp career.cpp career_panel.cpp guest_saves.cpp career_renown.cpp career_return.cpp native_patrol.cpp patrol_watch.cpp port_save.cpp armament.cpp lan_score_image.cpp realism.cpp game_overlay.cpp)
-set_target_properties(sh3_panel PROPERTIES OUTPUT_NAME sh3_sync_panel_v30)
+    live_session.cpp game_exit.cpp live_link.cpp lan_transport.cpp patrol_share.cpp mission_cleanup.cpp player_profile.cpp game_input.cpp career.cpp career_panel.cpp career_picker.cpp career_saves.cpp guest_saves.cpp career_renown.cpp career_return.cpp native_patrol.cpp patrol_watch.cpp port_save.cpp armament.cpp lan_score_image.cpp realism.cpp game_overlay.cpp)
+set_target_properties(sh3_panel PROPERTIES OUTPUT_NAME sh3_sync_panel_v31)
 target_compile_definitions(sh3_panel PRIVATE UNICODE _UNICODE)
 target_include_directories(sh3_panel PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 set_property(SOURCE panel_assets.rc APPEND PROPERTY OBJECT_DEPENDS
@@ -74,7 +74,7 @@ if(BUILD_TESTING)
     add_test(NAME sh3_discord_ipc COMMAND sh3_discord_tests)
     set_tests_properties(sh3_discord_ipc PROPERTIES TIMEOUT 40)
 
-    add_executable(sh3_career_tests tests/career_tests.cpp ui_text.cpp career_panel.cpp guest_saves.cpp panel_graphics.cpp panel_images.cpp lan_score_image.cpp
+    add_executable(sh3_career_tests tests/career_tests.cpp ui_text.cpp career_panel.cpp career_picker.cpp career_saves.cpp guest_saves.cpp panel_graphics.cpp panel_images.cpp lan_score_image.cpp
         career.cpp career_renown.cpp career_return.cpp native_patrol.cpp patrol_watch.cpp port_save.cpp armament.cpp realism.cpp
         live_link.cpp live_session.cpp game_exit.cpp lan_transport.cpp patrol_share.cpp mission_cleanup.cpp player_profile.cpp)
     target_include_directories(sh3_career_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -101,5 +101,6 @@ if(BUILD_TESTING)
     set_tests_properties(sh3_stock_lobby sh3_port_lobby sh3_lobby_loadout PROPERTIES TIMEOUT 30)
     set_tests_properties(sh3_stock_lobby sh3_port_lobby sh3_lobby_loadout sh3_room_eight PROPERTIES RUN_SERIAL TRUE)
     add_test(NAME sh3_career_port_cycle COMMAND sh3_career_tests)
+    add_test(NAME sh3_saved_careers COMMAND sh3_career_tests --browser)
     add_test(NAME sh3_career_renown COMMAND sh3_career_tests --renown-debug)
 endif()
