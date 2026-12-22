@@ -110,6 +110,8 @@ private:
     int lanRealism_ = -1;
     sh3::patrol::EquipmentMode equipmentMode_ = sh3::patrol::EquipmentMode::mounts;
     sh3::patrol::Watch watch_;
+    std::unique_ptr<sh3::combat::Watch> combat_;
+    bool combatStarted_ = false;
     std::future<std::unique_ptr<sh3::patrol::HostTrack>> locating_;
     std::unique_ptr<sh3::patrol::HostTrack> track_;
     bool searchStarted_ = false;

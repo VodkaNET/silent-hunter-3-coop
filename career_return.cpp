@@ -129,6 +129,7 @@ Exchange receipt(const Path& logs, bool guest, ReturnPlan& plan) {
     plan.score = parsed->scores->at(plan.slot - 1);
     plan.lost = (parsed->scores->lostBoats & (1u << (plan.slot - 1))) != 0;
     plan.boat = parsed->boat.name;
+    plan.counts = combat::confirmed(logs / "combat.tsv", *parsed, plan.slot);
     return *parsed;
 }
 
@@ -251,6 +252,17 @@ Changes rewards(ReturnPlan& plan, const Config& basic, const Fields& current, co
     p["TonnageSunk"] = to_string(double(tons));
     p["MerchantTonnageSunk"] = to_string(double(score.merchantTonnage));
     p["WarshipTonnageSunk"] = to_string(double(score.warshipTonnage));
+    // The scoreboard already supplies tonnes and renown. A matching local
+    // log contributes only the missing counts, never another monetary award.
+    const auto addCount = [&](const char* patrolKey, const char* totalKey, int count) {
+        if (!count) return;
+        if (order.count(patrolKey)) p[patrolKey] = to_string(count);
+        if (current.count(totalKey))
+            now[totalKey] = to_string(number(current, totalKey) + static_cast<long long>(count));
+    };
+    addCount("ShipsSunkNb", "ShipsSunkNb", plan.counts.merchant + plan.counts.warship);
+    addCount("MerchantShipsSunkNb", "MerchantTotalShipsSunk", plan.counts.merchant);
+    addCount("WarShipsSunkNb", "WarshipsTotalShipsSunk", plan.counts.warship);
     p["NbDaysInBase"] = "0";
     p["ReachGridObjCompleted"] = plan.seconds >= 0 ? "Yes" : "No";
     p["PatrolGridObjCompleted"] = plan.seconds == career::patrolSeconds ? "Yes" : "No";
@@ -376,12 +388,12 @@ void applyReturn(const ReturnPlan& preview) {
     check(preview.receipt == fresh.receipt && preview.slot == fresh.slot && preview.name == fresh.name &&
               preview.index == fresh.index && preview.seconds == fresh.seconds && preview.balance == fresh.balance &&
               preview.nextGrid == fresh.nextGrid && preview.nextDate == fresh.nextDate &&
-              preview.replacement == fresh.replacement,
+              preview.replacement == fresh.replacement && preview.counts == fresh.counts,
           l10n::textDataChangedRefreshPreview());
     share::publishContinuation(fresh.source, fresh.index, fresh.name, fresh.slot != 1, [&](const auto& stage) {
         auto checkPlan = planReturn(fresh.logs, fresh.slot != 1, stage, fresh.game, fresh.lost);
         check(checkPlan.receipt == fresh.receipt && checkPlan.balance == fresh.balance &&
-              checkPlan.slot == fresh.slot && checkPlan.name == fresh.name && checkPlan.seconds == fresh.seconds);
+              checkPlan.slot == fresh.slot && checkPlan.name == fresh.name && checkPlan.seconds == fresh.seconds && checkPlan.counts == fresh.counts);
         checkPlan.crew = checkPlan.medals = 0;
         generate(stage, checkPlan, true);
     });

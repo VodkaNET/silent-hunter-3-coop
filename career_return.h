@@ -1,5 +1,6 @@
 #pragma once
 #include "port_save.h"
+#include "combat_log.h"
 
 namespace sh3::patrol {
 struct ReturnPlan {
@@ -7,6 +8,7 @@ struct ReturnPlan {
     std::string name, grid, start, end, nextDate, nextGrid, boat, replacement;
     int slot = 0, index = 0, seconds = -1;
     Score score;
+    combat::Counts counts;
     bool lost = false;
     int badges = 0, crosses = 0, medals = 0, crew = 0;
     double balance = 0;

@@ -433,6 +433,8 @@ void CareerPanel::update(const sh3::LiveState& live, const std::string& received
     }
     if (nativeState.state != sh3::patrol::State::waiting) readyNotice_ = false;
     if (nativeState.journal != nativeJournal_) {
+        combat_.reset();
+        combatStarted_ = false;
         nativeJournal_ = nativeState.journal;
         departurePid_ = nativePid_;
         lostBoats_ = 0;
@@ -477,6 +479,27 @@ void CareerPanel::update(const sh3::LiveState& live, const std::string& received
                 }
             }
         }
+    }
+    const bool sailing = nativePid_ && nativePid_ == departurePid_ && !nativeJournal_.empty() &&
+                         nativeState.state == sh3::patrol::State::applied && !nativeReturn_;
+    if (sailing && nativeInMission_ && !combatStarted_) {
+        const auto local = guest_ ? nativePeer_ : nativeExchange();
+        if (local && local->orders == Orders::patrol && nativeDate_ >= local->date &&
+            nativeStartup_.appliedFor(*local)) {
+            combatStarted_ = true;
+            try {
+                for (size_t i = 0; i < departureRoster_.size(); ++i) {
+                    if (!departureRoster_[i].self) continue;
+                    combat_ = std::make_unique<sh3::combat::Watch>(gamePath_, cfgPath_, seedRoot_,
+                        nativeJournal_.parent_path(), nativePid_, *local, int(i)+1);
+                    break;
+                }
+            } catch (const std::exception&) { logPatrol("combat_watch_unavailable"); }
+        }
+    }
+    if (combat_) {
+        if (!sailing || nativeDate_.rfind("1900", 0) == 0) combat_->stop();
+        else if (nativeInMission_) combat_->clock(nativeDate_);
     }
     if (nativePid_ == departurePid_) {
         updateWatch(live, nativeState.state);
@@ -1199,6 +1222,21 @@ void CareerPanel::drawNative(HWND window, bool career, const PanelGraphics& grap
         }
     }
     if (career && local && nativeStartup_.appliedFor(*local)) {
+        if (combat_ && ImGui::CollapsingHeader(l10n::combatLog())) {
+            const auto journal = combat_->history();
+            ImGui::Text(l10n::combatSummary(),journal.merchants+journal.warships,
+                        journal.merchantTons+journal.warshipTons,journal.planes);
+            ImGui::TextDisabled("%s",l10n::combatHint());
+            if (!journal.events.empty()) {
+                ImGui::BeginChild("combatEntries",{0,ImGui::GetTextLineHeightWithSpacing()*5},ImGuiChildFlags_Borders);
+                for (auto it=journal.events.rbegin();it!=journal.events.rend();++it) {
+                    const auto amount = it->air ? std::string(l10n::combatPlane()) : std::to_string(it->tons)+" t";
+                    ImGui::TextWrapped("%s  ·  %s  ·  %s  ·  %s",dateText(it->date).c_str(),
+                        it->grid.c_str(),it->label.c_str(),amount.c_str());
+                }
+                ImGui::EndChild();
+            }
+        }
         if (!local->returnDate.empty()) {
             ImGui::Text(l10n::textReturnGmt(), dateText(local->returnDate).c_str());
             if (!guest_ && !local->scores) {
@@ -1655,6 +1693,8 @@ void ReturnPanel::draw(HWND window, bool guest, const std::filesystem::path& log
                                                     : l10n::textReachedPatrolIncomplete());
             ImGui::TextWrapped(l10n::textMerchantTonnageTWarshipsT(), p.score.merchantTonnage,
                                p.score.warshipTonnage);
+            if (p.counts.merchant || p.counts.warship)
+                ImGui::Text(l10n::combatCredit(),p.counts.merchant,p.counts.warship);
             ImGui::TextWrapped(l10n::textRenownBalance(), p.score.renownHundredths / 100., p.balance);
             ImGui::TextWrapped(l10n::textAwardsFollowCoopRulesThresholdsBasic());
             ImGui::TextWrapped(l10n::textNewCaptainAwardsCrew(), p.medals, p.crew);

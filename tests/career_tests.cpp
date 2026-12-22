@@ -72,6 +72,72 @@ private:
     fs::path directory_;
 };
 
+void combatLog(const fs::path& root) {
+    const auto game = root/"test-game";
+    write(game/"data/Menu/en_menu.txt","4180=Ship sunk!|%s|%s, %d tons\n4181=Plane down!|%s|%s\n");
+    write(game/"data/Sea/EnglishNames.cfg","[Names]\nKSQ=Coastal merchant\nCOFlower=Flower\n");
+    write(game/"data/Air/EnglishNames.cfg","[Names]\nTBF=Avenger\n");
+    write(game/"data/Sea/NKSQ/NKSQ.cfg","[Unit]\nClassName=KSQ\nUnitType=102\nDisplacement=1960\n");
+    write(game/"data/Sea/NCO/NCO.cfg","[Unit]\nClassName=COFlower\nUnitType=1\nDisplacement=950\n");
+    const sh3::combat::Catalog catalog(game);
+    const auto file = root/"test.clg";
+    write(file,"[Log Entry 0]\nEntryText=Ship sunk!|Grid AN 43|Coastal merchant, 2042 tons\nDate=19390903\nTime=952\n"
+               "[Log Entry 1]\nEntryText=Ship sunk!|Grid AM 52|Flower, 950 tons\nDate=19390910\nTime=1635\n"
+               "[Log Entry 2]\nEntryText=Plane down!|Grid AM 52|Avenger\nDate=19390910\nTime=1640\n");
+    auto events=catalog.log(file);
+    check(events.size()==3 && events[0].date=="193909030952" && events[0].nominal==1960 &&
+        events[0].tons==2042 && events[1].grid=="AM52" && events[2].air, "Bad combat log");
+    check(catalog.messages("Ship sunk!|%s|%s, %d tons").empty() &&
+          catalog.messages("Ship sunk!|Grid AN 43|Coastal merchant, -10 tons").empty() &&
+          catalog.messages("Ship sunk!|Grid AN 43|Coastal merchant, 2042 to").empty() &&
+          catalog.messages("Ship sunk!|Grid AN 43|Unknown, 2042 tons").empty(), "Invalid event");
+    sh3::combat::History history;
+    for (auto& e:events) history.append(e);
+    check(history.merchantTons==2042 && history.warshipTons==950 && history.planes==1, "Combat totals");
+    patrol::Exchange launch{"123456789ABC",1,"193909011040","AL36",false,false,{}};
+    launch.returnDate="193909101958";
+    launch.scores=patrol::Scoreboard{{2042,950,32125},{0,0,0}};
+    const auto session=root/"observed";
+    write(session/"baseline.clg",read(file).c_str());
+    {
+        sh3::combat::Watch watch(game,session,{},session,GetCurrentProcessId(),launch,1);
+        watch.clock(launch.returnDate);
+        auto waitUntil=[](auto ready){
+            for (int i=0;i<200 && !ready();++i) std::this_thread::sleep_for(25ms);
+            return ready();
+        };
+        check(waitUntil([&]{return read(session/"combat.log").find("file_watch=on")!=std::string::npos;}),
+              "File observer failed to start");
+        std::this_thread::sleep_for(1100ms);
+        check(watch.history().events.empty(),"Counted an old patrol");
+        write(session/"new.clg",read(file).c_str());
+        check(waitUntil([&]{return watch.history().events.size()==3;}),"Missed incremental log");
+        const auto repeated=read(file)+"[Log Entry 3]\nEntryText=Ship sunk!|Grid AM 52|Flower, 950 tons\nDate=19390910\nTime=1645\n";
+        write(session/"Log_0.cfg",repeated.c_str());
+        check(waitUntil([&]{return watch.history().events.size()==4;}) &&
+              watch.history().warshipTons==1900 && watch.history().merchantTons==2042,
+              "Snapshot deduplication dropped a second ship or counted stale entries");
+    }
+    auto final=launch;
+    final.scores->host.warshipTonnage=1900;
+    const auto counts=sh3::combat::confirmed(session/"combat.tsv",final,1);
+    check(counts.merchant==1 && counts.warship==2,"File observations not reconciled");
+    const auto log=root/"combat.tsv";
+    const std::string observed="SH3COMBAT-1 123456789ABC 1 1\n193909030952 live AN43 KSQ 102 2042 1960 Coastal merchant\n"
+                               "193909101635 live AM52 COFlower 1 950 950 Flower\n";
+    write(log,observed.c_str());
+    check(sh3::combat::confirmed(log,launch,1).merchant==1 && !sh3::combat::confirmed(log,launch,2).warship,
+          "Assigned other captain's credit");
+    launch.scores->guest=launch.scores->host;
+    check(!sh3::combat::confirmed(log,launch,1).merchant, "Ambiguous totals");
+    launch.scores->guest={};
+    launch.scores->host.merchantTonnage=1960;
+    check(!sh3::combat::confirmed(log,launch,1).merchant, "Mismatched tonnage");
+    launch.scores->host.merchantTonnage=2042;
+    write(log,(observed+"193909030952 live AN43 KSQ 102 2042 1960 Coastal merchant\n").c_str());
+    check(!sh3::combat::confirmed(log,launch,1).merchant, "Duplicate event accepted");
+}
+
 void cycle(const fs::path& root) {
     const auto source = root / "source" / "123.psc";
     const auto game = root / "game";
@@ -1114,12 +1180,12 @@ struct CareerPanelFixture {
                                    "Medal2=-1\nMedal3=-1\nMedal4=-1\nMedal5=-1\nMedal6=-1\n";
         append(source / "Careers.cfg", medals + "Finished=false\nWarOver=false\nCrtYear=1943\nCrtMonth=5\nCrtDay=5\n"
                                                 "CrtFlotilla=904\nNbFlot=1\nNbPatrolsInFlotilla0=1\nTonnageSunk="
-                                                "90\nMerchantTotalTonnage=0\nWarshipsTotalTonnage=90\n");
+                                                "90\nMerchantTotalTonnage=0\nWarshipsTotalTonnage=90\nShipsSunkNb=1\nMerchantTotalShipsSunk=0\nWarshipsTotalShipsSunk=1\n");
         append(source / "Careers_0.cfg", medals);
         append(source / "Patrols.cfg", "[INIT]\nPatrols=1\n");
         append(source / "Patrols_0.cfg",
                "EndYear=0\nEndMonth=0\nEndDay=0\nEndHour=0\nEndMin=0\nFlotilla=904\n"
-               "TonnageSunk=0\nMerchantTonnageSunk=0\nWarshipTonnageSunk=0\nShipsSunkNb=0\nDeltaRenown=1200\n"
+               "TonnageSunk=0\nMerchantTonnageSunk=0\nWarshipTonnageSunk=0\nShipsSunkNb=0\nWarShipsSunkNb=0\nMerchantShipsSunkNb=0\nDeltaRenown=1200\n"
                "PatrolNumber=0\nNbSaves=0\nReachGridObjCompleted=No\nPatrolGridObjCompleted=No\nCompletedPatrol=No\n"
                "HullIntegrity=100\nAssignQual=No\nNbMedalsFront=2\nNbMedals2ndCross=0\nNbMedals1stCross=0\n"
                "NbMedalsGerman=0\nNbMedalsKnights=0\nNbMedalsUboat=0\n[INIT]\nPatrols=1\n");
@@ -1136,7 +1202,16 @@ struct CareerPanelFixture {
         launch.scores = patrol::Scoreboard{{1000, 0, 5000}, {24394, 950, 32125}};
         launch.scores->lostBoats = 2;
         patrol::recordScores(logs, launch);
+        write(logs/"combat.tsv","SH3COMBAT-1 123456789ABC 1 2\n"
+              "194306050952 file AN43 KSQ 102 2042 1960 Coastal merchant\n"
+              "194306051000 file AF78 KSQ 102 2043 1960 Coastal merchant\n"
+              "194306051015 file AF78 KSQ 102 2045 1960 Coastal merchant\n"
+              "194306051100 file AM52 COFlower 1 950 950 Flower\n"
+              "194306051110 file AM52 OTSF 101 4276 4130 Small tanker\n"
+              "194306051200 file AM52 KSS 102 2335 2325 Small cargo\n"
+              "194306051230 file AM52 OTMS 101 11653 11335 Tanker\n");
         auto plan = patrol::planReturn(logs, true, source, game);
+        check(plan.counts.merchant==6 && plan.counts.warship==1,"Personal counts missing");
         check(plan.lost && plan.replacement == "U-211" && plan.nextGrid == "BF15" && plan.balance == 1521.25 &&
                   plan.badges == 5 && plan.crosses == 1 && plan.medals == 1 && plan.crew == 1,
               "Incorrect projected rewards");
@@ -1149,6 +1224,13 @@ struct CareerPanelFixture {
         check(order.mission.date == "194307311958" && order.boat.name == "U-211" &&
                   order.boat.equipment == slot.boat.equipment && read(copy / ".sh3coop-origin") == plan.name,
               "Guest lost equipment, calendar or identity");
+        check(read(copy / "Patrols.cfg").find("ShipsSunkNb=7") != std::string::npos &&
+                  read(copy / "Patrols.cfg").find("WarShipsSunkNb=1") != std::string::npos &&
+                  read(copy / "Patrols.cfg").find("MerchantShipsSunkNb=6") != std::string::npos &&
+                  read(copy / "Careers.cfg").find("ShipsSunkNb=8") != std::string::npos &&
+                  read(copy / "Careers.cfg").find("MerchantTotalShipsSunk=6") != std::string::npos &&
+                  read(copy / "Careers.cfg").find("WarshipsTotalShipsSunk=2") != std::string::npos,
+              "Ship counts missing");
         check(read(copy / "Careers.cfg").find("TonnageSunk=25434.000000") != std::string::npos &&
                   read(copy / "Careers.cfg").find("Medal0=4") != std::string::npos &&
                   read(copy / "Patrols.cfg").find("PatrolGridObjCompleted=Yes") != std::string::npos &&
@@ -1589,6 +1671,22 @@ int main(int argc, char** argv) {
         if (argc == 2 && std::string_view(argv[1]) == "--lobby") {
             CareerPanelFixture::run(workspace.directory());
             std::cout << "Host and guest lobby preparation passed\n";
+            return 0;
+        }
+        if (argc == 2 && std::string_view(argv[1]) == "--combat") {
+            combatLog(workspace.directory());
+            return 0;
+        }
+        if (argc == 4 && std::string_view(argv[1]) == "--check-combat") {
+            sh3::combat::Catalog catalog(fs::u8path(argv[2]));
+            sh3::combat::History h;
+            for (const auto& event:catalog.log(fs::u8path(argv[3]))) {
+                std::cout << event.date << ' ' << event.grid << ' ' << event.id << ' ' << event.tons
+                          << " nominal=" << event.nominal << '\n';
+                h.append(event);
+            }
+            std::cout << "merchants=" << h.merchants << " tons=" << h.merchantTons
+                      << " warships=" << h.warships << " tons=" << h.warshipTons << " planes=" << h.planes << '\n';
             return 0;
         }
         if (argc == 2 && std::string_view(argv[1]) == "--browser") {
