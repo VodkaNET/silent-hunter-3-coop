@@ -487,6 +487,10 @@ void CareerPanel::update(const sh3::LiveState& live, const std::string& received
         nativeState.state != sh3::patrol::State::applied) {
         installedGuest_.reset();
         nativeNeedsNewRevision_ = nativeMission_.has_value();
+        if (sharing_ && nativeNeedsNewRevision_) {
+            nativeMessage_ = l10n::textRecreateMission();
+            notify(l10n::overlayRecreateMission());
+        }
     }
     if (nativeState.state == sh3::patrol::State::applied &&
         (changed || fleet_.empty() || nativeReturn_ || (nativePeer_ && !nativePeer_->returnDate.empty())))
@@ -505,7 +509,7 @@ void CareerPanel::update(const sh3::LiveState& live, const std::string& received
     nativeState = nativeStartup_.status();
     if (guest_) {
         try {
-            const bool waitingForFiles = sharing_ && (!nativePeer_ || seedId_ != nativePeer_->id ||
+            const bool waitingForFiles = sharing_ && (guestEditing() || !nativePeer_ || seedId_ != nativePeer_->id ||
                 missionRevision_ != nativePeer_->revision);
             const auto pid = (nativeInMission_ && !sharing_) || waitingForFiles || fleet_.empty() ? 0 : nativePid_;
             if (nativeStartup_.followHost(pid, cfgPath_, directory_.parent_path() / "logs", nativePeer_, nativeBoat_, fleet_, localSlot_, departurePacket_)) {
@@ -669,7 +673,7 @@ std::string CareerPanel::outgoing() const {
             if (!sharing_ || frame.empty()) return frame;
             if (guest_ && seedId_ != native->id) return {};
             if (guest_ && !transferError_.empty()) return "F10 " + frame;
-            if (guest_ && guestChoosing_) return "B10 " + native->id;
+            if (guest_ && guestEditing()) return "B10 " + native->id;
             return (guest_ && missionRevision_ == native->revision ? "M10 " : "C10 ") + frame;
         }
         return {};
@@ -781,7 +785,6 @@ void CareerPanel::loadBoat(const std::filesystem::path& source) {
         throw std::runtime_error(l10n::textLoadoutTooLargeShareOverLan());
     }
     auto loadout = sh3::career::readSavedLoadout(source);
-    boatStamp_ = std::filesystem::last_write_time(source);
     nativeBoat_ = std::move(boat);
     nativeLoadout_ = std::move(loadout);
     nativeSource_ = source;
@@ -793,7 +796,8 @@ void CareerPanel::resetShare() {
     sharing_ = false;
     autoAttempted_ = autoWaiting_ = guestChoosing_ = verifiedLobby_ = false;
     lobbyGrid_.clear();
-    lastScannedSave_.clear();
+    guestSaves_ = {};
+    saveError_.clear();
     peerError_ = false;
     seedId_.clear();
     seedRoot_.clear();
@@ -846,6 +850,22 @@ void CareerPanel::prepareMission() {
     nativeMessage_ = sharing_ ? "" : l10n::textMissionInstalledHostSh3LanLobby();
 }
 
+void CareerPanel::acceptGuestBoat(bool changed) {
+    guestChoosing_ = false;
+    saveError_.clear();
+    transferError_.clear();
+    nativeMessage_.clear();
+    if (changed) {
+        missionRevision_ = 0;
+        // Allow the host to withdraw a mission built for the previous loadout.
+        if (nativePeer_ && nativePeer_->installed) {
+            retryAt_ = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            pendingPacket_.clear();
+            transferNotice_.clear();
+        }
+    }
+}
+
 void CareerPanel::updateShare(bool offered) {
     using namespace std::chrono;
     const auto now = steady_clock::now();
@@ -860,6 +880,7 @@ void CareerPanel::updateShare(bool offered) {
         sharing_ = true;
         nativeBoat_.reset();
         nativeSource_.clear();
+        nativeReturn_.reset();
         port_.reset();
         nativeLoadout_ = {};
     }
@@ -881,6 +902,30 @@ void CareerPanel::updateShare(bool offered) {
                 return;
             }
         }
+        // Watch only the installed guest copy. A stale solo clock can remain
+        // visible in the menu, so use the shared launch state to freeze edits.
+        if (!needSeed && !host.armed && host.returnDate.empty() && !nativeReturn_ &&
+            !nativeStartup_.appliedFor(host) && !preparing()) {
+            try {
+                auto update = guestSaves_.poll(seedRoot_, gamePath_, guestChoosing_, now);
+                if (update) {
+                    const bool changed = !nativeBoat_ || !(*nativeBoat_ == update->boat);
+                    nativeBoat_ = std::move(update->boat);
+                    nativeSource_ = std::move(update->source);
+                    nativeLoadout_ = std::move(update->loadout);
+                    port_ = std::move(update->port);
+                    acceptGuestBoat(changed);
+                    shareText_ = l10n::textNewBoatProfileSentHost();
+                    notify(l10n::overlayBoatUpdatedProfileSent());
+                    return;
+                }
+                if (!guestSaves_.pending()) saveError_.clear();
+            } catch (const std::exception& e) {
+                if (saveError_.empty()) notify(l10n::overlayRetrySave());
+                saveError_ = e.what();
+            }
+            if (guestEditing()) return;
+        }
         if (needMission && fleet_.empty()) {
             shareText_ = l10n::textWaitingOtherBoatProfiles();
             return;
@@ -898,17 +943,14 @@ void CareerPanel::updateShare(bool offered) {
                     // An existing local copy can have a different patrol history.
                     // Never infer the guest's choice from the host's index.
                     seedRoot_ = save;
-                    lastScannedSave_ = sh3::share::latestSave(seedRoot_, false);
-                    if (!lastScannedSave_.empty()) lastScannedStamp_ = std::filesystem::last_write_time(lastScannedSave_);
                     nativeBoat_ = host.boat;
                     guestChoosing_ = true;
                 } else {
                     loadBoat(save);
                     seedRoot_ = save.parent_path().parent_path();
-                    lastScannedSave_ = save;
-                    lastScannedStamp_ = boatStamp_;
                     guestChoosing_ = *nativeBoat_ == host.boat;
                 }
+                guestSaves_.start(seedRoot_, gamePath_);
                 seedId_ = host.id;
                 shareText_ = guestChoosing_ ? l10n::textCareerAvailableSelectBoat() :
                                               l10n::textSavedBoatSentHost();
@@ -944,23 +986,6 @@ void CareerPanel::updateShare(bool offered) {
             });
             return;
         }
-        if (host.armed || !host.returnDate.empty() || nativeStartup_.appliedFor(host) || now < scanAt_) return;
-        scanAt_ = now + seconds(1);
-        const auto save = sh3::share::latestSave(seedRoot_, false);
-        if (save.empty()) return;
-        const auto stamp = std::filesystem::last_write_time(save);
-        if ((save != lastScannedSave_ || stamp != lastScannedStamp_) &&
-            std::filesystem::file_time_type::clock::now() - stamp > seconds(1)) {
-            const auto prior = nativeBoat_;
-            loadBoat(save);
-            lastScannedSave_ = save;
-            lastScannedStamp_ = boatStamp_;
-            guestChoosing_ = false;
-            if (!prior || !(*prior == *nativeBoat_)) missionRevision_ = 0;
-            transferError_.clear();
-            shareText_ = l10n::textNewBoatProfileSentHost();
-            notify(l10n::overlayBoatUpdatedProfileSent());
-        }
     } catch (const std::exception& error) {
         transferNotice_.clear();
         transferError_ = error.what();
@@ -973,7 +998,11 @@ void CareerPanel::updateShare(bool offered) {
 void CareerPanel::drawShare() {
     if (!seedRoot_.empty()) ImGui::Text(l10n::textCareer(), seedRoot_.filename().u8string().c_str());
     if (guest_) {
-        if (!transferNotice_.empty()) {
+        if (!saveError_.empty()) {
+            ImGui::TextWrapped("%s %s", l10n::textRetrySave(), l10n::display(saveError_).c_str());
+        } else if (guestSaves_.pending()) {
+            ImGui::TextWrapped("%s", l10n::textWaitingSave());
+        } else if (!transferNotice_.empty()) {
             const auto status = sh3::patrol::scoreCaptainLabel(l10n::display(transferNotice_));
             ImGui::TextUnformatted(status.c_str());
             if (download_.valid()) ImGui::ProgressBar(receivedPercent_.load() / 100.f);
@@ -1110,11 +1139,8 @@ void CareerPanel::choosePort(sh3::patrol::PortSave slot, bool career) {
     const auto source = slot.root / (slot.after ? "Careers.cfg" : "Careers_0.cfg");
     const auto loadout = slot.after ? sh3::career::SavedLoadout{} : sh3::career::readSavedLoadout(slot.patrolFolder());
     if (career && guest_) {
-        lastScannedSave_ = sh3::share::latestSave(seedRoot_, false);
-        if (!lastScannedSave_.empty()) lastScannedStamp_ = std::filesystem::last_write_time(lastScannedSave_);
-        if (!nativeBoat_ || !(*nativeBoat_ == slot.boat)) missionRevision_ = 0;
-        guestChoosing_ = false;
-        transferError_.clear();
+        guestSaves_.start(seedRoot_, gamePath_);
+        acceptGuestBoat(!nativeBoat_ || !(*nativeBoat_ == slot.boat));
         shareText_ = l10n::textPortLoadoutSentHost();
     }
     nativeLoadout_ = loadout;
@@ -1200,7 +1226,8 @@ void CareerPanel::drawNative(HWND window, bool career, const PanelGraphics& grap
             if (guestChoosing_) {
                 ImGui::TextWrapped(l10n::textChooseLoadoutHint());
                 if (ImGui::Button(l10n::textKeepHostBoat())) {
-                    guestChoosing_ = false;
+                    guestSaves_.start(seedRoot_, gamePath_);
+                    acceptGuestBoat(false);
                     shareText_ = l10n::textHostLoadoutConfirmed();
                 }
                 ImGui::SameLine();
@@ -1211,16 +1238,11 @@ void CareerPanel::drawNative(HWND window, bool career, const PanelGraphics& grap
                     if (!std::filesystem::equivalent(save.parent_path().parent_path(), seedRoot_) ||
                         !std::filesystem::is_regular_file(std::filesystem::path(save).replace_extension(".sav")))
                         throw std::runtime_error(l10n::textSelectPscWithMatchingSavFrom());
-                    const auto latest = sh3::share::latestSave(seedRoot_);
-                    const auto stamp = std::filesystem::last_write_time(latest);
                     const auto prior = *nativeBoat_;
                     loadBoat(save);
-                    lastScannedSave_ = latest;
-                    lastScannedStamp_ = stamp;
-                    if (!(prior == *nativeBoat_)) missionRevision_ = 0;
-                    guestChoosing_ = false;
+                    guestSaves_.start(seedRoot_, gamePath_);
+                    acceptGuestBoat(!(prior == *nativeBoat_));
                     shareText_ = l10n::textSelectedBoatSentHost();
-                    transferError_.clear();
                 }
             }
         }
@@ -1814,7 +1836,8 @@ void ReturnPanel::draw(HWND window, bool guest, const std::filesystem::path& log
         if (refresh) {
             selected_.clear();
             fs::file_time_type latest = fs::file_time_type::min();
-            for (const auto& dir : {logs, logs.parent_path().parent_path() / "v27" / "logs",
+            for (const auto& dir : {logs, logs.parent_path().parent_path() / "v28" / "logs",
+                                    logs.parent_path().parent_path() / "v27" / "logs",
                                     logs.parent_path().parent_path() / "v26" / "logs"}) {
                 if (!fs::is_directory(dir)) continue;
                 for (const auto& child : fs::directory_iterator(dir)) {

@@ -23,7 +23,7 @@ Select **EN** at the top of either panel to follow this guide in English. The pa
 <h2 align="center">First patrol</h2>
 
 1. **Host** — Open **Career → Sail together → From SH3 base** and select a **Before mission** (In Base before mission) save. This sends a copy of the career to every guest.
-2. **Guests** — Equip your boat in your copy of the career, save in SH3, then select your own save under **From SH3 base**.
+2. **Guests** — Equip your boat in the shared career and return to the main menu. When SH3 saves, the guest panel automatically sends your boat profile to the host. If SH3 skips the save, use **From SH3 base** or **Keep the host’s boat**.
 3. **Host** — Check the roster, click **Create and send mission**, and wait for installation to finish on every PC. Select the new `Coop_…` mission in **Multiplayer → LAN**.
 4. **Everyone** — Guests join the LAN lobby in the order shown in **Room**. Once the host sees **All panels ready**, select your assigned boat class. Guests click **Ready** and the host starts the patrol.
 
@@ -45,8 +45,8 @@ Install **Visual Studio 2022** with **Desktop development with C++**, the x86 to
 ```powershell
 cmake -S . -B build -G "Visual Studio 17 2022" -A Win32 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
 cmake --build build --config Release --target sh3_panel
-Copy-Item .\build\Release\sh3_sync_panel_v28.exe .\build\Release\SH3-LAN-Host.exe
-Copy-Item .\build\Release\sh3_sync_panel_v28.exe .\build\Release\SH3-LAN-Guest.exe
+Copy-Item .\build\Release\sh3_sync_panel_v29.exe .\build\Release\SH3-LAN-Host.exe
+Copy-Item .\build\Release\sh3_sync_panel_v29.exe .\build\Release\SH3-LAN-Guest.exe
 ```
 
 The two executables in `build\Release` use their filenames to select the host and guest roles. Keep those names when sharing them.

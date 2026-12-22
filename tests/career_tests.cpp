@@ -1247,8 +1247,32 @@ struct CareerPanelFixture {
         check(host.fleet_.empty() && !host.nativePeer_, "Seed was used as the guest's choice");
         if (port) {
             check(sh3::share::latestSave(guest.seedRoot_, false).empty(), "Unexpected sea save");
-            portFiles(guest.seedRoot_, true);
-            guest.choosePort(patrol::portDeparture(guest.seedRoot_, guest.gamePath_, 1), true);
+            // The installed host seed is not the guest's choice. Simulate SH3
+            // truncating the port file and then saving a customized tower.
+            const auto directory = guest.seedRoot_;
+            const auto gear = directory / "Careers_0.cfg";
+            auto& watch = guest.guestSaves_;
+            watch.start(directory, guest.gamePath_);
+            const auto now = patrol::GuestSaveWatch::Clock::now() - 15s;
+            check(!watch.poll(directory, guest.gamePath_, true, now) && !watch.pending(),
+                  "Installation triggered automatic acceptance");
+            write(gear, "[CAREER 001]\nZ01=8\n");
+            check(!watch.poll(directory, guest.gamePath_, true, now + 1s) && watch.pending(), "Missing debounce");
+            rejects([&]{ watch.poll(directory, guest.gamePath_, true, now + 3s); }, "Incomplete port save accepted");
+            check(guest.outgoing() == "B10 " + host.nativeMission_->id, "Unfinished profile leaked to host");
+            portFiles(directory, true);
+            check(!watch.poll(directory, guest.gamePath_, true, now + 5s), "Resumed save bypassed debounce");
+            {
+                std::ofstream writer(gear, std::ios::app);
+                check(writer.good(), "Cannot simulate SH3 writer");
+                rejects([&]{ watch.poll(directory, guest.gamePath_, true, now + 7s); }, "Open writer ignored");
+                check(watch.pending(), "Active writer released guest readiness");
+            }
+            // Let the regular update loop recover without restarting the watcher.
+            wait([&]{return guest.port_.has_value() && host.fleet_.size() == 2;}, "Menu save was not sent automatically");
+            check(!guest.guestChoosing_ && guest.port_->index == 1 && !guest.port_->after &&
+                  guest.nativeBoat_->equipment[0] == "data/objects/Turm7c_4_hd", "Wrong automatic slot or tower");
+            check(host.nativeBoat_->equipment[14] == "FuMO30", "Guest replaced host equipment");
             int index = -1;
             const auto existing = sh3::share::installCareer(sh3::share::packCareer(host.seedRoot_, 1),
                 guest.cfgPath_, *host.nativeExchange(), guest.gamePath_, &index);
@@ -1281,6 +1305,28 @@ struct CareerPanelFixture {
                        guest.nativeExchange()->realism == host.lanRealism_;}, "Realism not echoed");
         host.prepareMission();
         wait([&]{return host.peerInstalled_;}, "Mission not installed");
+        if (port) {
+            // A second edit to the current post-patrol record supersedes the
+            // installed mission. The host retains its own orders and boat.
+            const auto rev = host.nativeMission_->revision;
+            const auto current = guest.seedRoot_ / "Careers.cfg";
+            auto changed = read(current);
+            changed.replace(changed.find("RadarUpg=-1"), 11, "RadarUpg=1276");
+            write(current, changed.c_str());
+            wait([&]{return !host.installedGuest_ && host.fleet_.size() == 2;}, "Old mission not withdrawn");
+            check(guest.port_ && guest.port_->after && guest.missionRevision_ == 0 &&
+                  host.fleet_[1].equipment[14] == "FuMO30" && host.nativeMission_->grid == "BD39",
+                  "Post-patrol edit lost or changed host orders");
+            portFiles(guest.seedRoot_, false);
+            wait([&]{return guest.port_ && !guest.port_->after && host.fleet_.size() == 2;}, "Repeated save lost");
+            portFiles(guest.seedRoot_, true);
+            wait([&]{return host.fleet_.size() == 2 && host.fleet_[1].equipment[14] == "FuMO61";},
+                 "Last edit did not reach host");
+            host.prepareMission();
+            wait([&]{return host.peerInstalled_;}, "Updated mission not installed");
+            check(host.nativeMission_->revision == rev + 1 && guest.missionRevision_ == rev + 1,
+                  "New loadout reused obsolete mission");
+        }
         const auto name = career::missionName(*host.nativeMission_);
         const auto map = read(host.gamePath_ / "data/MultiMissions/English" / name / (name + ".mis"));
         check(map.find("[Objective 1]") != map.npos && map.find("ZoneName=Coop_BD39") != map.npos &&

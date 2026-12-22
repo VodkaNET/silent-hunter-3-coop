@@ -8,7 +8,7 @@
 #include "live_session.h"
 #include "native_patrol.h"
 #include "patrol_watch.h"
-#include "port_save.h"
+#include "guest_saves.h"
 #include "patrol_share.h"
 #include "lan_score_image.h"
 #include "player_profile.h"
@@ -117,8 +117,11 @@ private:
     int missionRevision_ = 0, transferRevision_ = 0;
     sh3::share::Progress receivedPercent_{0};
     std::future<std::string> download_;
-    std::chrono::steady_clock::time_point retryAt_{}, scanAt_{};
-    std::filesystem::file_time_type boatStamp_{};
+    std::chrono::steady_clock::time_point retryAt_{};
+    sh3::patrol::GuestSaveWatch guestSaves_;
+    std::string saveError_;
+    void acceptGuestBoat(bool changed);
+    bool guestEditing() const { return guestChoosing_ || guestSaves_.pending() || !saveError_.empty(); }
     std::string pendingPacket_, departurePacket_;
     std::wstring transferNotice_;
     bool german_ = false;
@@ -169,8 +172,6 @@ private:
     bool guestChoosing_ = false, verifiedLobby_ = false;
     std::string lobbyGrid_;
     std::chrono::steady_clock::time_point nextMapRead_{};
-    std::filesystem::path lastScannedSave_;
-    std::filesystem::file_time_type lastScannedStamp_{};
     std::string captainLabel(size_t slot) const;
     unsigned lostBoats_ = 0;
     std::optional<sh3::patrol::Exchange> nativePeer_, nativeReturn_;
