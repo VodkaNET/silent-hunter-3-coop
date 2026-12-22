@@ -1,3 +1,4 @@
+#include "ui_text.h"
 #include "port_config.h"
 #include "armament.h"
 
@@ -29,13 +30,13 @@ std::string equipment(const Config& catalog, const Fields& gear, const std::stri
             if (number(group, "Sub" + v) == type) return field(group, "Name" + v);
         }
     }
-    throw std::runtime_error("В Basic.cfg нет соответствия для " + key + "=" + std::to_string(id));
+    throw std::runtime_error(l10n::textNoMatchBasicCfg() + key + "=" + std::to_string(id));
 }
 
 Boat resolve(const Config& catalog, const Fields& gear, const Fields& patrol, bool after) {
     const auto& hull = after ? gear : patrol;
     const int type = number(hull, "SubType"), version = number(hull, "SubVersion");
-    if (type < 0 || version < 0) throw std::runtime_error("Не указан класс лодки.");
+    if (type < 0 || version < 0) throw std::runtime_error(l10n::textBoatClassMissing());
     const auto& model = field(catalog.at("SUBMARINE" + std::to_string(type)), "Name" + std::to_string(version));
     Boat b{field(patrol, "SubName"), "SSType" + model.substr(0, model.find('/')), {}};
     auto& e = b.equipment;
@@ -59,7 +60,7 @@ Boat resolve(const Config& catalog, const Fields& gear, const Fields& patrol, bo
     e[17] = equipment(catalog, gear, "ALB", "SPECIAL0", type);
     e[18] = equipment(catalog, gear, "TAR", "SPECIAL1", type);
     const auto payload = encode({"123456789ABC", 1, {}, {}, false, false, b});
-    if (payload.empty() || payload.size() > 640) throw std::runtime_error("Оснащение несовместимо с LAN.");
+    if (payload.empty() || payload.size() > 640) throw std::runtime_error(l10n::textLoadoutIncompatibleWithLan());
     return b;
 }
 
@@ -139,9 +140,9 @@ ArmamentPlan armamentPlan(const Path& game, const Boat& local) {
 }
 
 std::vector<PortSave> portSaves(const Path& root, const Path& game) {
-    if (game.empty()) throw std::runtime_error("Сначала запусти SH3.");
+    if (game.empty()) throw std::runtime_error(l10n::textStartSh3First());
     const auto catalog = parse(game / "data/Cfg/Basic.cfg");
-    if (catalog.empty()) throw std::runtime_error("Запусти SH3 для чтения data/Cfg/Basic.cfg.");
+    if (catalog.empty()) throw std::runtime_error(l10n::textStartSh3ReadDataCfgBasic());
     const auto careers = parse(root / "Careers_0.cfg"), orders = parse(root / "Patrols_0.cfg");
     const auto current = parse(root / "Careers.cfg"), past = parse(root / "Patrols.cfg");
     std::vector<PortSave> slots;
@@ -169,7 +170,7 @@ std::vector<PortSave> portSaves(const Path& root, const Path& game) {
                 m.heading = number<double>(gear, "DeparturePointHeading");
             }
         } catch (const std::out_of_range&) {
-            slot.error = "Нет раздела в карьере или Basic.cfg";
+            slot.error = l10n::textMissingCareerOrBasicCfgSection();
         } catch (const std::exception& e) { slot.error = e.what(); }
         slots.push_back(std::move(slot));
     };
@@ -194,9 +195,9 @@ PortSave portDeparture(const Path& root, const Path& game, int index) {
         if (!slot.error.empty()) throw std::runtime_error(slot.error);
         auto m = slot.mission;
         m.id = "123456789ABC";
-        if (!career::validManifest(m)) throw std::runtime_error("Нет действительного приказа или точки выхода. Выбери .psc.");
+        if (!career::validManifest(m)) throw std::runtime_error(l10n::textNoValidOrdersOrDeparturePoint());
         return slot;
     }
-    throw std::runtime_error("Нет портового сохранения перед этим походом.");
+    throw std::runtime_error(l10n::textNoPortSaveBeforeThisPatrol());
 }
 } // namespace sh3::patrol

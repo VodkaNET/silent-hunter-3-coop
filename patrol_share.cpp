@@ -1,5 +1,6 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include "ui_text.h"
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include "patrol_share.h"
@@ -18,13 +19,13 @@ namespace fs = std::filesystem;
 constexpr size_t limit = 64 * 1024 * 1024;
 constexpr size_t itemLimit = 16 * 1024 * 1024;
 
-void require(bool ok, const char* message = "Пакет SH3 повреждён или имеет неподдерживаемый формат.") {
+void require(bool ok, const char* message = l10n::textDamagedOrUnsupportedSh3Package()) {
     if (!ok) throw std::runtime_error(message);
 }
 
 void put(std::string& out, std::string_view item) {
     require(item.size() <= itemLimit && out.size() + 4 + item.size() <= limit,
-            "Слишком большая карьера. Лимит 64 МБ на копию и 16 МБ на файл.");
+            l10n::textCareerTooLargeLimit64Mb());
     const auto length = htonl(static_cast<u_long>(item.size()));
     out.append(reinterpret_cast<const char*>(&length), 4);
     out.append(item);
@@ -97,7 +98,7 @@ void regular(const Path& file, bool directory) {
     const auto attributes = GetFileAttributesW(file.c_str());
     require(attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
             !!(attributes & FILE_ATTRIBUTE_DIRECTORY) == directory,
-            "Проверь папки SH3 и доступ к локальным файлам. Ссылки не поддерживаются.");
+            l10n::textCheckSh3FoldersLocalFileAccess());
 }
 
 std::string read(const Path& file) {
@@ -108,16 +109,16 @@ std::string read(const Path& file) {
     std::string data(static_cast<size_t>(size), '\0');
     std::ifstream input(file, std::ios::binary);
     require(input.read(data.data(), data.size()) && input.peek() == EOF && !input.bad() &&
-            fs::last_write_time(file) == stamp, "Файл изменился или занят. Дождись завершения сохранения в SH3.");
+            fs::last_write_time(file) == stamp, l10n::textFileChangedOrBusyWaitSh3());
     return data;
 }
 
 void writeNew(const Path& path, std::string_view bytes) {
     const auto file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-    require(file != INVALID_HANDLE_VALUE, "Не удалось создать файл SH3. Проверь доступ к папке.");
+    require(file != INVALID_HANDLE_VALUE, l10n::textNotCreateSh3FileCheckFolder());
     DWORD count = 0;
     const bool written = WriteFile(file, bytes.data(), static_cast<DWORD>(bytes.size()), &count, nullptr) != FALSE;
-    require(CloseHandle(file) && written && count == bytes.size(), "Ошибка записи файла SH3.");
+    require(CloseHandle(file) && written && count == bytes.size(), l10n::textNotWriteSh3File());
 }
 
 // New directories only. An interrupted or rejected transfer cannot replace a live save.
@@ -135,7 +136,7 @@ public:
     }
     void publish(const Path& destination) {
         require(MoveFileExW(path.c_str(), destination.c_str(), MOVEFILE_WRITE_THROUGH) != FALSE,
-                "Не удалось установить папку SH3. Проверь имя и права записи.");
+                l10n::textNotInstallSh3FolderCheckIts());
         published = true;
     }
     const Path path;
@@ -167,7 +168,7 @@ std::string packCareer(const Path& source, int portIndex) {
     } else {
         require(numeric(source.parent_path().filename().wstring()) && saveFile(source.filename()) &&
                 !_wcsicmp(source.extension().c_str(), L".psc"),
-                "Выбери .psc из папки Careers / имя карьеры / номер похода.");
+                l10n::textSelectPscFromCareersCareerName());
         regular(source.parent_path(), true);
         regular(source, false);
         regular(Path(source).replace_extension(".sav"), false);
@@ -177,7 +178,7 @@ std::string packCareer(const Path& source, int portIndex) {
     put(packet, port ? "port:" + std::to_string(portIndex) : source.lexically_relative(root).generic_u8string());
     std::map<Path, fs::file_time_type> stamps;
     const auto add = [&](const Path& path) {
-        require(stamps.size() < 2048, "В карьере больше 2048 файлов.");
+        require(stamps.size() < 2048, l10n::textCareerContainsOver2048Files());
         regular(path, false);
         stamps.emplace(path, fs::last_write_time(path));
         put(packet, path.lexically_relative(root).generic_u8string());
@@ -194,7 +195,7 @@ std::string packCareer(const Path& source, int portIndex) {
         }
     }
     for (const auto& [file, stamp] : stamps)
-        require(fs::last_write_time(file) == stamp, "Игра обновила карьеру. Выбери сохранение ещё раз.");
+        require(fs::last_write_time(file) == stamp, l10n::textSh3UpdatedCareerSelectSaveAgain());
     return packet;
 }
 
@@ -202,7 +203,7 @@ void publishContinuation(const Path& source, int index, const std::string& name,
                          const std::function<void(const Path&)>& prepare) {
     require(safeName(fs::u8path(name).wstring()));
     const auto parent = source.parent_path(), destination = parent / fs::u8path(name);
-    require(!fs::exists(destination), "Продолжение уже существует. Повторное начисление отменено.");
+    require(!fs::exists(destination), l10n::textContinuationAlreadyExistsDuplicateRewardsBlocked());
     const auto snapshot = packCareer(source, index);
     std::string_view packet(snapshot);
     take(packet); // folder
@@ -215,7 +216,7 @@ void publishContinuation(const Path& source, int index, const std::string& name,
     }
     prepare(stage.path);
     if (guest) writeNew(stage.path / ".sh3coop-origin", name);
-    require(snapshot == packCareer(source, index), "Карьера изменилась во время переноса.");
+    require(snapshot == packCareer(source, index), l10n::textCareerChangedDuringTransfer());
     stage.publish(destination);
 }
 
@@ -235,7 +236,7 @@ Path latestSave(const Path& root, bool required) {
             }
         }
     }
-    require(!required || !result.empty(), "В копии нет сохранения лодки. Выйди из порта и сохрани игру.");
+    require(!required || !result.empty(), l10n::textNoBoatSaveThisCopyLeave());
     return result;
 }
 
@@ -266,7 +267,7 @@ Path installCareer(std::string_view packet, const Path& cfg, const patrol::Excha
     if (fs::exists(destination)) {
         regular(destination, true);
         require(fs::is_regular_file(destination / marker) && read(destination / marker) == name.u8string(),
-                "Уже есть своя карьера с таким именем. Она сохранена. Хосту нужно выбрать другое имя.");
+                l10n::textLocalCareerWithThisNamePreserved());
         if (port) return destination;
         const auto save = latestSave(destination, !portIndex);
         return save.empty() ? destination : save;
@@ -283,7 +284,7 @@ Path installCareer(std::string_view packet, const Path& cfg, const patrol::Excha
     if (port) {
         const auto slot = patrol::portDeparture(stage.path, game, *portIndex);
         require(slot.mission.grid == offer.grid && slot.mission.date == offer.date && slot.boat == offer.boat,
-                "Проверь сохранение и соответствие Basic.cfg у обоих игроков.");
+                l10n::textCheckSaveMakeSureBasicCfg());
         writeNew(stage.path / marker, name.u8string());
         stage.publish(destination);
         return destination;
@@ -292,7 +293,7 @@ Path installCareer(std::string_view packet, const Path& cfg, const patrol::Excha
     const auto saved = stage.path / source;
     const auto m = career::importSave(saved, offer.id).next;
     require(m.grid == offer.grid && m.date == offer.date && patrol::readBoat(saved) == offer.boat,
-            "Копия не совпадает с объявленной лодкой хоста.");
+            l10n::textCopyDoesNotMatchHostAdvertised());
     writeNew(stage.path / marker, name.u8string());
     // The chosen departure must win over any older snapshots in the same folder.
     const auto now = fs::file_time_type::clock::now();
@@ -337,7 +338,7 @@ Scenario parseScenario(std::string_view packet, const patrol::Exchange& offer, c
     const auto profiles = patrol::missionProfiles(boats, offer.equipmentMode);
     for (size_t i = 0; i < profiles.size(); ++i)
         require(data.find(unit(static_cast<int>(i + 1), profiles[i])) != data.npos,
-                "Миссия не совпадает с составом лодок.");
+                l10n::textMissionDoesNotMatchBoatRoster());
     require(offer.orders == career::Orders::patrol);
     const auto area = career::station(offer.grid);
     constexpr std::string_view key = "\r\nObjName=";
@@ -349,11 +350,11 @@ Scenario parseScenario(std::string_view packet, const patrol::Exchange& offer, c
             title.find(offer.grid) != title.npos);
     const auto tail = career::reachSection(*area, title, offer.grid);
     require(data.size() > tail.size() && data.substr(data.size()-tail.size()) == tail,
-            "Зона приказа не совпала с заданием хоста.");
+            l10n::textObjectiveAreaDiffersFromHostOrders());
     require(packet.empty() && data.find('\0') == data.npos &&
             data.rfind("\r\n[Mission]\r\nTitle=" + name + "\r\nMissionType=1\r\n", 0) == 0 &&
             data.find("\r\nCfgDate=" + offer.date.substr(0, 8) + "\r\n") != data.npos &&
-            std::count(data.begin(), data.end(), '[') == static_cast<int>(boats.size() + 3), "Миссия не совпадает с лодками и датой похода.");
+            std::count(data.begin(), data.end(), '[') == static_cast<int>(boats.size() + 3), l10n::textMissionDoesNotMatchBoatsPatrol());
     return {name, language, data};
 }
 } // namespace
@@ -404,7 +405,7 @@ void installMission(std::string_view packet, const Path& game, const patrol::Exc
     const auto filename = name + ".mis";
     if (fs::exists(destination)) {
         regular(destination, true);
-        require(read(destination / filename) == data, "В SH3 уже есть другая миссия с таким именем.");
+        require(read(destination / filename) == data, l10n::textAnotherSh3MissionAlreadyUsesThis());
         return;
     }
     Staging stage(root);
@@ -424,7 +425,7 @@ struct Winsock {
 
 struct Socket {
     explicit Socket(SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)) : handle(s) {
-        require(handle != INVALID_SOCKET, "Не удалось открыть TCP для обмена SH3.");
+        require(handle != INVALID_SOCKET, l10n::textNotOpenTcpSh3Transfers());
     }
     Socket(const Socket&) = delete;
     ~Socket() { closesocket(handle); }
@@ -448,7 +449,7 @@ bool readable(SOCKET s) {
 void sendAll(SOCKET s, std::string_view bytes, const std::atomic<bool>* stop = nullptr) {
     while (!bytes.empty()) {
         const auto n = send(s, bytes.data(), static_cast<int>(std::min<size_t>(bytes.size(), 65536)), 0);
-        require(n > 0 && (!stop || !*stop), "Соединение SH3 прервано.");
+        require(n > 0 && (!stop || !*stop), l10n::textSh3ConnectionInterrupted());
         bytes.remove_prefix(n);
     }
 }
@@ -458,7 +459,7 @@ std::string receive(SOCKET s, size_t size, Progress* progress = nullptr) {
     auto deadline = GetTickCount64() + (progress ? 120000 : 6000);
     for (size_t pos = 0; pos < size;) {
         const auto n = recv(s, result.data() + pos, static_cast<int>(size - pos), 0);
-        require(n > 0 && GetTickCount64() < deadline, "Передача SH3 прервана. Повторяю подключение.");
+        require(n > 0 && GetTickCount64() < deadline, l10n::textSh3TransferInterruptedReconnecting());
         pos += n;
         if (progress) *progress = static_cast<int>(100.0 * pos / size);
     }
@@ -496,7 +497,7 @@ struct Publisher::Server {
         require(room.host() && !setsockopt(listener.handle, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
                 reinterpret_cast<const char*>(&exclusive), sizeof(exclusive)) &&
                 !bind(listener.handle, reinterpret_cast<sockaddr*>(&address), sizeof(address)) &&
-                !listen(listener.handle, 8), "Не удалось открыть TCP-порт комнаты SH3. Проверь вторую панель хоста.");
+                !listen(listener.handle, 8), l10n::textNotOpenRoomTcpPortCheck());
         thread = std::thread([this] {
             std::vector<std::future<void>> transfers;
             while (!stop) {
@@ -574,7 +575,7 @@ std::string fetch(const LanSettings& room, const std::string& id, int revision, 
         timeval timeout{3, 0};
         require(WSAGetLastError() == WSAEWOULDBLOCK &&
                 select(0, nullptr, &writable, &failed, &timeout) == 1 && FD_ISSET(client.handle, &writable),
-                "Нет связи с хостом по TCP. Проверь доступ к порту комнаты 36312.");
+                l10n::textHostUnreachableOverTcpCheckAccess());
     }
     mode = 0;
     require(!ioctlsocket(client.handle, FIONBIO, &mode));

@@ -1,5 +1,6 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include "ui_text.h"
 #include <windows.h>
 #include "player_profile.h"
 #include "lan_transport.h"
@@ -19,7 +20,7 @@ static_assert((maximum + chunk - 1) / chunk == 14);
 std::string encode(const PlayerProfile& player) {
     if (!validNickname(player.name) || player.avatar > Avatar::custom ||
         player.rgba.size() != (player.avatar == Avatar::custom ? avatarBytes : 0)) {
-        throw std::runtime_error("Проверь никнейм и аватар.");
+        throw std::runtime_error(l10n::textCheckNicknameAvatar());
     }
     return std::string{static_cast<char>(player.avatar), static_cast<char>(player.name.size())} +
            player.name + player.rgba;
@@ -70,13 +71,13 @@ void savePlayer(const std::filesystem::path& path, const PlayerProfile& player) 
     const auto content = encode(player);
     const auto tmp = path.wstring() + L"." + std::to_wstring(GetCurrentProcessId()) + L".tmp";
     const auto file = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) throw std::runtime_error("Нет доступа к папке профиля рядом с EXE.");
+    if (file == INVALID_HANDLE_VALUE) throw std::runtime_error(l10n::textCannotAccessProfileFolderBesideExecutable());
     DWORD size = 0;
     const auto ok = WriteFile(file, content.data(), static_cast<DWORD>(content.size()), &size, nullptr);
     if (!CloseHandle(file) || !ok || size != content.size() ||
         !MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
         DeleteFileW(tmp.c_str());
-        throw std::runtime_error("Не удалось сохранить профиль рядом с EXE.");
+        throw std::runtime_error(l10n::textNotSaveProfileBesideExecutable());
     }
 }
 

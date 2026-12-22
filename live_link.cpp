@@ -1,5 +1,6 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include "ui_text.h"
 #include "live_link.h"
 
 #include <sstream>
@@ -34,7 +35,7 @@ HANDLE lockRole(const std::filesystem::path& path) {
     const HANDLE lock = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
                                     FILE_ATTRIBUTE_NORMAL, nullptr);
     if (lock == INVALID_HANDLE_VALUE) {
-        throw std::runtime_error("Could not lock this role in the shared folder. Check access and close duplicate panels.");
+        throw std::runtime_error(l10n::textNotLockThisRoleSharedFolder());
     }
     return lock;
 }
@@ -83,7 +84,7 @@ LiveLink::LiveLink(const LanSettings& settings, MapCommand mapCommand, Foregroun
     : role_(settings.host() ? LinkRole::host : LinkRole::guest), mapCommand_(mapCommand),
       foregroundCheck_(foregroundCheck), lan_(std::in_place, settings) {
     if (BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(&own_.sender), sizeof(own_.sender),
-                        BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0 || !own_.sender) throw std::runtime_error("LAN session ID");
+                        BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0 || !own_.sender) throw std::runtime_error(l10n::textLanSessionId());
     order_.push_back(own_.sender);
 }
 
@@ -315,7 +316,7 @@ void LiveLink::updateRoster() {
     if (!view_.connected) {
         view_.player.reset();
         view_.roster.push_back({own_.sender, true, 0, localProfile_, {}});
-        if (!host && now < fullUntil_) view_.message = L"Комната заполнена · 8 / 8";
+        if (!host && now < fullUntil_) view_.message = l10n::overlayRoomFull88();
         return;
     }
     view_.player = peers_.front().profiles.remote();
@@ -438,15 +439,15 @@ void LiveLink::reset(LiveSession& session, const char* eventName) {
         const auto& scale = session.state().scale;
         const bool reached = appliedDuringTrial_ || (requested && scale && scale->appliedScale == target);
         const auto scaleLabel = L"×" + std::to_wstring(target);
-        view_.lastTrial = reached ? L"Последний замер: эта игра применила " + scaleLabel + L"." :
-                          L"Последний замер: игра не подтвердила " + scaleLabel + L".";
+        view_.lastTrial = reached ? l10n::overlayLastScaleApplied() + scaleLabel + L"." :
+                          l10n::overlayLastScaleUnconfirmed() + scaleLabel + L".";
         const std::string_view reason(eventName);
         if (reason == "sync_clock_stalled" || reason == "sync_clock_missing") {
-            view_.lastTrial = L"Запрошено ×1. Игровые часы не обновлялись секунду.";
+            view_.lastTrial = l10n::overlayRequested1GameClockStalledOne();
         } else if (reason == "sync_map_input_timeout") {
-            view_.lastTrial = L"F5 не отправлен. Верните фокус игре и повторите.";
+            view_.lastTrial = l10n::overlayF5NotSentFocusSh3Try();
         } else if (reason == "sync_map_limit_timeout") {
-            view_.lastTrial = L"Штатный предел в этой игре не разрешил " + scaleLabel + L".";
+            view_.lastTrial = l10n::overlaySh3SpeedLimitBlocked() + scaleLabel + L".";
         }
         session.recordEvent(eventName, "start_utc_ms=" + std::to_string(start) + " target=" + std::to_string(target));
     }
@@ -501,7 +502,7 @@ void LiveLink::begin(LiveSession& session, int scale) {
     const bool needMap = highScale(scale) && !highScale(base);
     if (!needMap && !session.scaleAllowed(scale)) {
         session.recordEvent("sync_step_limited", "target=" + std::to_string(scale));
-        view_.lastTrial = L"Штатный предел в этой игре не разрешил ×" + std::to_wstring(scale) + L".";
+        view_.lastTrial = l10n::overlayScaleLimit() + std::to_wstring(scale) + L".";
         return;
     }
     previousRun_ = own_.phase == running ? std::optional<Frame>(own_) : std::nullopt;
@@ -554,7 +555,7 @@ void LiveLink::step(LiveSession& session, int direction, bool fromHud) {
     session.recordEvent(fromHud ? "game_hud_step" : "game_key_step", "target=" + std::to_string(scale));
     if (scale > current && !highScale(scale) && !session.scaleAllowed(scale)) {
         session.recordEvent("sync_step_limited", "target=" + std::to_string(scale));
-        view_.lastTrial = L"Штатный предел в этой игре не разрешил ×" + std::to_wstring(scale) + L".";
+        view_.lastTrial = l10n::overlayScaleLimit() + std::to_wstring(scale) + L".";
         return;
     }
     if (own_.phase >= preparingMap && own_.phase < running) {
@@ -819,32 +820,32 @@ void LiveLink::updateView(const LiveState& local, const std::optional<Frame>& pe
                      peer && peer->phase == ready && !writeFailed_;
     const bool guest = role_ == LinkRole::guest;
     if (writeFailed_) {
-        view_.message = lan_ ? L"Не удаётся отправить состояние по LAN." : L"Общая папка недоступна для записи.";
+        view_.message = lan_ ? l10n::overlayNotSendStatusOverLan() : l10n::overlayCannotWriteSharedFolder();
     } else if (mapStopPending_) {
-        view_.message = L"Карта: все игры переходят к ×1.";
+        view_.message = l10n::overlayMapAllPlayersReturning1();
     } else if (view_.mapReadyToEdit) {
-        view_.message = L"Карта: ×1. Повторите действие.";
+        view_.message = l10n::overlayMap1RepeatAction();
     } else if (queuedScale_) {
-        view_.message = L"Выбрано ×" + std::to_wstring(queuedScale_) + L". Ожидание конца ввода.";
+        view_.message = l10n::overlaySelectedScale() + std::to_wstring(queuedScale_) + l10n::overlayWaitingInputFinish();
     } else if (own_.phase == running) {
-        view_.message = peer && peer->phase == running ? L"Все панели отправили ×" + std::to_wstring(own_.target) + L"." :
-                        L"Ожидание запуска остальных игроков…";
+        view_.message = peer && peer->phase == running ? l10n::overlayAllPanelsRequested() + std::to_wstring(own_.target) + L"." :
+                        l10n::overlayWaitingOtherPlayersStart();
     } else if (own_.phase == preparingMap || own_.phase == mapReady) {
-        view_.message = mapKeySent_ == Clock::time_point{} ? L"Для перехода на карту держите SH3 в фокусе." :
-                        L"Ожидание штатного разрешения ×" + std::to_wstring(own_.target) + L" у всех игр.";
+        view_.message = mapKeySent_ == Clock::time_point{} ? l10n::overlayKeepSh3FocusSwitchMap() :
+                        l10n::overlayWaitingSh3Allow() + std::to_wstring(own_.target) + l10n::overlayAllPcsSuffix();
     } else if (view_.inProgress) {
-        view_.message = L"Согласование общего старта…";
+        view_.message = l10n::overlaySynchronizingStart();
     } else if (!peer) {
         if (lan_) {
-            view_.message = guest ? L"Ожидание ответа по LAN. Сверь IPv4 и код." : L"Ожидание гостя по LAN…";
+            view_.message = guest ? l10n::overlayWaitingLanResponseCheckIpv4Address() : l10n::overlayWaitingLanGuest();
         } else {
-            view_.message = guest ? L"Ожидание панели хоста…" : L"Ожидание панели гостя…";
+            view_.message = guest ? l10n::overlayWaitingHostPanel() : l10n::overlayWaitingGuestPanel();
         }
     } else if (!local.canEnable || peer->phase != ready) {
-        view_.message = guest ? L"Все игры должны быть в миссии на ×1." :
-                        L"Ожидание ×1 во всех играх.";
+        view_.message = guest ? l10n::overlayAllPlayersMustBeMissionAt() :
+                        l10n::overlayWaitingAllPlayersReach1();
     } else {
-        view_.message = guest ? L"Готово. Управление у хоста." : L"Все игры готовы к синхронному запуску.";
+        view_.message = guest ? l10n::overlayReadyHostControlsTime() : l10n::overlayAllPlayersReadySynchronizedStart();
     }
 }
 

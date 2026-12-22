@@ -1,5 +1,6 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include "ui_text.h"
 #include "player_panel.h"
 #include "panel_tabs.h"
 #include "game_overlay.h"
@@ -13,7 +14,6 @@ namespace {
 using sh3::Avatar;
 constexpr ImVec4 accent{.42f, .81f, .77f, 1};
 constexpr ImVec4 muted{.62f, .71f, .76f, 1};
-constexpr const char* labels[]{"Лодка", "Капитан", "Торпеда", "Волк", "Кабан", "Акула"};
 
 void drawBadge(ImDrawList& d, Avatar avatar, ImVec2 origin, float size, ImTextureID custom = {}) {
     const float s = size / 50;
@@ -187,13 +187,13 @@ bool PlayerPanel::drawProfile(HWND window, const PanelGraphics& graphics, float 
     const float ratio = label > width ? width / label : 1.f;
     draw.AddText(ImGui::GetFont(), ImGui::GetFontSize()*ratio,
                  {pos.x+(width-label*ratio)*.5f, pos.y+56*scale}, ImGui::GetColorU32(ImGuiCol_Text), name);
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s · Изменить профиль", name);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip(l10n::textEditProfile(), name);
     if (edit) {
         draft_ = local_;
         draftImage_ = localImage_;
         std::snprintf(name_.data(), name_.size(), "%s", local_.name.c_str());
         error_.clear();
-        ImGui::OpenPopup("Профиль игрока");
+        ImGui::OpenPopup(l10n::textPlayerProfile());
     }
     return editor(window, graphics, scale);
 }
@@ -202,7 +202,7 @@ void PlayerPanel::drawRoster(const PanelGraphics& graphics, float scale, bool co
                              const sh3::Roster& roster) {
     ImGui::BeginChild("players", {0,0}, ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
     const auto count = connected ? roster.size() : size_t{1};
-    ImGui::TextColored(accent, "Игроки  ·  %u / 8", static_cast<unsigned>(count));
+    ImGui::TextColored(accent, l10n::textPlayers8(), static_cast<unsigned>(count));
     for (size_t i = 0; i < count; ++i) {
         const bool self = !connected || roster[i].self;
         const bool guest = connected ? i != 0 : guest_;
@@ -221,7 +221,7 @@ void PlayerPanel::drawRoster(const PanelGraphics& graphics, float scale, bool co
         ImGui::SameLine();
         ImGui::BeginGroup();
         ImGui::SetCursorPosY(ImGui::GetCursorPosY()+4*scale);
-        const auto* name = player ? player->name.c_str() : "Получение профиля…";
+        const auto* name = player ? player->name.c_str() : l10n::textReceivingProfile();
         const float space = ImGui::GetContentRegionAvail().x;
         const float width = ImGui::CalcTextSize(name).x;
         if (width > space && space > 0) {
@@ -229,26 +229,27 @@ void PlayerPanel::drawRoster(const PanelGraphics& graphics, float scale, bool co
                 ImGui::GetCursorScreenPos(), ImGui::GetColorU32(ImGuiCol_Text), name);
             ImGui::Dummy({space, ImGui::GetTextLineHeight()});
         } else ImGui::TextUnformatted(name);
-        ImGui::TextColored(self ? muted : accent, "%u · %s%s", static_cast<unsigned>(i + 1), guest ? "Гость" : "Хост", self ? "  ·  вы" : "  ·  в сети");
+        ImGui::TextColored(self ? muted : accent, "%u · %s%s", static_cast<unsigned>(i + 1), guest ? l10n::textGuest() : l10n::textHost(), self ? l10n::textSelfSuffix() : l10n::textOnlineSuffix());
         ImGui::EndGroup();
     }
-    if (!connected) ImGui::TextDisabled("%s", guest_ ? "Ожидание хоста…" : "Ожидание гостя…");
+    if (!connected) ImGui::TextDisabled("%s", guest_ ? l10n::textWaitingHost() : l10n::textWaitingGuest());
     ImGui::EndChild();
 }
 
 bool PlayerPanel::editor(HWND window, const PanelGraphics& graphics, float scale) {
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, {.5f,.5f});
     ImGui::SetNextWindowSize({478*scale,0});
-    if (!ImGui::BeginPopupModal("Профиль игрока", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return false;
+    if (!ImGui::BeginPopupModal(l10n::textPlayerProfile(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return false;
     bool saved = false;
-    ImGui::TextColored(accent, "Никнейм");
+    ImGui::TextColored(accent, l10n::textNickname());
     ImGui::SameLine();
-    ImGui::TextDisabled("до 14 символов");
+    ImGui::TextDisabled(l10n::textUp14Characters());
     ImGui::SetNextItemWidth(-1);
     if (ImGui::InputText("##name", name_.data(), name_.size(), ImGuiInputTextFlags_CallbackEdit, limitName))
         error_.clear();
     ImGui::Spacing();
-    ImGui::TextColored(accent, "Аватар");
+    ImGui::TextColored(accent, l10n::textAvatar());
+    const char* labels[]{l10n::textBoatLabel(), l10n::textCaptain(), l10n::textTorpedo(), l10n::textWolf(), l10n::textBoar(), l10n::textShark()};
     for (int i = 0; i < IM_ARRAYSIZE(labels); ++i) {
         if (i) ImGui::SameLine(0, 9*scale);
         ImGui::PushID(i);
@@ -271,12 +272,12 @@ bool PlayerPanel::editor(HWND window, const PanelGraphics& graphics, float scale
     }
     ImGui::Spacing();
     try {
-        if (ImGui::Button("Выбрать файл…")) {
+        if (ImGui::Button(l10n::textChooseFile())) {
             auto pixels = pickAvatar(window);
             if (!pixels.empty()) {
                 PanelImage image;
                 if (!image.upload(graphics, pixels, sh3::avatarSize, sh3::avatarSize))
-                    throw std::runtime_error("Не удалось создать аватар.");
+                    throw std::runtime_error(l10n::textNotCreateAvatar());
                 draftImage_ = std::move(image);
                 draft_.rgba = std::move(pixels);
                 draft_.avatar = Avatar::custom;
@@ -297,11 +298,11 @@ bool PlayerPanel::editor(HWND window, const PanelGraphics& graphics, float scale
 
     ImGui::Separator();
     const bool valid = sh3::validNickname(name_.data());
-    if (!error_.empty()) ImGui::TextWrapped("%s", error_.c_str());
-    else if (!valid) ImGui::TextWrapped("Используй кириллицу или латиницу без пробелов по краям.");
-    else ImGui::TextDisabled("Имя и аватар видны участникам комнаты.");
+    if (!error_.empty()) ImGui::TextWrapped("%s", l10n::display(error_).c_str());
+    else if (!valid) ImGui::TextWrapped(l10n::textUseCyrillicOrLatinLettersWith());
+    else ImGui::TextDisabled(l10n::textNameAvatarAreVisibleEveryoneRoom());
     ImGui::BeginDisabled(!valid);
-    const bool apply = ImGui::Button("Сохранить", {146*scale,0});
+    const bool apply = ImGui::Button(l10n::textSave(), {146*scale,0});
     ImGui::EndDisabled();
     if (apply) {
         try {
@@ -318,7 +319,7 @@ bool PlayerPanel::editor(HWND window, const PanelGraphics& graphics, float scale
         } catch (const std::exception& e) { error_ = e.what(); }
     }
     ImGui::SameLine();
-    if (ImGui::Button("Отмена")) ImGui::CloseCurrentPopup();
+    if (ImGui::Button(l10n::textCancelEdit())) ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
     return saved;
 }

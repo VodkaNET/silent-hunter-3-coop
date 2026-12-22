@@ -1,5 +1,6 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include "ui_text.h"
 #include "game_overlay.h"
 #include "panel_assets.h"
 #include "panel_graphics.h"
@@ -69,7 +70,7 @@ void GameOverlay::update(HWND game, OverlayContent content) {
     const int dpi = static_cast<int>(GetDpiForWindow(game));
     const auto px = [dpi](int value) { return MulDiv(value, dpi, 96); };
     const int margin = px(15);
-    const int width = std::min<int>(area.right - 2 * margin, px(content.score ? 664 : 366));
+    const int width = std::min<int>(area.right - 2 * margin, px(content.score ? 664 : 418));
     const int height = px(content.score ? 144 + 36 * content.count : 88);
     if (width < px(200) || area.bottom < height + margin) {
         ShowWindow(window_, SW_HIDE);
@@ -130,9 +131,9 @@ void GameOverlay::paint(HDC dc) const {
     FillRect(dc, &divider, brush);
     text(dc, content_.caption.c_str(), {px(12), px(59), bounds.right - px(12), px(83)}, white);
     if (content_.score) {
-        const auto headings = content_.patrol ? std::array{L"Игрок", L"Всего, т", L"", L"Торг., т", L"Воен., т", L"Заслуги"} :
-            std::array{L"Игрок", L"Тоннаж", L"Всего", L"Торговые", L"Боевые", L"Прочие"};
-        const auto fractions = content_.patrol ? std::array{0, 39, 54, 54, 69, 84, 100} : std::array{0, 39, 53, 62, 76, 88, 100};
+        const auto headings = content_.patrol ? std::array{l10n::overlayPlayer(), l10n::overlayTotalT(), L"", l10n::overlayMerchT(), l10n::overlayWarT(), l10n::overlayRenown()} :
+            std::array{l10n::overlayPlayer(), l10n::overlayTonnage(), l10n::overlayTotal(), l10n::overlayMerchants(), l10n::overlayWarships(), l10n::overlayOther()};
+        const auto fractions = content_.patrol ? std::array{0, 39, 54, 54, 69, 84, 100} : std::array{0, 37, 51, 60, 75, 89, 100};
         const int contentWidth = bounds.right - 2 * px(12);
         constexpr int rowStart = 105, rowHeight = 36, avatarSide = 28;
         const int ruleY = rowStart + content_.count*rowHeight + 3;

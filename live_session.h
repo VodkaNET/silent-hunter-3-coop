@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ui_text.h"
 #include "time_control.h"
 
 #include <chrono>
@@ -19,7 +20,7 @@ struct LiveState {
     int target = 1;
     std::optional<ScaleFields> scale;
     std::string missionTime;
-    std::wstring message = L"Запусти SH3 и открой миссию.";
+    std::wstring message = l10n::overlayStartSh3OpenMission();
     std::filesystem::path journal;
 };
 

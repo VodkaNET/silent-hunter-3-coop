@@ -1,5 +1,6 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include "ui_text.h"
 #include "career_panel.h"
 #include "game_overlay.h"
 #include "lan_transport.h"
@@ -33,14 +34,14 @@ std::filesystem::path selectFile(HWND owner, FileMode mode, const std::filesyste
     dialog.lStructSize = sizeof(dialog);
     dialog.hwndOwner = owner;
     switch (mode) {
-    case FileMode::careerSave: dialog.lpstrFilter = L"Сохранение карьеры (*.psc)\0*.psc\0"; break;
+    case FileMode::careerSave: dialog.lpstrFilter = l10n::overlayCareerSaveFilter(); break;
     case FileMode::game: dialog.lpstrFilter = L"Silent Hunter III (sh3.exe)\0sh3.exe\0"; break;
-    case FileMode::patrol: dialog.lpstrFilter = L"Журнал карьеры (Patrols_0.cfg)\0Patrols_0.cfg\0"; break;
-    case FileMode::results: dialog.lpstrFilter = L"Итоги похода (results.state)\0results.state\0"; break;
-    case FileMode::scoreImage: dialog.lpstrFilter = L"Снимок экрана (*.png;*.jpg;*.jpeg;*.bmp)\0*.png;*.jpg;*.jpeg;*.bmp\0"; break;
+    case FileMode::patrol: dialog.lpstrFilter = l10n::overlayCareerLogFilter(); break;
+    case FileMode::results: dialog.lpstrFilter = l10n::overlayResultsFilter(); break;
+    case FileMode::scoreImage: dialog.lpstrFilter = l10n::overlayScreenshotFilter(); break;
     case FileMode::openArchive:
     case FileMode::saveArchive:
-        dialog.lpstrFilter = L"Кампания CO-OP (*.state)\0*.state\0";
+        dialog.lpstrFilter = l10n::overlayCampaignFilter();
         dialog.lpstrDefExt = L"state";
         break;
     }
@@ -51,7 +52,7 @@ std::filesystem::path selectFile(HWND owner, FileMode mode, const std::filesyste
     const bool saving = mode == FileMode::saveArchive;
     dialog.Flags |= saving ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST;
     if (saving ? GetSaveFileNameW(&dialog) : GetOpenFileNameW(&dialog)) return file;
-    if (CommDlgExtendedError()) throw std::runtime_error("Не удалось открыть окно выбора файла.");
+    if (CommDlgExtendedError()) throw std::runtime_error(l10n::textNotOpenFilePicker());
     return {};
 }
 
@@ -118,38 +119,38 @@ std::optional<int> renownValue(std::string_view text) {
 }
 
 void showTotals(const char* role, const Totals& totals) {
-    ImGui::Text("%s  ·  %lld т  ·  %s заслуг", role, static_cast<long long>(totals.tonnage),
+    ImGui::Text(l10n::textTonnageAndRenown(), role, static_cast<long long>(totals.tonnage),
                 renownText(totals.renownTenths).c_str());
 }
 
 void beginSetup() {
     ImGui::SetNextWindowSize({580, 640}, ImGuiCond_Appearing);
-    ImGui::OpenPopup("Кампания CO-OP");
+    ImGui::OpenPopup(l10n::textCoopCampaign());
 }
 
 void realismOptions(int& mask, const std::filesystem::path& file) {
     constexpr int normal = (1 << 0) | (1 << 2) | (1 << 5) | (1 << 9) | (1 << 10);
     bool shared = mask >= 0;
-    if (ImGui::Checkbox("Общие настройки реализма", &shared)) {
+    if (ImGui::Checkbox(l10n::textShareRealismSettings(), &shared)) {
         mask = shared ? sh3::realism::read(file).value_or(-1) : -1;
         if (shared && mask < 0) ImGui::OpenPopup("realismReadError");
     }
     bool failed = false;
-    if (mask >= 0 && ImGui::TreeNode("Настроить реализм")) {
-        if (ImGui::SmallButton("Прочитать текущие настройки SH3")) {
+    if (mask >= 0 && ImGui::TreeNode(l10n::textConfigureRealism())) {
+        if (ImGui::SmallButton(l10n::textLoadCurrentSh3Settings())) {
             if (const auto current = sh3::realism::read(file)) mask = *current;
             else failed = true;
         }
         ImGui::SameLine();
-        if (ImGui::SmallButton("Все включены")) mask = (1 << sh3::realism::options.size()) - 1;
+        if (ImGui::SmallButton(l10n::textEnableAll())) mask = (1 << sh3::realism::options.size()) - 1;
         ImGui::SameLine();
-        if (ImGui::SmallButton("Обычные")) mask = normal;
+        if (ImGui::SmallButton(l10n::textDefault())) mask = normal;
         if (ImGui::BeginTable("realism", 2, ImGuiTableFlags_SizingStretchSame)) {
             for (size_t i = 0; i < sh3::realism::options.size(); ++i) {
                 ImGui::TableNextColumn();
                 const auto bit = 1 << i;
                 bool checked = (mask & bit) != 0;
-                if (ImGui::Checkbox(sh3::realism::options[i].label, &checked)) mask ^= bit;
+                if (ImGui::Checkbox(sh3::realism::options[i].label(), &checked)) mask ^= bit;
             }
             ImGui::EndTable();
         }
@@ -157,8 +158,8 @@ void realismOptions(int& mask, const std::filesystem::path& file) {
     }
     if (failed) ImGui::OpenPopup("realismReadError");
     if (ImGui::BeginPopup("realismReadError")) {
-        ImGui::TextUnformatted("Не удалось прочитать все 17 параметров [Current] в GameplaySettings.cfg.");
-        ImGui::TextUnformatted("Сохрани настройки реализма в SH3 и повтори попытку.");
+        ImGui::TextUnformatted(l10n::textNotReadAll17CurrentOptions());
+        ImGui::TextUnformatted(l10n::textSaveRealismSettingsSh3TryAgain());
         ImGui::EndPopup();
     }
 }
@@ -169,20 +170,20 @@ void CareerPanel::ReportFields::draw(const char* role) {
     ImGui::PushID(role);
     ImGui::TextUnformatted(role);
     ImGui::SetNextItemWidth(95);
-    ImGui::InputInt("Тоннаж", &tonnage, 0);
+    ImGui::InputInt(l10n::textTonnage(), &tonnage, 0);
     ImGui::SameLine();
     ImGui::SetNextItemWidth(95);
-    ImGui::InputTextWithHint("Заслуги", "0,0", renown.data(), renown.size());
-    ImGui::Checkbox("Указать число судов по типам", &hasCounts);
+    ImGui::InputTextWithHint(l10n::textRenown(), "0,0", renown.data(), renown.size());
+    ImGui::Checkbox(l10n::textEnterShipCountsByType(), &hasCounts);
     if (hasCounts) {
         ImGui::SetNextItemWidth(65);
-        ImGui::InputInt("Торговые", &counts.merchant, 0);
+        ImGui::InputInt(l10n::textMerchants(), &counts.merchant, 0);
         ImGui::SameLine();
         ImGui::SetNextItemWidth(65);
-        ImGui::InputInt("Боевые", &counts.warship, 0);
+        ImGui::InputInt(l10n::textWarships(), &counts.warship, 0);
         ImGui::SameLine();
         ImGui::SetNextItemWidth(65);
-        ImGui::InputInt("Прочие", &counts.other, 0);
+        ImGui::InputInt(l10n::textOther(), &counts.other, 0);
     }
     ImGui::PopID();
 }
@@ -232,7 +233,7 @@ void CareerPanel::resetReports() {
 std::string CareerPanel::captainLabel(size_t i) const {
     const auto& roster = !nativeReturn_ && !scoreImage_ ? roomRoster_ : departureRoster_;
     const auto name = i < roster.size() && roster[i].profile ? roster[i].profile->name :
-                      !i ? hostName_ : i == 1 ? guestName_ : "Гость";
+                      !i ? hostName_ : i == 1 ? guestName_ : l10n::textGuest();
     return std::to_string(i + 1) + " · " + name;
 }
 
@@ -321,7 +322,7 @@ void CareerPanel::updateLobby() {
     if (!match && autoWaiting_ && state == sh3::patrol::State::waiting) {
         nativeStartup_.cancel();
         autoAttempted_ = autoWaiting_ = false;
-        nativeMessage_ = "Выбор миссии изменился. Ожидаю подготовленный поход в LAN.";
+        nativeMessage_ = l10n::textMissionChangedWaitingPreparedLanPatrol();
     }
     if (!match || autoAttempted_ || !sharing_ || !peerInstalled_ || peerError_ || fleet_.empty() ||
         !nativePeer_ || !sh3::patrol::samePatrol(*local, *nativePeer_) || !local->returnDate.empty() ||
@@ -330,7 +331,7 @@ void CareerPanel::updateLobby() {
         armHost(*local, true);
     } catch (const std::exception& error) {
         nativeMessage_ = error.what();
-        notify(L"Проверь подготовку лодок в панели");
+        notify(l10n::overlayCheckBoatSetupPanel());
     }
 }
 
@@ -339,14 +340,14 @@ using sh3::career::Orders;
 std::wstring progressText(const sh3::patrol::Exchange& offer) {
     const auto& p = offer.progress;
     const std::wstring name(offer.grid.begin(), offer.grid.end());
-    if (p.seconds == sh3::career::patrolSeconds) return name + L" · Обе задачи выполнены";
+    if (p.seconds == sh3::career::patrolSeconds) return name + l10n::overlayBothObjectivesComplete();
     const bool finished = !offer.returnDate.empty();
-    if (p.seconds < 0) return name + (finished ? L" · Квадрат не достигнут" :
-        p.located ? L" · Выйти в квадрат · 0 / 24 ч" : L" · Жду позицию хоста · 0 / 24 ч");
+    if (p.seconds < 0) return name + (finished ? l10n::overlayGridNotReached() :
+        p.located ? l10n::overlayReachGrid024H() : l10n::overlayWaitingHostPosition024H());
     wchar_t line[120]{};
-    swprintf_s(line, L"%s · Вход засчитан · %02d:%02d:%02d / 24 ч · %s", name.c_str(),
+    swprintf_s(line, l10n::overlayPatrolTimer(), name.c_str(),
         p.seconds/3600, p.seconds/60%60, p.seconds%60,
-        finished ? L"Не завершён" : !p.located ? L"нет позиции" : p.inside ? L"в зоне" : L"пауза");
+        finished ? l10n::overlayIncomplete() : !p.located ? l10n::overlayNoPosition() : p.inside ? l10n::overlayGrid() : l10n::overlayPaused());
     return line;
 }
 }
@@ -393,8 +394,8 @@ void CareerPanel::updateWatch(const sh3::LiveState& live, sh3::patrol::State sta
         // Only the host measures position. Mirror milestones once per patrol.
         const auto seconds = nativePeer_->progress.seconds;
         if (seconds > watch_.progress.seconds) {
-            if (seconds == sh3::career::patrolSeconds) notify(L"Патруль выполнен · 24 часа");
-            else if (watch_.progress.seconds < 0) notify(L"Квадрат достигнут · начало патруля");
+            if (seconds == sh3::career::patrolSeconds) notify(l10n::overlayPatrolComplete24Hours());
+            else if (watch_.progress.seconds < 0) notify(l10n::overlayGridReachedPatrolStarted());
             watch_.progress = nativePeer_->progress;
         }
         return;
@@ -445,9 +446,9 @@ void CareerPanel::updateWatch(const sh3::LiveState& live, sh3::patrol::State sta
                   " sources=" + std::to_string(track_->count()) +
                   " inside=" + std::to_string(p.inside) + " seconds=" + std::to_string(p.seconds));
     }
-    if (event == sh3::patrol::StationEvent::completed) notify(L"Патруль выполнен · 24 часа");
-    else if (event == sh3::patrol::StationEvent::entered) notify(L"Вход в район · идёт отсчёт");
-    else if (event == sh3::patrol::StationEvent::exited) notify(L"Выход из района · отсчёт приостановлен");
+    if (event == sh3::patrol::StationEvent::completed) notify(l10n::overlayPatrolComplete24Hours());
+    else if (event == sh3::patrol::StationEvent::entered) notify(l10n::overlayEnteredGridTimerRunning());
+    else if (event == sh3::patrol::StationEvent::exited) notify(l10n::overlayLeftGridTimerPaused());
 }
 
 void CareerPanel::update(const sh3::LiveState& live, const std::string& received, const sh3::Roster& room) {
@@ -498,7 +499,7 @@ void CareerPanel::update(const sh3::LiveState& live, const std::string& received
                   !nativePeer_ ? "cancel missing_peer" : "cancel mission_not_armed");
         nativeStartup_.cancel();
         nativeState = nativeStartup_.status();
-        nativeMessage_ = "Подготовка профилей остановлена. Хост может запустить её снова.";
+        nativeMessage_ = l10n::textProfileSetupStoppedHostCanRestart();
     }
     updateLobby();
     nativeState = nativeStartup_.status();
@@ -732,13 +733,13 @@ void CareerPanel::selectNativeMode(bool career) {
     if (career) {
         const auto id = sh3::newRoomCode();
         if (port_) {
-            if (port_->after) throw std::runtime_error("Для приказа выбери запись до похода.");
+            if (port_->after) throw std::runtime_error(l10n::textSelectPreMissionSaveLoadOrders());
             nativeMission_ = port_->mission;
             nativeMission_->id = id;
         } else nativeMission_ = sh3::career::importSave(nativeSource_, id).next;
         if (!sh3::career::station(nativeMission_->grid))
-            throw std::runtime_error("Неизвестный квадрат патрулирования " + nativeMission_->grid +
-                                     ". Проверь приказ в сохранении хоста.");
+            throw std::runtime_error(l10n::textUnknownPatrolGrid() + nativeMission_->grid +
+                                     l10n::textCheckOrdersHostSave());
     } else {
         nativeMission_.reset();
         multiplayerId_ = sh3::newRoomCode();
@@ -761,14 +762,14 @@ void CareerPanel::importBoat(HWND window, bool share) {
     if (share) {
         const auto folder = source.parent_path().parent_path();
         if (cfgPath_.empty() || !std::filesystem::equivalent(folder.parent_path(), cfgPath_ / "Careers"))
-            throw std::runtime_error("Выбери сохранение из Документы / SH3 / data / cfg / Careers.");
+            throw std::runtime_error(l10n::textSelectSaveFromDocumentsSh3Data());
         sh3::career::importSave(source, "123456789ABC");
     }
     loadBoat(source);
     if (share) startSharing();
     else {
         if (!guest_) selectNativeMode(false);
-        nativeMessage_ = "Профиль лодки импортирован.";
+        nativeMessage_ = l10n::textBoatProfileImported();
     }
 }
 
@@ -777,7 +778,7 @@ void CareerPanel::loadBoat(const std::filesystem::path& source) {
     const sh3::patrol::Exchange sample{"123456789ABC", 1, "193909011040", "AL36", false, false, boat};
     const auto payload = sh3::patrol::encode(sample);
     if (payload.empty() || payload.size() > 640) {
-        throw std::runtime_error("Комплектация лодки слишком велика для обмена по LAN.");
+        throw std::runtime_error(l10n::textLoadoutTooLargeShareOverLan());
     }
     auto loadout = sh3::career::readSavedLoadout(source);
     boatStamp_ = std::filesystem::last_write_time(source);
@@ -842,7 +843,7 @@ void CareerPanel::prepareMission() {
     nativeMission_ = std::move(prepared);
     nativeNeedsNewRevision_ = false;
     installedGuest_ = nativePeer_->boat;
-    nativeMessage_ = sharing_ ? "" : "Миссия установлена. Создай её в штатном LAN-лобби.";
+    nativeMessage_ = sharing_ ? "" : l10n::textMissionInstalledHostSh3LanLobby();
 }
 
 void CareerPanel::updateShare(bool offered) {
@@ -876,12 +877,12 @@ void CareerPanel::updateShare(bool offered) {
             pendingPacket_ = download_.get();
             if (transferId_ != host.id || transferRevision_ != revision) pendingPacket_.clear();
             else {
-                transferNotice_ = revision ? L"Установка миссии…" : L"Установка карьеры…";
+                transferNotice_ = revision ? l10n::overlayInstallingMission() : l10n::overlayInstallingCareer();
                 return;
             }
         }
         if (needMission && fleet_.empty()) {
-            shareText_ = "Жду профили остальных лодок.";
+            shareText_ = l10n::textWaitingOtherBoatProfiles();
             return;
         }
         if (!pendingPacket_.empty()) {
@@ -909,34 +910,34 @@ void CareerPanel::updateShare(bool offered) {
                     guestChoosing_ = *nativeBoat_ == host.boat;
                 }
                 seedId_ = host.id;
-                shareText_ = guestChoosing_ ? "Карьера доступна. Выбери свою лодку." :
-                                              "Твоя сохранённая лодка отправлена хосту.";
-                notify(L"Карьера доступна · " + seedRoot_.filename().wstring());
+                shareText_ = guestChoosing_ ? l10n::textCareerAvailableSelectBoat() :
+                                              l10n::textSavedBoatSentHost();
+                notify(l10n::overlayCareerAvailable() + seedRoot_.filename().wstring());
             } else if (needMission && nativeBoat_) {
                 sh3::share::installMission(packet, gamePath_, host, *nativeBoat_, fleet_);
                 verifiedLobby_ = false;
                 lobbyGrid_.clear();
                 departurePacket_ = std::move(packet);
                 missionRevision_ = revision;
-                shareText_ = "Миссия установлена. Войди в LAN-лобби SH3.";
-                notify(L"Миссия установлена · открой LAN");
+                shareText_ = l10n::textMissionInstalledJoinSh3LanLobby();
+                notify(l10n::overlayMissionInstalledOpenLan());
             }
             transferError_.clear();
             return;
         }
         if (now < retryAt_) return;
         if ((needMission || needSeed) && gamePath_.empty()) {
-            shareText_ = "Запусти SH3 для проверки комплектации и установки миссии.";
+            shareText_ = l10n::textStartSh3CheckLoadoutInstallMission();
             return;
         }
         if (needSeed && (cfgPath_.empty() || !std::filesystem::is_directory(cfgPath_))) {
-            shareText_ = "Запусти SH3 один раз, чтобы игра создала папку документов.";
+            shareText_ = l10n::textStartSh3OnceCreateItsDocuments();
             return;
         }
         if (needSeed || needMission) {
             transferId_ = host.id;
             transferRevision_ = revision;
-            transferNotice_ = revision ? L"Получение миссии…" : L"Загрузка карьеры…";
+            transferNotice_ = revision ? l10n::overlayReceivingMission() : l10n::overlayLoadingCareer();
             receivedPercent_ = 0;
             download_ = std::async(std::launch::async, [room = room_, id = host.id, revision, this] {
                 return sh3::share::fetch(room, id, revision, receivedPercent_);
@@ -957,37 +958,37 @@ void CareerPanel::updateShare(bool offered) {
             guestChoosing_ = false;
             if (!prior || !(*prior == *nativeBoat_)) missionRevision_ = 0;
             transferError_.clear();
-            shareText_ = "Новый профиль лодки отправлен хосту.";
-            notify(L"Лодка обновлена · профиль отправлен");
+            shareText_ = l10n::textNewBoatProfileSentHost();
+            notify(l10n::overlayBoatUpdatedProfileSent());
         }
     } catch (const std::exception& error) {
         transferNotice_.clear();
         transferError_ = error.what();
         // Retrying a conflicting local save would re-download the entire archive indefinitely.
         retryAt_ = installing && needSeed ? steady_clock::time_point::max() : now + seconds(6);
-        notify(L"Ошибка обмена · см. «Карьера»");
+        notify(l10n::overlayTransferFailedSeeCareer());
     }
 }
 
 void CareerPanel::drawShare() {
-    if (!seedRoot_.empty()) ImGui::Text("Карьера · %s", seedRoot_.filename().u8string().c_str());
+    if (!seedRoot_.empty()) ImGui::Text(l10n::textCareer(), seedRoot_.filename().u8string().c_str());
     if (guest_) {
         if (!transferNotice_.empty()) {
-            const auto status = sh3::patrol::scoreCaptainLabel(transferNotice_);
+            const auto status = sh3::patrol::scoreCaptainLabel(l10n::display(transferNotice_));
             ImGui::TextUnformatted(status.c_str());
             if (download_.valid()) ImGui::ProgressBar(receivedPercent_.load() / 100.f);
-        } else if (!shareText_.empty()) ImGui::TextWrapped("%s", shareText_.c_str());
-        if (!transferError_.empty()) ImGui::TextWrapped("%s", transferError_.c_str());
+        } else if (!shareText_.empty()) ImGui::TextWrapped("%s", l10n::display(shareText_).c_str());
+        if (!transferError_.empty()) ImGui::TextWrapped("%s", l10n::display(transferError_).c_str());
     } else {
         const auto local = nativeExchange();
         for (size_t i = 1; local && i < roomRoster_.size(); ++i) {
             if (roomRoster_[i].career == "B10 " + local->id)
-                ImGui::TextWrapped("%s · выбирает оснащение в карьере", captainLabel(i).c_str());
+                ImGui::TextWrapped(l10n::textChoosingCareerLoadout(), captainLabel(i).c_str());
         }
         const bool synced = local && nativePeer_ && sh3::patrol::samePatrol(*local, *nativePeer_);
-        ImGui::TextWrapped("%s", peerError_ ? "Гость сообщил об ошибке установки. Подробности на его панели." : !synced ? "Жду установку карьеры и выбор лодок у гостей." : !installedGuest_ ?
-            "Профили получены. Сверь рубки и радары перед созданием миссии." :
-            peerInstalled_ ? "Все гости подтвердили установку миссии." : "Жду установку миссии у гостей.");
+        ImGui::TextWrapped("%s", peerError_ ? l10n::textGuestReportedInstallationErrorSeeTheir() : !synced ? l10n::textWaitingGuestsInstallCareerSelectTheir() : !installedGuest_ ?
+            l10n::textProfilesReceivedCheckTowersRadarBefore() :
+            peerInstalled_ ? l10n::textAllGuestsConfirmedMissionInstallation() : l10n::textWaitingGuestsInstallMission());
     }
 }
 
@@ -1016,7 +1017,7 @@ void CareerPanel::drawBoat(const PanelGraphics& graphics) {
     }
     constexpr ImVec4 accent{.42f, .81f, .77f, 1};
     ImGui::BeginChild("boatSummary", {0,0}, ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
-    ImGui::TextColored(accent, "%s   /   Тип %s", boat.name.c_str(), boat.type.c_str() + 6);
+    ImGui::TextColored(accent, l10n::textBoatType(), boat.name.c_str(), boat.type.c_str() + 6);
     ImGui::SameLine();
     ImGui::TextDisabled("·  %s", nativeSource_.filename().u8string().c_str());
     if (boatImage_.id()) {
@@ -1042,7 +1043,7 @@ void CareerPanel::drawBoat(const PanelGraphics& graphics) {
         }
         ImGui::Dummy({width,height});
     } else if (gamePath_.empty()) {
-        ImGui::TextDisabled("Запусти SH3 для просмотра миниатюры и характеристик.");
+        ImGui::TextDisabled(l10n::textStartSh3SeeBoatPreviewSpecifications());
     }
     const auto field = [](const char* title, const std::string& value) {
         ImGui::TableNextColumn();
@@ -1053,17 +1054,17 @@ void CareerPanel::drawBoat(const PanelGraphics& graphics) {
         return value.empty() ? std::string{} : value + suffix;
     };
     if (ImGui::BeginTable("boatStats", 4, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoPadOuterX)) {
-        field("Длина", units(specs_.length, " м"));
-        field("Ширина", units(specs_.width, " м"));
-        field("Над водой", units(specs_.surface, " уз."));
-        field("Под водой", units(specs_.submerged, " уз."));
-        field("Макс. глубина", units(specs_.depth, " м"));
-        field("Перископная", units(specs_.periscope, " м"));
-        field("Торпеды в сейве", nativeLoadout_.torpedoes ? std::to_string(*nativeLoadout_.torpedoes) : "");
-        field("Экипаж в сейве", nativeLoadout_.crew ? std::to_string(nativeLoadout_.crew->aboard) : "");
+        field(l10n::textLength(), units(specs_.length, l10n::textMetres()));
+        field(l10n::textBeam(), units(specs_.width, l10n::textMetres()));
+        field(l10n::textSurfaced(), units(specs_.surface, l10n::textKnots()));
+        field(l10n::textSubmerged(), units(specs_.submerged, l10n::textKnots()));
+        field(l10n::textMaxDepth(), units(specs_.depth, l10n::textMetres()));
+        field(l10n::textPeriscopeDepth(), units(specs_.periscope, l10n::textMetres()));
+        field(l10n::textSavedTorpedoes(), nativeLoadout_.torpedoes ? std::to_string(*nativeLoadout_.torpedoes) : "");
+        field(l10n::textSavedCrew(), nativeLoadout_.crew ? std::to_string(nativeLoadout_.crew->aboard) : "");
         ImGui::EndTable();
     }
-    if (ImGui::TreeNode("Оснащение из сохранения")) {
+    if (ImGui::TreeNode(l10n::textSavedLoadout())) {
         const auto gear = [&](std::initializer_list<size_t> indices) {
             std::string result;
             for (auto index : indices) {
@@ -1078,18 +1079,18 @@ void CareerPanel::drawBoat(const PanelGraphics& graphics) {
             return result;
         };
         if (ImGui::BeginTable("equipment", 3, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoPadOuterX)) {
-            field("Рубка", gear({0}));
-            field("Палубное орудие", gear({1}));
-            field("ПВО", gear({2,3,4,5,6}));
-            field("Гидроакустика", gear({11,12,13}));
-            field("Радар", gear({14}));
-            field("Детектор", gear({15}));
-            field("Шноркель", gear({9}));
-            field("Защита", gear({16,17,18}));
-            field("Эмблемы", gear({7,8}));
+            field(l10n::textConningTower(), gear({0}));
+            field(l10n::textDeckGun(), gear({1}));
+            field(l10n::textAaGuns(), gear({2,3,4,5,6}));
+            field(l10n::textHydrophones(), gear({11,12,13}));
+            field(l10n::textRadar(), gear({14}));
+            field(l10n::textRadarDetector(), gear({15}));
+            field(l10n::textSnorkel(), gear({9}));
+            field(l10n::textProtection(), gear({16,17,18}));
+            field(l10n::textEmblems(), gear({7,8}));
             ImGui::EndTable();
         }
-        ImGui::TextWrapped("В матче торпеды и экипаж выдаёт SH3. Значения из сейва показаны для сверки.");
+        ImGui::TextWrapped(l10n::textSh3SuppliesTorpedoesCrewLanGames());
         ImGui::TreePop();
     }
     ImGui::EndChild();
@@ -1098,12 +1099,12 @@ void CareerPanel::drawBoat(const PanelGraphics& graphics) {
 void CareerPanel::choosePort(sh3::patrol::PortSave slot, bool career) {
     if (!slot.error.empty()) throw std::runtime_error(slot.error);
     if (career && guest_ && (!sharing_ || slot.root != seedRoot_ || !nativePeer_ || seedId_ != nativePeer_->id))
-        throw std::runtime_error("Выбери запись из полученной карьеры.");
+        throw std::runtime_error(l10n::textSelectSaveFromSharedCareer());
     if (career && !guest_) {
-        if (slot.after) throw std::runtime_error("Для приказа выбери запись до похода.");
+        if (slot.after) throw std::runtime_error(l10n::textSelectPreMissionSaveLoadOrders());
         const auto current = sh3::patrol::portDeparture(slot.root, gamePath_, slot.index);
         if (!(current.boat == slot.boat) || current.mission.grid != slot.mission.grid || current.mission.date != slot.mission.date)
-            throw std::runtime_error("SH3 обновила запись. Снова открой список и проверь лодку.");
+            throw std::runtime_error(l10n::textSh3UpdatedSaveReopenListCheck());
         slot = current;
     }
     const auto source = slot.root / (slot.after ? "Careers.cfg" : "Careers_0.cfg");
@@ -1114,7 +1115,7 @@ void CareerPanel::choosePort(sh3::patrol::PortSave slot, bool career) {
         if (!nativeBoat_ || !(*nativeBoat_ == slot.boat)) missionRevision_ = 0;
         guestChoosing_ = false;
         transferError_.clear();
-        shareText_ = "Портовая комплектация отправлена хосту.";
+        shareText_ = l10n::textPortLoadoutSentHost();
     }
     nativeLoadout_ = loadout;
     nativeSource_ = source;
@@ -1128,10 +1129,10 @@ void CareerPanel::choosePort(sh3::patrol::PortSave slot, bool career) {
 void CareerPanel::drawPortSelector(bool career) {
     namespace fs = std::filesystem;
     const bool ownCopy = career && guest_;
-    if (ImGui::Button("Из базы SH3")) {
+    if (ImGui::Button(l10n::textFromSh3Base())) {
         portFolders_.clear();
         portChoices_.clear();
-        if (gamePath_.empty()) throw std::runtime_error("Сначала запусти SH3.");
+        if (gamePath_.empty()) throw std::runtime_error(l10n::textStartSh3First());
         if (ownCopy) portFolders_.push_back(seedRoot_);
         else if (!cfgPath_.empty() && fs::is_directory(cfgPath_ / "Careers")) {
             for (const auto& entry : fs::directory_iterator(cfgPath_ / "Careers")) {
@@ -1140,33 +1141,33 @@ void CareerPanel::drawPortSelector(bool career) {
             }
             std::sort(portFolders_.begin(), portFolders_.end());
         }
-        if (portFolders_.empty()) throw std::runtime_error("В документах SH3 нет сохранённых карьер.");
+        if (portFolders_.empty()) throw std::runtime_error(l10n::textNoSavedCareersSh3DocumentsFolder());
         if (portFolders_.size() == 1) portChoices_ = sh3::patrol::portSaves(portFolders_.front(), gamePath_);
-        ImGui::OpenPopup("Портовые сохранения");
+        ImGui::OpenPopup(l10n::textPortSaves());
     }
     ImGui::SetNextWindowSizeConstraints({360, 0}, {650, 420});
-    if (!ImGui::BeginPopup("Портовые сохранения")) return;
+    if (!ImGui::BeginPopup(l10n::textPortSaves())) return;
     std::optional<sh3::patrol::PortSave> selected;
     std::optional<fs::path> folder;
-    ImGui::TextDisabled("%s", career && !guest_ ? "Выбери приказ для отправки карьеры" : "Выбери сохранённую комплектацию");
+    ImGui::TextDisabled("%s", career && !guest_ ? l10n::textSelectDepartureOrdersShareCareer() : l10n::textSelectSavedLoadout());
     for (const auto& root : portFolders_) {
         if (ImGui::SmallButton(root.filename().u8string().c_str())) folder = root;
     }
     ImGui::Separator();
-    if (portChoices_.empty()) ImGui::TextDisabled("Выбери карьеру с портовыми записями.");
+    if (portChoices_.empty()) ImGui::TextDisabled(l10n::textSelectCareerWithPortSaves());
     for (const auto& slot : portChoices_) {
         ImGui::PushID(&slot);
         const auto& tower = slot.boat.equipment[0];
         const bool locked = career && !guest_ && slot.after;
         const auto caption = slot.root.filename().u8string() + "  ·  " + std::to_string(slot.index + 1) +
-            (slot.after ? "  ·  После похода" : "  ·  До похода") + "  " + slot.mission.grid;
+            (slot.after ? l10n::textAfterMission() : l10n::textBeforeMission()) + "  " + slot.mission.grid;
         ImGui::BeginDisabled(locked || !slot.error.empty());
         if (ImGui::Selectable(caption.c_str())) selected = slot;
         ImGui::EndDisabled();
-        if (!slot.error.empty()) ImGui::TextWrapped("%s", slot.error.c_str());
+        if (!slot.error.empty()) ImGui::TextWrapped("%s", l10n::display(slot.error).c_str());
         else ImGui::TextDisabled("%s  ·  %s  ·  %s  ·  %s", dateText(slot.mission.date).c_str(),
             slot.boat.name.c_str(), tower.substr(tower.find_last_of('/') + 1).c_str(), slot.boat.equipment[14].c_str());
-        if (locked) ImGui::TextDisabled("Нет нового приказа. Доступно для обычных миссий.");
+        if (locked) ImGui::TextDisabled(l10n::textNoNewOrdersAvailableStandardMissions());
         ImGui::PopID();
     }
     ImGui::EndPopup();
@@ -1187,29 +1188,29 @@ void CareerPanel::drawNative(HWND window, bool career, const PanelGraphics& grap
     }
     if (career && !guest_) {
         ImGui::BeginDisabled(working);
-        const bool send = ImGui::Button("Выбрать .psc и отправить карьеру");
+        const bool send = ImGui::Button(l10n::textSelectPscShareCareer());
         ImGui::EndDisabled();
         if (send) importBoat(window, true);
-        if (!sharing_) ImGui::TextWrapped("«Из базы SH3» → карьера → «До похода». Выбор отправит гостям копию всей карьеры. Также можно выбрать морской .psc.");
+        if (!sharing_) ImGui::TextWrapped(l10n::textShareCareerHint());
     }
     if (career && sharing_ && !nativeReturn_) {
         drawShare();
-        if (!nativeSource_.empty()) ImGui::TextDisabled("Профиль · %s", (nativeSource_.parent_path().filename() / nativeSource_.filename()).generic_u8string().c_str());
+        if (!nativeSource_.empty()) ImGui::TextDisabled(l10n::textProfile(), (nativeSource_.parent_path().filename() / nativeSource_.filename()).generic_u8string().c_str());
         if (guest_ && nativeBoat_ && nativePeer_ && seedId_ == nativePeer_->id && !working && !nativePeer_->armed) {
             if (guestChoosing_) {
-                ImGui::TextWrapped("Выбери свою запись через «Из базы SH3» или загрузи .psc. Пока показана комплектация хоста.");
-                if (ImGui::Button("Оставить лодку хоста")) {
+                ImGui::TextWrapped(l10n::textChooseLoadoutHint());
+                if (ImGui::Button(l10n::textKeepHostBoat())) {
                     guestChoosing_ = false;
-                    shareText_ = "Подтверждена комплектация хоста.";
+                    shareText_ = l10n::textHostLoadoutConfirmed();
                 }
                 ImGui::SameLine();
             }
-            if (ImGui::Button("Выбрать свой .psc")) {
+            if (ImGui::Button(l10n::textSelectMyPsc())) {
                 const auto save = selectFile(window, FileMode::careerSave, seedRoot_);
                 if (!save.empty()) {
                     if (!std::filesystem::equivalent(save.parent_path().parent_path(), seedRoot_) ||
                         !std::filesystem::is_regular_file(std::filesystem::path(save).replace_extension(".sav")))
-                        throw std::runtime_error("Выбери .psc с парным .sav из полученной карьеры.");
+                        throw std::runtime_error(l10n::textSelectPscWithMatchingSavFrom());
                     const auto latest = sh3::share::latestSave(seedRoot_);
                     const auto stamp = std::filesystem::last_write_time(latest);
                     const auto prior = *nativeBoat_;
@@ -1218,7 +1219,7 @@ void CareerPanel::drawNative(HWND window, bool career, const PanelGraphics& grap
                     lastScannedStamp_ = stamp;
                     if (!(prior == *nativeBoat_)) missionRevision_ = 0;
                     guestChoosing_ = false;
-                    shareText_ = "Выбранная лодка отправлена хосту.";
+                    shareText_ = l10n::textSelectedBoatSentHost();
                     transferError_.clear();
                 }
             }
@@ -1226,43 +1227,43 @@ void CareerPanel::drawNative(HWND window, bool career, const PanelGraphics& grap
     }
     if (!career) {
         ImGui::BeginDisabled(working || (guest_ && sharing_));
-        const bool chooseBoat = ImGui::Button("Импортировать мою лодку (.psc)");
+        const bool chooseBoat = ImGui::Button(l10n::textImportMyBoatPsc());
         ImGui::EndDisabled();
         if (chooseBoat) importBoat(window);
     }
     if (!nativeBoat_) {
-        if (career && guest_ && !sharing_) ImGui::TextWrapped("Ожидаю карьеру от хоста.");
-        if (!career) ImGui::TextWrapped("Выбери лодку из базы SH3 или из .psc.");
-        if (!nativeMessage_.empty()) ImGui::TextWrapped("%s", nativeMessage_.c_str());
+        if (career && guest_ && !sharing_) ImGui::TextWrapped(l10n::textWaitingHostCareer());
+        if (!career) ImGui::TextWrapped(l10n::textSelectBoatFromSh3BaseOr());
+        if (!nativeMessage_.empty()) ImGui::TextWrapped("%s", l10n::display(nativeMessage_).c_str());
         return;
     }
     if (guest_ && career && guestChoosing_) {
         drawBoat(graphics);
-        if (!nativeMessage_.empty()) ImGui::TextWrapped("%s", nativeMessage_.c_str());
+        if (!nativeMessage_.empty()) ImGui::TextWrapped("%s", l10n::display(nativeMessage_).c_str());
         return;
     }
     if (port_) ImGui::TextDisabled("%s · %d · %s", port_->root.filename().u8string().c_str(), port_->index + 1,
-                                  port_->after ? "После похода" : "До похода");
+                                  port_->after ? l10n::textAfterMissionLabel() : l10n::textBeforeMissionLabel());
     if (!career) drawBoat(graphics);
-    else ImGui::Text("Твоя лодка · %s · %s", nativeBoat_->name.c_str(), nativeBoat_->type.c_str());
+    else ImGui::Text(l10n::textBoat(), nativeBoat_->name.c_str(), nativeBoat_->type.c_str());
 
-    if (career && ImGui::TreeNode("Проверить оснащение")) {
+    if (career && ImGui::TreeNode(l10n::textCheckLoadout())) {
         drawBoat(graphics);
         ImGui::TreePop();
     }
-    if (career && ImGui::TreeNode("Торпеды и экипаж в выбранном сейве")) {
+    if (career && ImGui::TreeNode(l10n::textTorpedoesCrewSelectedSave())) {
         if (nativeLoadout_.torpedoes) {
-            ImGui::Text("Торпеды по конфигурации в порту · %d", *nativeLoadout_.torpedoes);
+            ImGui::Text(l10n::textTorpedoesPortLoadout(), *nativeLoadout_.torpedoes);
         }
         if (nativeLoadout_.crew) {
             const auto& crew = *nativeLoadout_.crew;
-            ImGui::Text("Экипаж на борту · %d из %d в списке", crew.aboard, crew.roster);
-            ImGui::Text("Награды в списке экипажа · %d", crew.medals);
+            ImGui::Text(l10n::textCrewAboardListed(), crew.aboard, crew.roster);
+            ImGui::Text(l10n::textAwardsCrewRoster(), crew.medals);
         }
         if (!nativeLoadout_.torpedoes && !nativeLoadout_.crew) {
-            ImGui::TextWrapped("У этой записи нет доступных файлов торпедной конфигурации и экипажа.");
+            ImGui::TextWrapped(l10n::textNoTorpedoLoadoutOrCrewFiles());
         }
-        ImGui::TextWrapped("Эти данные показаны для сверки. LAN использует свои торпеды и экипаж.");
+        ImGui::TextWrapped(l10n::textReferenceOnlyLanSuppliesItsOwn());
         ImGui::TreePop();
     }
 
@@ -1271,7 +1272,7 @@ void CareerPanel::drawNative(HWND window, bool career, const PanelGraphics& grap
                            nativeEnabled_ && nativeMission_.has_value() == career;
     if (!active && !guest_ && !(career && port_ && port_->after)) {
         ImGui::BeginDisabled(working);
-        const bool select = ImGui::Button(career ? "Подготовить выход по сохранению" : "Использовать в обычной LAN-миссии");
+        const bool select = ImGui::Button(career ? l10n::textPreparePatrolFromSave() : l10n::textUseStandardLanMission());
         ImGui::EndDisabled();
         if (select) {
             if (career && port_) choosePort(*port_, true);
@@ -1281,19 +1282,19 @@ void CareerPanel::drawNative(HWND window, bool career, const PanelGraphics& grap
     }
     if (!active) {
         if (guest_) {
-            ImGui::TextWrapped(career ? "Ожидаю карьерный поход от хоста." : "Ожидаю обычную LAN-миссию от хоста.");
+            ImGui::TextWrapped(career ? l10n::textWaitingHostCareerPatrol() : l10n::textWaitingHostStandardLanMission());
         }
-        if (!nativeMessage_.empty()) ImGui::TextWrapped("%s", nativeMessage_.c_str());
+        if (!nativeMessage_.empty()) ImGui::TextWrapped("%s", l10n::display(nativeMessage_).c_str());
         return;
     }
 
-    if (career && !guest_ && (gamePath_.empty() || ImGui::CollapsingHeader("Папка игры и язык миссий"))) {
+    if (career && !guest_ && (gamePath_.empty() || ImGui::CollapsingHeader(l10n::textGameFolderMissionLanguage()))) {
         ImGui::BeginDisabled(working);
-        const bool chooseGame = ImGui::SmallButton("Выбрать sh3.exe");
+        const bool chooseGame = ImGui::SmallButton(l10n::textSelectSh3Exe());
         ImGui::SetNextItemWidth(120);
         int locale = german_ ? 1 : 0;
-        const char* languages[]{"English", "German"};
-        if (ImGui::Combo("Миссии SH3", &locale, languages, 2)) {
+        const char* languages[]{l10n::englishLabel(), l10n::germanLabel()};
+        if (ImGui::Combo(l10n::textSh3Missions(), &locale, languages, 2)) {
             german_ = locale == 1;
             nativeNeedsNewRevision_ = installedGuest_.has_value() || nativeNeedsNewRevision_;
             installedGuest_.reset();
@@ -1316,10 +1317,10 @@ void CareerPanel::drawNative(HWND window, bool career, const PanelGraphics& grap
         ImGui::PushID("lanRealism");
         ImGui::BeginDisabled(working || installedGuest_.has_value() || nativeReturn_.has_value());
         if (career) {
-            const char* modes[]{"Полный перенос", "Рубка, орудия и эмблемы", "Штатное оснащение SH3"};
+            const char* modes[]{l10n::textFullTransfer(), l10n::textTowerGunsEmblems(), l10n::textDefaultSh3Loadout()};
             int selection = static_cast<int>(equipmentMode_);
             ImGui::SetNextItemWidth(270);
-            if (ImGui::Combo("Оснащение группы", &selection, modes, 3))
+            if (ImGui::Combo(l10n::textGroupLoadout(), &selection, modes, 3))
                 equipmentMode_ = static_cast<EquipmentMode>(selection);
         }
         realismOptions(lanRealism_, cfgPath_ / "GameplaySettings.cfg");
@@ -1330,44 +1331,44 @@ void CareerPanel::drawNative(HWND window, bool career, const PanelGraphics& grap
     const auto local = showGuestReturn ? nativeReturn_ : nativeExchange();
     if (career && local) {
         ImGui::TextWrapped("%s", local->equipmentMode == EquipmentMode::mounts ?
-            "Рубка, орудия и эмблемы из карьеры. Датчики, шноркель и спецоборудование выдаёт LAN." :
+            l10n::textCareerTowerGunsEmblemsLanSupplies() :
             local->equipmentMode == EquipmentMode::stock ?
-            "Всё оснащение выдаёт LAN. Панель не меняет таблицу вооружения." :
-            "Все улучшения из сохранения. Если SH3 вылетает, попробуйте оставить приборы LAN.");
+            l10n::textStockEquipmentHint() :
+            l10n::textFullEquipmentHint());
     }
     if (local && local->realism >= 0) {
-        ImGui::Text("Реализм хоста · расход АКБ %s", (local->realism & 1) ? "включён" : "отключён");
+        ImGui::Text(l10n::textHostRealismBatteryDrain(), (local->realism & 1) ? l10n::textOn() : l10n::textOff());
         if (state.state == sh3::patrol::State::applied && !nativeReturn_) {
             if (state.realismReleased) {
-                ImGui::TextDisabled("Панель больше не управляет реализмом этой игры.");
+                ImGui::TextDisabled(l10n::textPanelNoLongerControlsRealismThis());
             } else {
                 if (state.liveRealism == local->realism)
-                    ImGui::TextUnformatted("Все 17 настроек в SH3 совпадают.");
+                    ImGui::TextUnformatted(l10n::textAll17Sh3SettingsMatch());
                 else
-                    ImGui::TextWrapped("Настройки SH3 не подтверждены. Проверь строки realism в launch.log.");
-                if (state.liveRealism >= 0 && ImGui::SmallButton("Вернуть местные настройки после матча"))
+                    ImGui::TextWrapped(l10n::textSh3SettingsUnconfirmedCheckRealismEntries());
+                if (state.liveRealism >= 0 && ImGui::SmallButton(l10n::textRestoreLocalSettingsAfterMatch()))
                     nativeStartup_.endRealism();
             }
         }
     } else if (local) {
-        ImGui::TextDisabled("Реализм задаёт лобби SH3.");
+        ImGui::TextDisabled(l10n::textSh3LobbyControlsRealism());
     }
     const bool matched = local && nativePeer_ && sh3::patrol::samePatrol(*local, *nativePeer_);
     if (!guest_ && local && roomRoster_.size() > 2 && fleet_.empty() && !nativeReturn_) {
-        ImGui::TextWrapped("Входите в LAN-лобби SH3 в порядке номеров комнаты. Сверьте классы перед стартом.");
+        ImGui::TextWrapped(l10n::textJoinSh3LanLobbyRoomOrder());
         for (size_t i = 0; i < roomRoster_.size(); ++i) {
             const auto& data = roomRoster_[i].career;
             const auto reply = i ? sh3::patrol::decode(std::string_view(data).substr(
                 data.rfind("P9 ", 0) == 0 ? 0 : std::min<size_t>(4, data.size()))) : local;
             const bool valid = reply && sh3::patrol::samePatrol(*local, *reply);
-            const auto statusText = data.rfind("F10 ", 0) == 0 || data.rfind("E10 ", 0) == 0 ? "Ошибка" :
-                !valid ? "Жду профиль" : reply->armed ? "Готов" : data.rfind("M10 ", 0) == 0 ?
-                "Миссия установлена" : i ? "Профиль получен" : "Хост";
+            const auto statusText = data.rfind("F10 ", 0) == 0 || data.rfind("E10 ", 0) == 0 ? l10n::textError() :
+                !valid ? l10n::textAwaitingProfile() : reply->armed ? l10n::textReady() : data.rfind("M10 ", 0) == 0 ?
+                l10n::textMissionInstalled() : i ? l10n::textProfileReceived() : l10n::textHost();
             ImGui::Text("%s · %s · %s · %s", captainLabel(i).c_str(), valid ? reply->boat.name.c_str() : "…",
                         valid ? reply->boat.type.c_str() : "…", statusText);
         }
     } else if (matched && !fleet_.empty()) {
-        ImGui::TextWrapped("Входите в LAN-лобби SH3 в порядке номеров комнаты. Сверьте классы перед стартом.");
+        ImGui::TextWrapped(l10n::textJoinSh3LanLobbyRoomOrder());
         const auto profiles = career ? sh3::patrol::missionProfiles(fleet_, local->equipmentMode) : fleet_;
         for (size_t i = 0; i < profiles.size(); ++i) {
             const auto& boat = profiles[i];
@@ -1377,20 +1378,20 @@ void CareerPanel::drawNative(HWND window, bool career, const PanelGraphics& grap
             }
             const auto& tower = boat.equipment[0];
             const auto radar = local->equipmentMode == EquipmentMode::mounts ? "LAN" : boat.equipment[14].empty() || boat.equipment[14] == "NULL" ? "—" : boat.equipment[14].c_str();
-            ImGui::TextWrapped("%s · %s · %s · %s · радар %s", captainLabel(i).c_str(), boat.name.c_str(),
+            ImGui::TextWrapped(l10n::textBoatRadarSummary(), captainLabel(i).c_str(), boat.name.c_str(),
                 boat.type.c_str(), tower.substr(tower.find_last_of('/') + 1).c_str(), radar);
         }
     }
-    else if (!showGuestReturn) ImGui::TextUnformatted(guest_ ? "Ожидаю профиль хоста из комнаты LAN." :
-                                                         "Ожидаю профили игроков из комнаты LAN.");
+    else if (!showGuestReturn) ImGui::TextUnformatted(guest_ ? l10n::textWaitingLanHostProfile() :
+                                                         l10n::textWaitingPlayerProfilesFromLanRoom());
 
     ImGui::BeginDisabled(working || guest_ || !matched || fleet_.empty() || peerError_ || gamePath_.empty() || installedGuest_.has_value() ||
                          (local && !local->returnDate.empty()));
-    const bool installClicked = career && !guest_ && ImGui::Button(sharing_ ? "Создать и отправить миссию" : "Установить поход для группы");
+    const bool installClicked = career && !guest_ && ImGui::Button(sharing_ ? l10n::textCreateSendMission() : l10n::textInstallGroupPatrol());
     ImGui::EndDisabled();
     if (installClicked) {
         prepareMission();
-        ImGui::TextWrapped("%s", nativeMessage_.c_str());
+        ImGui::TextWrapped("%s", l10n::display(nativeMessage_).c_str());
         return;
     }
 
@@ -1400,34 +1401,34 @@ void CareerPanel::drawNative(HWND window, bool career, const PanelGraphics& grap
         const auto& progress = local->progress;
         const bool returned = !local->returnDate.empty();
         const int seconds = std::max(progress.seconds, 0);
-        ImGui::Text("Приказы группы · %s   ·   %s GMT", local->grid.c_str(), dateText(local->date).c_str());
+        ImGui::Text(l10n::textGroupOrdersGmt(), local->grid.c_str(), dateText(local->date).c_str());
         if (!returned) {
             if (const auto area = sh3::career::station(local->grid)) {
-                ImGui::TextDisabled("Ориентир по карте SH3 · %.2f° %s, %.2f° %s",
+                ImGui::TextDisabled(l10n::textSh3ChartReference(),
                     std::abs(area->y/120000), area->y > 0 ? "N" : "S", std::abs(area->x/120000), area->x > 0 ? "E" : "W");
             }
         }
-        ImGui::BulletText("Выйти в квадрат %s · %s", local->grid.c_str(),
-            progress.seconds >= 0 ? "Выполнена" : "Выполнена не полностью");
-        ImGui::BulletText("Патрулировать квадрат %s в течение 24 часов · %s", local->grid.c_str(),
-            seconds == sh3::career::patrolSeconds ? "Выполнена" : returned ? "Выполнена не полностью" :
-            !nativeStartup_.appliedFor(*local) ? "До выхода" : !progress.located ? "Жду позицию хоста" :
-            progress.inside ? "Идёт отсчёт" : progress.seconds < 0 ? "В пути" : "Пауза");
+        ImGui::BulletText(l10n::textReachGrid(), local->grid.c_str(),
+            progress.seconds >= 0 ? l10n::textObjectiveComplete() : l10n::textObjectiveIncomplete());
+        ImGui::BulletText(l10n::textPatrolGrid24Hours(), local->grid.c_str(),
+            seconds == sh3::career::patrolSeconds ? l10n::textObjectiveComplete() : returned ? l10n::textObjectiveIncomplete() :
+            !nativeStartup_.appliedFor(*local) ? l10n::textBeforeDeparture() : !progress.located ? l10n::textWaitingHostPosition() :
+            progress.inside ? l10n::textCounting() : progress.seconds < 0 ? l10n::textEnRoute() : l10n::textPaused());
         char timer[32]{};
         std::snprintf(timer, sizeof(timer), "%02d:%02d:%02d / 24:00:00", seconds/3600, seconds/60%60, seconds%60);
         ImGui::ProgressBar(float(seconds) / sh3::career::patrolSeconds, {-1, 0}, timer);
-        if (!returned) ImGui::TextDisabled("Засчитывается и стоянка хоста в квадрате. Общий прогресс по Tab.");
+        if (!returned) ImGui::TextDisabled(l10n::textStationaryPatrolHint());
         if (ready && !returned) {
             const auto name = "Coop_" + local->id + "_1_R" + std::to_string(local->revision);
-            ImGui::Text("Миссия SH3 · %s", name.c_str());
+            ImGui::Text(l10n::textSh3Mission(), name.c_str());
         }
     }
     if (career && local && nativeStartup_.appliedFor(*local)) {
         if (!local->returnDate.empty()) {
-            ImGui::Text("Возвращение · %s GMT", dateText(local->returnDate).c_str());
+            ImGui::Text(l10n::textReturnGmt(), dateText(local->returnDate).c_str());
             if (!guest_ && !local->scores) {
                 const bool accepted = matched && nativePeer_->returnDate == local->returnDate;
-                ImGui::TextDisabled("%s", accepted ? "Все гости сохранили дату" : "Ожидаю подтверждения гостей");
+                ImGui::TextDisabled("%s", accepted ? l10n::textAllGuestsSavedDate() : l10n::textWaitingGuestConfirmation());
             }
             drawNativeScores(window, *local);
         } else if (!guest_ && !lastPatrolDate_.empty()) {
@@ -1435,59 +1436,59 @@ void CareerPanel::drawNative(HWND window, bool career, const PanelGraphics& grap
         }
         if (!guest_ && local->returnDate.empty() && !scoreImage_ && state.state == sh3::patrol::State::applied && nativeInMission_ &&
                    nativeDate_ >= local->date) {
-            if (ImGui::SmallButton("Сохранить только дату возвращения")) {
+            if (ImGui::SmallButton(l10n::textSaveReturnDateOnly())) {
                 auto returned = *local;
                 returned.returnDate = nativeDate_;
                 sh3::patrol::recordReturn(state.journal.parent_path(), returned);
                 nativeReturn_ = std::move(returned);
                 logPatrol("return_date_only date=" + nativeDate_);
-                notify(L"Дата сохранена · итоги пока не записаны");
+                notify(l10n::overlayDateSavedResultsPending());
                 nativeMessage_.clear();
             }
-            ImGui::TextDisabled("Для записи итогов, даже нулевых, подтверди таблицу SH3.");
+            ImGui::TextDisabled(l10n::textConfirmScoresHint());
         }
     }
-    if (!career) ImGui::TextWrapped("Открой обычную LAN-миссию в SH3. Панель перенесёт настройки лодок. Дату и приказы задаёт миссия.");
+    if (!career) ImGui::TextWrapped(l10n::textStandardMissionHint());
     if (ready && !working && local->returnDate.empty()) ImGui::TextWrapped(guest_ ?
-        "Войди в LAN-лобби SH3. Дождись подготовки профилей перед выбором лодки и Ready." :
-        career && sharing_ ? "Выбери эту миссию в LAN. Дождись сообщения «Все панели готовы» перед стартом." :
-        "Выбери свой класс в LAN-лобби SH3 и подготовь все панели перед стартом.");
+        l10n::textGuestLobbyHint() :
+        career && sharing_ ? l10n::textHostLobbyHint() :
+        l10n::textLobbyClassHint());
     if (!guest_ && state.state != sh3::patrol::State::applied) {
         ImGui::BeginDisabled(working || !ready || !nativePid_ || nativeInMission_ ||
                              (local && !local->returnDate.empty()));
-        const bool armClicked = ImGui::Button("Подготовить все панели");
+        const bool armClicked = ImGui::Button(l10n::textPrepareAllPanels());
         ImGui::EndDisabled();
         if (armClicked) armHost(*local, false);
         if (state.state == sh3::patrol::State::waiting) {
             ImGui::SameLine();
-            if (ImGui::SmallButton("Отменить")) nativeStartup_.cancel();
+            if (ImGui::SmallButton(l10n::textCancel())) nativeStartup_.cancel();
         }
     }
     if (ready && !working && (!guest_ || nativePeer_->armed)) {
-        if (!nativePid_) ImGui::TextUnformatted("Ожидаю подключения к sh3.exe.");
-        else if (nativeInMission_) ImGui::TextUnformatted("Вернись в LAN-лобби SH3, чтобы подготовить профили.");
+        if (!nativePid_) ImGui::TextUnformatted(l10n::textWaitingSh3Exe());
+        else if (nativeInMission_) ImGui::TextUnformatted(l10n::textReturnSh3LanLobbyPrepareProfiles());
     }
     if (state.state == sh3::patrol::State::waiting) {
         if (nativeStartup_.peerReady()) {
-            ImGui::TextUnformatted(guest_ ? "Профиль готов. Заново выбери свой класс и нажми Ready." :
-                                           "Все панели готовы. Заново выберите свои классы перед стартом.");
+            ImGui::TextUnformatted(guest_ ? l10n::textProfileReadyReselectClassClickReady() :
+                                           l10n::textAllPanelsReadyReselectClassesBefore());
         } else {
-            ImGui::TextUnformatted(guest_ ? "Жду, пока хост подготовит профили." :
-                                           "Запрос отправлен. Жду подтверждения всех гостей.");
+            ImGui::TextUnformatted(guest_ ? l10n::textWaitingHostPrepareProfiles() :
+                                           l10n::textRequestSentWaitingAllGuestsConfirm());
         }
     }
-    if (!state.detail.empty()) ImGui::TextWrapped("%s", state.detail.c_str());
+    if (!state.detail.empty()) ImGui::TextWrapped("%s", l10n::display(state.detail).c_str());
     if (!state.journal.empty()) {
         ImGui::SameLine();
-        if (ImGui::SmallButton("Открыть журнал")) {
+        if (ImGui::SmallButton(l10n::textOpenLog())) {
             ShellExecuteW(window, L"open", state.journal.parent_path().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         }
     }
-    if (!nativeMessage_.empty()) ImGui::TextWrapped("%s", nativeMessage_.c_str());
+    if (!nativeMessage_.empty()) ImGui::TextWrapped("%s", l10n::display(nativeMessage_).c_str());
 }
 
 void CareerPanel::drawNativeScores(HWND window, const sh3::patrol::Exchange& local) {
-    ImGui::SeparatorText("Итоги похода");
+    ImGui::SeparatorText(l10n::textPatrolResults());
     const auto points = [](int cents) {
         char text[24]{};
         const int magnitude = std::abs(cents);
@@ -1509,33 +1510,33 @@ void CareerPanel::drawNativeScores(HWND window, const sh3::patrol::Exchange& loc
     };
     if (local.scores) {
         if (ImGui::BeginTable("lanFinalScores", 5, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg)) {
-            for (const char* title : {"Игрок", "Торговый, т", "Военный, т", "Всего, т", "Заслуги"}) ImGui::TableSetupColumn(title);
+            for (const char* title : {l10n::textPlayer(), l10n::textMerchantT(), l10n::textWarshipT(), l10n::textTotalT(), l10n::textRenown()}) ImGui::TableSetupColumn(title);
             ImGui::TableHeadersRow();
             for (size_t i = 0; i < local.scores->size(); ++i)
-                row((captainLabel(i) + ((local.scores->lostBoats & (1u << i)) ? " · лодка потеряна" : "")).c_str(), local.scores->at(i));
-            row("Общее", local.scores->total());
+                row((captainLabel(i) + ((local.scores->lostBoats & (1u << i)) ? l10n::textBoatLost() : "")).c_str(), local.scores->at(i));
+            row(l10n::textTotal(), local.scores->total());
             ImGui::EndTable();
         }
-        ImGui::TextWrapped("Для переноса в SH3 открой «Карьера → Возвращение» после закрытия игры.");
+        ImGui::TextWrapped(l10n::textAfterClosingSh3OpenCareerReturn());
         if (!guest_) {
             const bool confirmed = nativePeer_ && sh3::patrol::samePatrol(local, *nativePeer_) &&
                 nativePeer_->returnDate == local.returnDate && nativePeer_->scores == local.scores;
-            ImGui::TextDisabled("%s", confirmed ? "Все гости сохранили итоги." : "Ожидаю подтверждения гостей.");
+            ImGui::TextDisabled("%s", confirmed ? l10n::textAllGuestsSavedResults() : l10n::textWaitingGuestConfirmationLabel());
         }
         return;
     }
-    if (!local.returnDate.empty()) ImGui::TextDisabled("Сохранена только дата. Итоги не подтверждены.");
+    if (!local.returnDate.empty()) ImGui::TextDisabled(l10n::textOnlyDateSavedResultsAreUnconfirmed());
     if (guest_) {
-        ImGui::TextDisabled("Ожидаю итоговую таблицу от хоста.");
+        ImGui::TextDisabled(l10n::textWaitingHostResultsTable());
         return;
     }
 
-    ImGui::TextWrapped("В SH3 открой «Персональные результаты». Ctrl+Shift+F8 читает окно, Ctrl+Shift+F9 подтверждает показанные итоги.");
+    ImGui::TextWrapped(l10n::textScoreHotkeys());
     if (scoreReading_.valid()) {
-        ImGui::TextDisabled("Читаю таблицу SH3…");
+        ImGui::TextDisabled(l10n::textReadingSh3Results());
         return;
     }
-    if (ImGui::SmallButton("Импортировать снимок персональных результатов")) {
+    if (ImGui::SmallButton(l10n::textImportPersonalResultsScreenshot())) {
         const auto file = selectFile(window, FileMode::scoreImage);
         if (!file.empty()) {
             scoreImage_.reset();
@@ -1551,17 +1552,17 @@ void CareerPanel::drawNativeScores(HWND window, const sh3::patrol::Exchange& loc
     }
     if (!scoreImage_) return;
 
-    ImGui::TextWrapped("Сверь строки капитанов. Возвращение · %s GMT", dateText(scoreDate_).c_str());
+    ImGui::TextWrapped(l10n::textCheckEachCaptainRowReturnGmt(), dateText(scoreDate_).c_str());
     for (size_t i = 0; i < scoreRows_.size(); ++i) {
         ImGui::PushID(static_cast<int>(i));
         ImGui::TextUnformatted(captainLabel(i).c_str());
         ImGui::SameLine();
         const auto label = [&](int index) {
-            if (index < 0) return std::string("Выбрать строку");
+            if (index < 0) return std::string(l10n::textSelectRow());
             const auto& item = scoreImage_->rows[index];
             return std::to_string(index+1) + " · " + sh3::patrol::scoreCaptainLabel(item.captain) +
-                " · " + std::to_string(item.score.merchantTonnage) + " т / " +
-                std::to_string(item.score.warshipTonnage) + " т · " + points(item.score.renownHundredths);
+                " · " + std::to_string(item.score.merchantTonnage) + l10n::textTonnesSlash() +
+                std::to_string(item.score.warshipTonnage) + l10n::textTonnesSeparator() + points(item.score.renownHundredths);
         };
         ImGui::SetNextItemWidth(-1);
         if (ImGui::BeginCombo("##score", label(scoreRows_[i]).c_str())) {
@@ -1577,10 +1578,10 @@ void CareerPanel::drawNativeScores(HWND window, const sh3::patrol::Exchange& loc
             ImGui::EndCombo();
         }
         bool lost = (lostBoats_ & (1u << i)) != 0;
-        if (ImGui::Checkbox("Лодка потеряна", &lost)) lostBoats_ ^= 1u << i;
+        if (ImGui::Checkbox(l10n::textBoatLostLabel(), &lost)) lostBoats_ ^= 1u << i;
         ImGui::PopID();
     }
-    if (scoreReady() && ImGui::Button("Сохранить итоги и отправить гостям")) saveScores(local);
+    if (scoreReady() && ImGui::Button(l10n::textSaveResultsSendGuests())) saveScores(local);
 }
 
 bool CareerPanel::scoreReady() const {
@@ -1619,7 +1620,7 @@ void CareerPanel::saveScores(sh3::patrol::Exchange local) {
     nativeReturn_ = std::move(local);
     scoreImage_.reset();
     nativeMessage_.clear();
-    notify(L"Итоги сохранены · Tab для сверки");
+    notify(l10n::overlayResultsSavedHoldTabReview());
 }
 
 void CareerPanel::scoreShortcut(bool confirm, bool automatic) {
@@ -1634,7 +1635,7 @@ void CareerPanel::scoreShortcut(bool confirm, bool automatic) {
                 previewUntil_ = std::chrono::steady_clock::now() + std::chrono::seconds(20);
             } else {
                 logPatrol("scores_confirmation_blocked");
-                notify(L"Проверь таблицу в разделе «Карьера»");
+                notify(l10n::overlayCheckTableUnderCareer());
             }
             return;
         }
@@ -1642,7 +1643,7 @@ void CareerPanel::scoreShortcut(bool confirm, bool automatic) {
         scoreDate_ = local->returnDate.empty() ? lastPatrolDate_ : local->returnDate;
         if (scoreDate_.empty()) {
             logPatrol("scores_date_missing");
-            notify(L"Нет игровой даты этого похода");
+            notify(l10n::overlayNoGameDateThisPatrol());
             return;
         }
         scoreImage_.reset();
@@ -1655,7 +1656,7 @@ void CareerPanel::scoreShortcut(bool confirm, bool automatic) {
         scoreReading_ = std::async(std::launch::async, [pid = nativePid_, count = departureRoster_.size()] { return sh3::patrol::readScoreWindow(pid, count); });
     } catch (const std::exception& error) {
         nativeMessage_ = error.what();
-        notify(L"Ошибка итогов · см. «Карьера»");
+        notify(l10n::overlayResultsErrorSeeCareer());
     }
 }
 
@@ -1693,7 +1694,7 @@ void CareerPanel::updateScores() {
             lastAutoError_.clear();
             logPatrol("scores_preview host_row=" + std::to_string(scoreRows_.front() + 1));
             previewUntil_ = now + seconds(20);
-            if (!scoreReady()) notify(L"Сопоставь строки игроков в разделе «Карьера»");
+            if (!scoreReady()) notify(l10n::overlayMatchPlayerRowsUnderCareer());
             nativeMessage_.clear();
         } catch (const std::exception& error) {
             if (current && (!automaticCapture_ || lastAutoError_ != error.what())) {
@@ -1702,7 +1703,7 @@ void CareerPanel::updateScores() {
             }
             if (current && !automaticCapture_) {
                 nativeMessage_ = error.what();
-                notify(L"Таблица не прочитана · Ctrl+Shift+F8");
+                notify(l10n::overlayTableUnreadableCtrlShiftF8());
             }
         }
         return;
@@ -1730,19 +1731,19 @@ void CareerPanel::overlay(OverlayContent& content, bool tab) const {
             }
         }
         if (!tab && !transferNotice_.empty()) {
-            content.caption = transferNotice_;
+            content.caption = l10n::display(transferNotice_);
             if (download_.valid()) content.caption += L" " + std::to_wstring(receivedPercent_.load()) + L"%";
         } else if (!tab && preparing()) {
             if (nativeStartup_.peerReady())
-                content.caption = guest_ ? L"Лодка готова · выбери класс и нажми Ready" : L"Все панели готовы · выберите класс заново";
-            else content.caption = guest_ ? L"Жду подтверждения хоста" : L"Миссия выбрана · жду готовности лодок";
-        } else if (!tab && now < noticeUntil_) content.caption = notice_;
+                content.caption = guest_ ? l10n::overlayBoatReadySelectClassClickReady() : l10n::overlayAllPanelsReadyReselectClass();
+            else content.caption = guest_ ? l10n::overlayWaitingHostConfirmation() : l10n::overlayMissionSelectedWaitingBoats();
+        } else if (!tab && now < noticeUntil_) content.caption = l10n::display(notice_);
         return;
     }
     const auto scores = preview ? matchedScores() : *nativeReturn_->scores;
     content = {};
     content.score = content.patrol = true;
-    content.caption = preview ? L"Сверь итоги · Ctrl+Shift+F9 сохранить · Ctrl+Shift+F8 перечитать" : L"Итоги похода";
+    content.caption = preview ? l10n::overlayScorePreviewKeys() : l10n::overlayPatrolResults();
     if (!preview && nativeReturn_->orders == Orders::patrol)
         content.caption = progressText(*nativeReturn_);
     const auto row = [&](int index, const sh3::patrol::Score& value) {
@@ -1761,7 +1762,7 @@ void CareerPanel::drawMultiplayer(HWND window, const PanelGraphics& graphics) {
         drawNative(window, false, graphics);
     } catch (const std::exception& error) {
         nativeMessage_ = error.what();
-        ImGui::TextWrapped("%s", nativeMessage_.c_str());
+        ImGui::TextWrapped("%s", l10n::display(nativeMessage_).c_str());
     }
 }
 
@@ -1770,7 +1771,7 @@ void ReturnPanel::draw(HWND window, bool guest, const std::filesystem::path& log
     namespace fs = std::filesystem;
     const auto cfg = configDirectory();
     if (cfg.empty()) {
-        ImGui::TextWrapped("Не найдена папка документов SH3.");
+        ImGui::TextWrapped(l10n::textSh3DocumentsFolderNotFound());
         return;
     }
     const auto careers = cfg / "Careers";
@@ -1797,7 +1798,7 @@ void ReturnPanel::draw(HWND window, bool guest, const std::filesystem::path& log
             }
             if (plan_) {
                 plan_.reset();
-                notice_ = "Подходят несколько карьер. Выбери исходную запись.";
+                notice_ = l10n::textMultipleCareersMatchSelectOriginalSave();
                 return;
             }
             plan_ = std::move(match);
@@ -1805,15 +1806,16 @@ void ReturnPanel::draw(HWND window, bool guest, const std::filesystem::path& log
         if (plan_)
             source_ = plan_->source;
         else
-            notice_ = "Выбери исходный Patrols_0.cfg, чтобы сверить приказ и оснащение.";
+            notice_ = l10n::textSelectOriginalPatrols0CfgVerify();
     };
     try {
-        bool refresh = ImGui::Button("Последний отчёт") || !opened_;
+        bool refresh = ImGui::Button(l10n::textLatestReport()) || !opened_;
         opened_ = true;
         if (refresh) {
             selected_.clear();
             fs::file_time_type latest = fs::file_time_type::min();
-            for (const auto& dir : {logs, logs.parent_path().parent_path() / "v26" / "logs"}) {
+            for (const auto& dir : {logs, logs.parent_path().parent_path() / "v27" / "logs",
+                                    logs.parent_path().parent_path() / "v26" / "logs"}) {
                 if (!fs::is_directory(dir)) continue;
                 for (const auto& child : fs::directory_iterator(dir)) {
                     const auto file = child.path() / "results.state";
@@ -1826,7 +1828,7 @@ void ReturnPanel::draw(HWND window, bool guest, const std::filesystem::path& log
             }
         }
         ImGui::SameLine();
-        if (ImGui::Button("Выбрать results.state")) {
+        if (ImGui::Button(l10n::textSelectResultsState())) {
             const auto file = selectFile(window, FileMode::results, logs);
             if (!file.empty()) {
                 selected_ = file.parent_path();
@@ -1839,11 +1841,11 @@ void ReturnPanel::draw(HWND window, bool guest, const std::filesystem::path& log
             invalidate();
         }
         if (selected_.empty()) {
-            ImGui::TextWrapped("Подтверди таблицу итогов на хосте или выбери results.state в своей папке logs.");
+            ImGui::TextWrapped(l10n::textConfirmScoresHostOrSelectResults());
             return;
         }
         ImGui::TextWrapped("%s", selected_.filename().u8string().c_str());
-        if (ImGui::Button("Указать sh3.exe")) {
+        if (ImGui::Button(l10n::textLocateSh3Exe())) {
             const auto file = selectFile(window, FileMode::game, game_);
             if (!file.empty()) {
                 game_ = file.parent_path();
@@ -1851,81 +1853,81 @@ void ReturnPanel::draw(HWND window, bool guest, const std::filesystem::path& log
             }
         }
         ImGui::SameLine();
-        if (ImGui::Button("Выбрать карьеру")) {
+        if (ImGui::Button(l10n::textSelectCareer())) {
             const auto path = selectFile(window, FileMode::patrol, careers);
             if (!path.empty()) {
                 if (!fs::equivalent(path.parent_path().parent_path(), careers))
-                    throw std::runtime_error("Выбери Patrols_0.cfg из Документы / SH3 / data / cfg / Careers.");
+                    throw std::runtime_error(l10n::textSelectPatrols0CfgFromDocuments());
                 source_ = path.parent_path();
                 refresh = true;
             }
         }
         if (game_.empty()) {
-            ImGui::TextWrapped("Укажи sh3.exe для чтения наград и приказов флотилии.");
+            ImGui::TextWrapped(l10n::textLocateSh3ExeLoadAwardsFlotilla());
             return;
         }
-        if (ImGui::Checkbox("Моя лодка потеряна (для старых отчётов)", &lost_)) refresh = true;
+        if (ImGui::Checkbox(l10n::textMyBoatLostOlderReports(), &lost_)) refresh = true;
         if (refresh || (plan_ == std::nullopt && notice_.empty())) inspect();
         if (plan_) {
             const auto& p = *plan_;
-            ImGui::SeparatorText("Личный результат");
+            ImGui::SeparatorText(l10n::textPersonalResults());
             ImGui::TextWrapped("%s   /   %s   /   %s GMT", p.source.filename().u8string().c_str(), p.boat.c_str(),
                                dateText(p.end).c_str());
-            ImGui::TextWrapped("Квадрат %s · %s", p.grid.c_str(),
-                               p.seconds < 0        ? "не достигнут"
-                               : p.seconds == 86400 ? "патруль выполнен"
-                                                    : "достигнут, патруль не завершён");
-            ImGui::TextWrapped("Торговый тоннаж %d т   ·   Военный %d т", p.score.merchantTonnage,
+            ImGui::TextWrapped(l10n::textGrid(), p.grid.c_str(),
+                               p.seconds < 0        ? l10n::textNotReached()
+                               : p.seconds == 86400 ? l10n::textPatrolComplete()
+                                                    : l10n::textReachedPatrolIncomplete());
+            ImGui::TextWrapped(l10n::textMerchantTonnageTWarshipsT(), p.score.merchantTonnage,
                                p.score.warshipTonnage);
-            ImGui::TextWrapped("Заслуги %+.2f   ·   Баланс %.2f", p.score.renownHundredths / 100., p.balance);
-            ImGui::TextWrapped("Награды рассчитываются по правилам CO-OP и порогам Basic.cfg.");
-            ImGui::TextWrapped("Новые награды капитана %d   ·   Экипаж %d чел.", p.medals, p.crew);
-            ImGui::TextWrapped("Знаки подводника %d   ·   Железные кресты II класса %d", p.badges, p.crosses);
+            ImGui::TextWrapped(l10n::textRenownBalance(), p.score.renownHundredths / 100., p.balance);
+            ImGui::TextWrapped(l10n::textAwardsFollowCoopRulesThresholdsBasic());
+            ImGui::TextWrapped(l10n::textNewCaptainAwardsCrew(), p.medals, p.crew);
+            ImGui::TextWrapped(l10n::textUBoatBadgesIronCrosses2Nd(), p.badges, p.crosses);
             if (p.lost)
-                ImGui::TextWrapped("Замена на %s того же класса с сохранением экипажа и оснащения.",
+                ImGui::TextWrapped(l10n::textReplacementBoatKeepsSameClassCrew(),
                                    p.replacement.c_str());
-            ImGui::SeparatorText("Следующий выход");
+            ImGui::SeparatorText(l10n::textNextDeparture());
             ImGui::TextWrapped("%s   ·   %s GMT   ·   %s", p.name.c_str(), dateText(p.nextDate).c_str(),
                                p.nextGrid.c_str());
             if (fs::exists(p.source.parent_path() / p.name)) {
-                ImGui::TextWrapped("Продолжение с таким именем уже есть. Повторное начисление заблокировано.");
+                ImGui::TextWrapped(l10n::textThisContinuationAlreadyExistsResultsCannot());
             } else {
                 ImGui::TextWrapped(
-                    "Закрой SH3. Будет создана отдельная карьера. Исходные сохранения останутся на месте.");
-                if (ImGui::Button("Создать продолжение в SH3")) {
-                    if (!sh3::gameProcesses().empty()) throw std::runtime_error("Сначала закрой SH3.");
+                    l10n::textCloseSh3SeparateCareerWillBe());
+                if (ImGui::Button(l10n::textCreateContinuationSh3())) {
+                    if (!sh3::gameProcesses().empty()) throw std::runtime_error(l10n::textCloseSh3First());
                     sh3::patrol::applyReturn(p);
-                    notice_ = "Копия создана. В SH3 выбери " + p.name + " и запись «До похода».";
+                    notice_ = l10n::textCopyCreatedSh3Select() + p.name + l10n::textBeforeMissionSuffix();
                 }
             }
         }
     } catch (const std::exception& e) {
         notice_ = e.what();
     }
-    if (!notice_.empty()) ImGui::TextWrapped("%s", notice_.c_str());
+    if (!notice_.empty()) ImGui::TextWrapped("%s", l10n::display(notice_).c_str());
 }
 
 void CareerPanel::draw(HWND window, const PanelGraphics& graphics, ReturnPanel& returns) {
     if (!ImGui::BeginTabBar("careerTabs")) return;
-    if (ImGui::BeginTabItem("Совместный выход")) {
+    if (ImGui::BeginTabItem(l10n::departureTab())) {
         try {
             drawNative(window, true, graphics);
         } catch (const std::exception& error) {
             nativeMessage_ = error.what();
-            ImGui::TextWrapped("%s", nativeMessage_.c_str());
+            ImGui::TextWrapped("%s", l10n::display(nativeMessage_).c_str());
         }
         ImGui::EndTabItem();
     }
-    if (ImGui::BeginTabItem("Возвращение")) {
+    if (ImGui::BeginTabItem(l10n::returnTab())) {
         returns.draw(window,guest_,directory_.parent_path() / "logs",gamePath_);
         ImGui::EndTabItem();
     }
-    if (roomRoster_.size() <= 2 && ImGui::BeginTabItem("Архив кампании")) {
-        ImGui::TextWrapped("Архив запускает поход со штатной комплектацией LAN.");
+    if (roomRoster_.size() <= 2 && ImGui::BeginTabItem(l10n::archiveTab())) {
+        ImGui::TextWrapped(l10n::textArchivedCampaignsUseDefaultLanLoadout());
         const auto state = nativeStartup_.status().state;
         if (!guest_ && nativeEnabled_ &&
             state != sh3::patrol::State::waiting && state != sh3::patrol::State::applied &&
-            ImGui::SmallButton("Использовать архив в этой комнате")) {
+            ImGui::SmallButton(l10n::textUseArchiveThisRoom())) {
             nativeEnabled_ = false;
             resetShare();
         }
@@ -1935,7 +1937,7 @@ void CareerPanel::draw(HWND window, const PanelGraphics& graphics, ReturnPanel& 
         } catch (const std::exception& error) {
             message_ = error.what();
         }
-        if (!message_.empty()) ImGui::TextWrapped("%s", message_.c_str());
+        if (!message_.empty()) ImGui::TextWrapped("%s", l10n::display(message_).c_str());
         ImGui::EndTabItem();
     }
     ImGui::EndTabBar();
@@ -1947,7 +1949,7 @@ void CareerPanel::commit(sh3::career::Campaign campaign) {
 }
 
 void CareerPanel::drawLocalSetup(HWND window, const Manifest& mission) {
-    if (ImGui::SmallButton("Выбрать sh3.exe")) {
+    if (ImGui::SmallButton(l10n::textSelectSh3Exe())) {
         const auto file = selectFile(window, FileMode::game, gamePath_);
         if (!file.empty()) {
             gamePath_ = file.parent_path();
@@ -1957,15 +1959,15 @@ void CareerPanel::drawLocalSetup(HWND window, const Manifest& mission) {
     ImGui::SameLine();
     ImGui::SetNextItemWidth(120);
     int locale = german_ ? 1 : 0;
-    const char* languages[]{"English", "German"};
-    if (ImGui::Combo("Миссии SH3", &locale, languages, 2)) {
+    const char* languages[]{l10n::englishLabel(), l10n::germanLabel()};
+    if (ImGui::Combo(l10n::textSh3Missions(), &locale, languages, 2)) {
         german_ = locale == 1;
         preparedMission_.clear();
     }
     if (!gamePath_.empty()) ImGui::TextWrapped("%s", gamePath_.u8string().c_str());
 
     const auto boat = sh3::career::boatDisplayName(mission, gamePath_);
-    ImGui::TextWrapped("В штатном лобби выбери %s. Проверь модель перед стартом матча.", boat.c_str());
+    ImGui::TextWrapped(l10n::textSelectSh3LobbyCheckModelBefore(), boat.c_str());
     const auto now = std::chrono::steady_clock::now();
     if (!cfgPath_.empty() && now >= nextLocalRead_) {
         localClass_ = sh3::realism::selectedClass(cfgPath_, guest_ ? 1u : 0u);
@@ -1973,38 +1975,38 @@ void CareerPanel::drawLocalSetup(HWND window, const Manifest& mission) {
         nextLocalRead_ = now + std::chrono::seconds(1);
     }
     if (!localClass_.empty() && localClass_ != mission.boatClass) {
-        ImGui::TextWrapped("Последний выбор SH3 для этого места — %s. В карьере задана %s.",
+        ImGui::TextWrapped(l10n::textLastSh3SelectionThisSlotCareer(),
                            localClass_.c_str(), mission.boatClass.c_str());
     }
     if (mission.realism >= 0 && !cfgPath_.empty()) {
         const auto file = cfgPath_ / "GameplaySettings.cfg";
         const bool matches = localRealism_ == mission.realism;
-        ImGui::TextUnformatted(matches ? "В файле SH3 выставлен реализм кампании." :
-                                        "Реализм кампании готов к применению на этом ПК.");
-        if (!matches && ImGui::SmallButton("Применить реализм к SH3")) {
+        ImGui::TextUnformatted(matches ? l10n::textSh3FileMatchesCampaignRealismSettings() :
+                                        l10n::textCampaignRealismSettingsReadyApplyThis());
+        if (!matches && ImGui::SmallButton(l10n::textApplyRealismSettingsSh3())) {
             if (!sh3::gameProcesses().empty()) {
-                message_ = "Закрой SH3, примени настройки и запусти игру снова.";
+                message_ = l10n::textCloseSh3ApplySettingsRestartGame();
             } else {
                 sh3::realism::apply(file, mission.realism);
                 nextLocalRead_ = {};
-                message_ = "Настройки записаны. SH3 прочитает их при запуске.";
+                message_ = l10n::textSettingsSavedSh3WillLoadThem();
             }
         }
     }
 }
 
 void CareerPanel::drawProgress(const sh3::career::PortView& state, bool guest) const {
-    ImGui::Text("%s GMT  ·  Поход %d  ·  Квадрат %s", dateText(state.mission.date).c_str(),
+    ImGui::Text(l10n::textPatrolAndGrid(), dateText(state.mission.date).c_str(),
                 state.mission.patrol, state.mission.grid.c_str());
-    ImGui::TextUnformatted(state.underway ? "Поход открыт" : "Подготовка в порту");
-    if (state.mission.zone) ImGui::TextUnformatted("Приказ · достичь заданного района");
-    if (state.mission.tonnageGoal) ImGui::Text("Приказ · потопить %d т вражеского флота", state.mission.tonnageGoal);
-    showTotals(guest ? "Твой итог" : "Итог хоста", guest ? state.guest : state.host);
-    if (!guest) showTotals("Итог гостя", state.guest);
+    ImGui::TextUnformatted(state.underway ? l10n::textPatrolUnderway() : l10n::textPreparingPort());
+    if (state.mission.zone) ImGui::TextUnformatted(l10n::textOrdersReachAssignedArea());
+    if (state.mission.tonnageGoal) ImGui::Text(l10n::textOrdersSinkTEnemyShipping(), state.mission.tonnageGoal);
+    showTotals(guest ? l10n::textPersonalTotal() : l10n::textHostTotal(), guest ? state.guest : state.host);
+    if (!guest) showTotals(l10n::textGuestTotal(), state.guest);
     if (state.last) {
         const auto& personal = guest ? state.last->guest : state.last->host;
-        ImGui::Text("Последний поход  ·  %d т  ·  %s заслуг", personal.tonnage, renownText(personal.renownTenths).c_str());
-        if (state.last->completed) ImGui::Text("Приказ · %s", *state.last->completed ? "выполнен" : "не выполнен");
+        ImGui::Text(l10n::textLastPatrolTRenown(), personal.tonnage, renownText(personal.renownTenths).c_str());
+        if (state.last->completed) ImGui::Text(l10n::textOrders(), *state.last->completed ? l10n::textComplete() : l10n::textIncomplete());
     }
 }
 
@@ -2015,13 +2017,13 @@ void CareerPanel::install(const Manifest& mission) {
 
 void CareerPanel::drawSetup(HWND window, const PanelGraphics& graphics) {
     bool visible = true;
-    if (!ImGui::BeginPopupModal("Кампания CO-OP", &visible)) return;
+    if (!ImGui::BeginPopupModal(l10n::textCoopCampaign(), &visible)) return;
     bool close = false;
     try {
         graphics.drawLogo(166);
-        ImGui::SeparatorText(editing_ ? "Настройки похода" : "Создание кампании");
+        ImGui::SeparatorText(editing_ ? l10n::textPatrolSettings() : l10n::textCampaignSetup());
         if (!editing_) {
-            if (ImGui::Button("Импортировать карьеру (.psc)")) {
+            if (ImGui::Button(l10n::textImportCareerPsc())) {
                 const auto source = selectFile(window, FileMode::careerSave,
                                                cfgPath_.empty() ? cfgPath_ : cfgPath_ / "Careers");
                 if (!source.empty()) {
@@ -2030,7 +2032,7 @@ void CareerPanel::drawSetup(HWND window, const PanelGraphics& graphics) {
                 }
             }
             ImGui::SameLine();
-            if (ImGui::Button("Открыть архив кампании")) {
+            if (ImGui::Button(l10n::textOpenCampaignArchive())) {
                 const auto source = selectFile(window, FileMode::openArchive, directory_);
                 if (!source.empty()) {
                     const auto archived = sh3::career::load(source);
@@ -2045,32 +2047,32 @@ void CareerPanel::drawSetup(HWND window, const PanelGraphics& graphics) {
         if (!close && draft_) {
             auto& m = draft_->next;
             ImGui::Text("%s   ·   %s   ·   %s", m.boat.c_str(), m.boatClass.c_str(), m.grid.c_str());
-            ImGui::SeparatorText("Приказы");
+            ImGui::SeparatorText(l10n::textOrdersLabel());
             ImGui::SetNextItemWidth(130);
-            ImGui::InputInt("Тоннаж цели, т  (0 — отключить)", &m.tonnageGoal, 0);
+            ImGui::InputInt(l10n::textTargetTonnageT0Disable(), &m.tonnageGoal, 0);
             bool zone = m.zone.has_value();
-            if (ImGui::Checkbox("Добавить достижение района", &zone)) {
+            if (ImGui::Checkbox(l10n::textAddArrivalObjective(), &zone)) {
                 if (zone) m.zone = sh3::career::PatrolZone{0, 0, 20};
                 else m.zone.reset();
             }
             if (m.zone) {
                 ImGui::SetNextItemWidth(130);
-                ImGui::InputDouble("Long редактора миссий, м", &m.zone->longitude, 0, 0, "%.0f");
+                ImGui::InputDouble(l10n::textMissionEditorLongitudeM(), &m.zone->longitude, 0, 0, "%.0f");
                 ImGui::SetNextItemWidth(130);
-                ImGui::InputDouble("Lat редактора миссий, м", &m.zone->latitude, 0, 0, "%.0f");
+                ImGui::InputDouble(l10n::textMissionEditorLatitudeM(), &m.zone->latitude, 0, 0, "%.0f");
                 ImGui::SetNextItemWidth(130);
-                ImGui::InputDouble("Радиус района, км", &m.zone->radiusKm, 0, 0, "%.1f");
+                ImGui::InputDouble(l10n::textAreaRadiusKm(), &m.zone->radiusKm, 0, 0, "%.1f");
             }
-            ImGui::SeparatorText("Реализм");
+            ImGui::SeparatorText(l10n::textRealism());
             realismOptions(m.realism, cfgPath_ / "GameplaySettings.cfg");
-            if (ImGui::Button(editing_ ? "Сохранить настройки" : "Создать кампанию")) {
+            if (ImGui::Button(editing_ ? l10n::textSaveSettings() : l10n::textCreateCampaign())) {
                 if (!sh3::career::validSettings(m)) {
-                    setupMessage_ = "Проверь параметры приказа. Нужна хотя бы одна цель.";
+                    setupMessage_ = l10n::textCheckOrdersAtLeastOneObjective();
                 } else {
                     if (editing_) {
                         m.revision = campaign_->next.revision + 1;
                         draft_->underway = false;
-                        if (!sh3::career::validSettings(m)) throw std::runtime_error("Достигнут предел правок похода.");
+                        if (!sh3::career::validSettings(m)) throw std::runtime_error(l10n::textPatrolEditLimitReached());
                     }
                     commit(*draft_);
                     resetReports();
@@ -2079,12 +2081,12 @@ void CareerPanel::drawSetup(HWND window, const PanelGraphics& graphics) {
                 }
             }
         } else if (!close) {
-            ImGui::TextWrapped("Выбери .psc после выхода из порта или открой сохранённый архив кампании CO-OP.");
+            ImGui::TextWrapped(l10n::textSelectPscSavedAfterLeavingPort());
         }
     } catch (const std::exception& error) {
         setupMessage_ = error.what();
     }
-    if (!close && !setupMessage_.empty()) ImGui::TextWrapped("%s", setupMessage_.c_str());
+    if (!close && !setupMessage_.empty()) ImGui::TextWrapped("%s", l10n::display(setupMessage_).c_str());
     if (close) {
         draft_.reset();
         setupMessage_.clear();
@@ -2096,11 +2098,11 @@ void CareerPanel::drawSetup(HWND window, const PanelGraphics& graphics) {
 void CareerPanel::drawHost(HWND window, const PanelGraphics& graphics) {
     if (!campaign_) {
         if (fileError_) {
-            ImGui::TextWrapped("Исправь или восстанови файл кампании и перезапусти панель.");
+            ImGui::TextWrapped(l10n::textRepairOrRestoreCampaignFileRestart());
             ImGui::TextWrapped("%s", file_.u8string().c_str());
             return;
         }
-        if (ImGui::Button("Создать или открыть кампанию")) {
+        if (ImGui::Button(l10n::textCreateOrOpenCampaign())) {
             editing_ = false;
             draft_.reset();
             setupMessage_.clear();
@@ -2114,26 +2116,26 @@ void CareerPanel::drawHost(HWND window, const PanelGraphics& graphics) {
     drawProgress(state, false);
     const auto& mission = state.mission;
     const auto* guest = matchingGuest();
-    if (ImGui::SmallButton("Экспорт кампании")) {
+    if (ImGui::SmallButton(l10n::textExportCampaign())) {
         const auto destination = selectFile(window, FileMode::saveArchive, directory_);
         if (!destination.empty()) {
             sh3::career::save(destination, *campaign_);
-            message_ = "Архив кампании записан.";
+            message_ = l10n::textCampaignArchiveSaved();
         }
     }
     ImGui::SameLine();
-    if (ImGui::SmallButton(state.underway ? "Переподготовить поход" : "Настройки похода")) {
+    if (ImGui::SmallButton(state.underway ? l10n::textPreparePatrolAgain() : l10n::textPatrolSettings())) {
         editing_ = true;
         draft_ = campaign_;
-        setupMessage_ = state.underway ? "Сохранение настроек вернёт этот поход в подготовку. Итоги прошлых походов сохранятся." : "";
+        setupMessage_ = state.underway ? l10n::textSavingSettingsReturnsThisPatrolPreparation() : "";
         beginSetup();
     }
 
     drawLocalSetup(window, mission);
     if (!state.underway) {
-        ImGui::TextUnformatted(guest && guest->ready ? "Гость готов" : "Ожидаю готовности гостя");
+        ImGui::TextUnformatted(guest && guest->ready ? l10n::textGuestReady() : l10n::textWaitingGuestReadiness());
         if (guest && guest->ready && !gamePath_.empty()) {
-            if (ImGui::Button("Подготовить поход")) {
+            if (ImGui::Button(l10n::textPreparePatrol())) {
                 auto updated = sh3::career::prepare(*campaign_, *guest);
                 install(updated.next);
                 commit(std::move(updated));
@@ -2142,77 +2144,77 @@ void CareerPanel::drawHost(HWND window, const PanelGraphics& graphics) {
             }
         } else {
             ImGui::BeginDisabled();
-            ImGui::Button("Подготовить поход");
+            ImGui::Button(l10n::textPreparePatrol());
             ImGui::EndDisabled();
         }
     } else {
-        ImGui::TextWrapped("Создай штатную LAN-игру с миссией %s. Лодка хоста — %s.",
+        ImGui::TextWrapped(l10n::textHostLanGameSh3WithMission(),
                            sh3::career::missionName(mission).c_str(), mission.boat.c_str());
-        if (ImGui::SmallButton("Установить миссию повторно")) {
+        if (ImGui::SmallButton(l10n::textReinstallMission())) {
             install(mission);
             message_.clear();
         }
-        if (guest && guest->report && ImGui::SmallButton("Подставить отчёт гостя")) guestFields_.set(*guest->report);
+        if (guest && guest->report && ImGui::SmallButton(l10n::textUseGuestReport())) guestFields_.set(*guest->report);
         drawFinish();
     }
     drawSetup(window, graphics);
 }
 
 void CareerPanel::drawFinish() {
-    ImGui::SeparatorText("Отчёты и итоги похода");
-    ImGui::TextWrapped("Введи данные из результатов SH3. Таблица Tab показывает опубликованные отчёты игроков.");
-    hostFields_.draw("Хост");
-    if (ImGui::SmallButton("Опубликовать отчёт хоста")) {
+    ImGui::SeparatorText(l10n::textPatrolReportsResults());
+    ImGui::TextWrapped(l10n::textManualResultsHint());
+    hostFields_.draw(l10n::textHost());
+    if (ImGui::SmallButton(l10n::textPublishHostReport())) {
         if (const auto result = hostFields_.read(false)) {
             hostReport_ = result;
-            message_ = "Отчёт хоста опубликован.";
+            message_ = l10n::textHostReportPublished();
         } else {
-            message_ = "Проверь тоннаж и число судов.";
+            message_ = l10n::textCheckTonnageShipCount();
         }
     }
-    guestFields_.draw("Гость");
+    guestFields_.draw(l10n::textGuest());
     ImGui::SetNextItemWidth(199);
-    const char* outcomes[]{"Выбери итог приказа", "Выполнено", "Не выполнено"};
-    ImGui::Combo("Приказы SH3", &outcome_, outcomes, 3);
+    const char* outcomes[]{l10n::textSelectObjectiveOutcome(), l10n::textCompleteLabel(), l10n::textIncompleteLabel()};
+    ImGui::Combo(l10n::textSh3Orders(), &outcome_, outcomes, 3);
     ImGui::SetNextItemWidth(180);
-    ImGui::InputTextWithHint("Дата возвращения GMT", "ГГГГ-ММ-ДД ЧЧ:ММ", returnDate_.data(), returnDate_.size());
-    if (!gameDate_.empty() && ImGui::SmallButton("Взять время SH3")) setText(returnDate_, dateText(gameDate_));
-    if (ImGui::Button("Завершить поход")) {
+    ImGui::InputTextWithHint(l10n::textReturnDateGmt(), l10n::textDateFormat(), returnDate_.data(), returnDate_.size());
+    if (!gameDate_.empty() && ImGui::SmallButton(l10n::textUseSh3Time())) setText(returnDate_, dateText(gameDate_));
+    if (ImGui::Button(l10n::textFinishPatrol())) {
         const auto date = dateDigits(returnDate_.data());
         if (!hostFields_.read(true) || !guestFields_.read(true) || !outcome_ ||
             !sh3::career::validDate(date) || date < campaign_->next.date) {
-            message_ = "Проверь итог приказа, тоннаж, заслуги и дату возвращения. Она должна быть не раньше выхода.";
+            message_ = l10n::textCheckObjectiveTonnageRenownReturnDate();
         } else {
-            ImGui::OpenPopup("Подтвердить итоги");
+            ImGui::OpenPopup(l10n::textConfirmResults());
         }
     }
-    if (ImGui::BeginPopupModal("Подтвердить итоги", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::TextUnformatted("Записать результаты капитанам и открыть следующий поход?");
+    if (ImGui::BeginPopupModal(l10n::textConfirmResults(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextUnformatted(l10n::textRecordResultsBothCaptainsStartNext());
         bool complete = false;
-        if (ImGui::Button("Записать итоги")) {
+        if (ImGui::Button(l10n::textRecordResults())) {
             complete = true;
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
-        if (ImGui::Button("Назад")) ImGui::CloseCurrentPopup();
+        if (ImGui::Button(l10n::textBack())) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
         if (complete) {
             commit(sh3::career::finish(*campaign_, dateDigits(returnDate_.data()),
                    *hostFields_.read(true), *guestFields_.read(true), outcome_ == 1));
             resetReports();
-            message_ = "Итоги сохранены. Можно готовить следующий поход.";
+            message_ = l10n::textResultsSavedNextPatrolCanNow();
         }
     }
 }
 
 void CareerPanel::drawGuest(HWND window) {
     if (!remote_) {
-        ImGui::TextUnformatted("Ожидаю данные карьеры от хоста.");
+        ImGui::TextUnformatted(l10n::textWaitingCareerDataFromHost());
         return;
     }
     if (identity_.empty()) identity_ = sh3::career::guestIdentity(directory_ / "guest.id", sh3::newRoomCode());
     if (!remote_->guestId.empty() && remote_->guestId != identity_) {
-        ImGui::TextWrapped("Эта кампания привязана к другому профилю гостя.");
+        ImGui::TextWrapped(l10n::textThisCampaignLinkedDifferentGuestProfile());
         return;
     }
     drawProgress(*remote_, true);
@@ -2220,28 +2222,28 @@ void CareerPanel::drawGuest(HWND window) {
     const auto name = sh3::career::missionName(remote_->mission);
     if (preparedMission_ != name) {
         ImGui::BeginDisabled(gamePath_.empty());
-        const bool prepare = ImGui::Button(remote_->underway ? "Установить миссию" : "Установить миссию и отметить готовность");
+        const bool prepare = ImGui::Button(remote_->underway ? l10n::textInstallMission() : l10n::textInstallMissionMarkReady());
         ImGui::EndDisabled();
         if (prepare) {
             install(remote_->mission);
             message_.clear();
         }
     } else if (!remote_->underway) {
-        ImGui::TextUnformatted("Готовность отправлена хосту.");
-        if (ImGui::SmallButton("Снять готовность")) preparedMission_.clear();
+        ImGui::TextUnformatted(l10n::textReadinessSentHost());
+        if (ImGui::SmallButton(l10n::textCancelReadiness())) preparedMission_.clear();
     }
     if (!remote_->underway) return;
 
-    ImGui::TextWrapped("Войди в штатную LAN-игру хоста с миссией %s и займи второе место.", name.c_str());
-    ImGui::SeparatorText("Личный отчёт");
-    guestFields_.draw("Гость");
-    if (ImGui::Button("Опубликовать отчёт гостя")) {
+    ImGui::TextWrapped(l10n::textJoinHostLanGameMissionTake(), name.c_str());
+    ImGui::SeparatorText(l10n::textPersonalReport());
+    guestFields_.draw(l10n::textGuest());
+    if (ImGui::Button(l10n::textPublishGuestReport())) {
         const auto report = guestFields_.read(false);
         if (report) {
             submitted_ = report;
-            message_ = "Отчёт опубликован. Хост сможет подставить его в итоги.";
+            message_ = l10n::textReportPublishedHostCanIncludeResults();
         } else {
-            message_ = "Проверь тоннаж, заслуги и число судов.";
+            message_ = l10n::textCheckTonnageRenownShipCount();
         }
     }
 }

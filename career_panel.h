@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ui_text.h"
 #include <windows.h>
 #include "career.h"
 #include "career_return.h"
@@ -191,7 +192,7 @@ private:
     std::filesystem::path nativeJournal_, nativeSource_;
     sh3::career::SavedLoadout nativeLoadout_;
     std::filesystem::path specsGame_;
-    std::string specsType_, hostName_ = "Хост", guestName_ = "Гость";
+    std::string specsType_, hostName_ = l10n::textHost(), guestName_ = l10n::textGuest();
     sh3::career::BoatSpecs specs_;
     std::array<std::string, 19> previewEquipment_{};
     std::vector<sh3::career::BoatLayer> previewLayers_;

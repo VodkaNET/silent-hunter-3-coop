@@ -1,5 +1,6 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include "ui_text.h"
 #include "panel_images.h"
 #include "player_profile.h"
 
@@ -15,7 +16,7 @@ std::string pickAvatar(HWND owner) {
     wchar_t file[32768]{};
     OPENFILENAMEW dialog{sizeof(dialog)};
     dialog.hwndOwner = owner;
-    dialog.lpstrFilter = L"Аватар 50×50 (*.png;*.jpg;*.jpeg;*.bmp)\0*.png;*.jpg;*.jpeg;*.bmp\0";
+    dialog.lpstrFilter = l10n::overlayAvatarFilter();
     dialog.lpstrFile = file;
     dialog.nMaxFile = static_cast<DWORD>(std::size(file));
     dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
@@ -33,16 +34,16 @@ std::string readAvatar(const std::filesystem::path& path) {
     if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))) ||
         FAILED(factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder)) ||
         FAILED(decoder->GetFrame(0, &frame)) || FAILED(frame->GetSize(&width, &height))) {
-        throw std::runtime_error("Не удалось открыть изображение.");
+        throw std::runtime_error(l10n::textNotOpenImage());
     }
     if (width != sh3::avatarSize || height != sh3::avatarSize)
-        throw std::runtime_error("Выбери изображение размером ровно 50×50 пикселей.");
+        throw std::runtime_error(l10n::textSelectImageExactly5050Pixels());
     std::string pixels(sh3::avatarBytes, '\0');
     if (FAILED(factory->CreateFormatConverter(&image)) ||
         FAILED(image->Initialize(frame.Get(), GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone,
                                  nullptr, 0, WICBitmapPaletteTypeCustom)) ||
         FAILED(image->CopyPixels(nullptr, width * 4, sh3::avatarBytes, reinterpret_cast<BYTE*>(pixels.data())))) {
-        throw std::runtime_error("Ошибка чтения аватара.");
+        throw std::runtime_error(l10n::textNotReadAvatar());
     }
     return pixels;
 }

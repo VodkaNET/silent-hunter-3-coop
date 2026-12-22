@@ -1,5 +1,6 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include "ui_text.h"
 #include <windows.h>
 #include <shellapi.h>
 #include <dwmapi.h>
@@ -276,7 +277,7 @@ std::filesystem::path executablePath() {
     wchar_t file[32768]{};
     const DWORD length = GetModuleFileNameW(nullptr, file, static_cast<DWORD>(std::size(file)));
     if (!length || length >= std::size(file)) {
-        throw std::runtime_error("Could not locate the panel executable.");
+        throw std::runtime_error(l10n::textNotLocatePanelExecutable());
     }
     return std::filesystem::path(file);
 }
@@ -312,11 +313,12 @@ PanelSettings readSettings() {
     const std::unique_ptr<wchar_t*, decltype(freeArgs)> args(
         CommandLineToArgvW(GetCommandLineW(), &count), freeArgs);
     auto** argv = args.get();
-    if (!argv) throw std::runtime_error("Could not read the panel arguments.");
+    if (!argv) throw std::runtime_error(l10n::textNotReadPanelArguments());
 
     PanelSettings result;
     result.logs = executable.parent_path() / L"logs";
     result.profile = executable.parent_path() / L"sh3-coop.ini";
+    l10n::load(result.profile.c_str());
     if (count == 3 && (std::wcscmp(argv[1], L"--host") == 0 || std::wcscmp(argv[1], L"--guest") == 0) &&
         argv[2][0]) {
         if (std::wcscmp(argv[1], L"--guest") == 0) result.role = sh3::LinkRole::guest;
@@ -324,7 +326,7 @@ PanelSettings readSettings() {
         result.logs = result.shared / L"logs";
         std::filesystem::create_directories(result.shared);
     } else if (count != 1) {
-        throw std::runtime_error("Usage: sh3_sync_panel_v27 [--host SHARED_FOLDER | --guest SHARED_FOLDER]");
+        throw std::runtime_error(l10n::textUsageSh3SyncPanelV28Host());
     } else if (_wcsicmp(executable.filename().c_str(), L"SH3-LAN-Host.exe") == 0) {
         result.lan.emplace();
         result.lan->roomCode = sh3::newRoomCode();
@@ -386,19 +388,19 @@ ImFont* setupStyle(float scale) {
     style.ScaleAllSizes(scale);
 
     wchar_t windows[MAX_PATH]{};
-    if (!GetWindowsDirectoryW(windows, MAX_PATH)) throw std::runtime_error("Windows directory unavailable.");
+    if (!GetWindowsDirectoryW(windows, MAX_PATH)) throw std::runtime_error(l10n::textWindowsDirectoryUnavailable());
     const auto font = std::filesystem::path(windows) / L"Fonts" / L"segoeui.ttf";
     auto& io = ImGui::GetIO();
 
     static ImVector<ImWchar> glyphs;
     ImFontGlyphRangesBuilder builder;
     builder.AddRanges(io.Fonts->GetGlyphRangesCyrillic());
-    builder.AddText("—…−→");
+    builder.AddText("—…−→’“”№");
     builder.BuildRanges(&glyphs);
 
     const auto fontPath = utf8(font.wstring());
     if (!io.Fonts->AddFontFromFileTTF(fontPath.c_str(), 16.0f * scale, nullptr, glyphs.Data)) {
-        throw std::runtime_error("Could not load Segoe UI.");
+        throw std::runtime_error(l10n::textNotLoadSegoeUi());
     }
     return io.Fonts->AddFontFromFileTTF(fontPath.c_str(), 26.0f * scale);
 }
@@ -414,18 +416,18 @@ OverlayContent scoreContent(const std::optional<sh3::career::PortView>& state) {
     if (state && state->underway) {
         host = state->hostReport ? &*state->hostReport : nullptr;
         guest = state->guestReport ? &*state->guestReport : nullptr;
-        result.caption = (host || guest) ? L"Поход · отчёты игроков" : L"Поход · отчётов пока нет";
+        result.caption = (host || guest) ? l10n::overlayPatrolPlayerReports() : l10n::overlayPatrolNoReportsYet();
     } else if (state && state->last) {
         host = &state->last->host;
         guest = &state->last->guest;
         result.caption = state->last->completed ?
-            (*state->last->completed ? L"Последний поход · выполнено" : L"Последний поход · не выполнено") :
-            L"Последний поход";
+            (*state->last->completed ? l10n::overlayLastPatrolComplete() : l10n::overlayLastPatrolIncomplete()) :
+            l10n::overlayLastPatrol();
     } else {
-        result.caption = L"Отчётов пока нет";
+        result.caption = l10n::overlayNoReportsYet();
     }
     const auto setRow = [](auto& row, const sh3::career::Result& report) {
-        row[1] = std::to_wstring(report.tonnage) + L" т";
+        row[1] = std::to_wstring(report.tonnage) + l10n::overlayTonnes();
         if (!report.ships) return;
         const auto& ships = *report.ships;
         row[2] = std::to_wstring(ships.merchant + ships.warship + ships.other);
@@ -458,7 +460,7 @@ void copyAddressRow(const std::string& value) {
     ImGui::TextUnformatted(value.c_str());
     ImGui::TableNextColumn();
     ImGui::PushID(value.c_str());
-    if (ImGui::SmallButton("Копировать")) ImGui::SetClipboardText(value.c_str());
+    if (ImGui::SmallButton(l10n::textCopy())) ImGui::SetClipboardText(value.c_str());
     ImGui::PopID();
 }
 
@@ -498,8 +500,8 @@ public:
     void initialize(HWND window, HINSTANCE instance) {
         window_ = window;
         scale_ = static_cast<float>(GetDpiForWindow(window)) / 96.0f;
-        if (!graphics_.initialize(window)) throw std::runtime_error("Could not initialize Direct3D 11.");
-        if (!graphics_.loadLogo()) throw std::runtime_error("Could not load the embedded Silent Hunter III logo.");
+        if (!graphics_.initialize(window)) throw std::runtime_error(l10n::textNotInitializeDirect3D11());
+        if (!graphics_.loadLogo()) throw std::runtime_error(l10n::textNotLoadEmbeddedSilentHunterIii());
 
         IMGUI_CHECKVERSION();
         ImGui::CreateContext();
@@ -509,7 +511,7 @@ public:
         SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animateIcons_, 0);
         platformReady_ = ImGui_ImplWin32_Init(window);
         renderReady_ = platformReady_ && ImGui_ImplDX11_Init(graphics_.device(), graphics_.context());
-        if (!renderReady_) throw std::runtime_error("Could not initialize Dear ImGui.");
+        if (!renderReady_) throw std::runtime_error(l10n::textNotInitializeDearImgui());
 
         if (paired_) {
             input_.start(window, gameStepMessage, gameMapStopMessage, gameTabMessage, gameScoreMessage, !guest_);
@@ -588,7 +590,7 @@ public:
     void frame() {
         if (width_ && height_) {
             if (!graphics_.resize(std::exchange(width_, 0), std::exchange(height_, 0))) {
-                throw std::runtime_error("Could not resize the Direct3D window.");
+                throw std::runtime_error(l10n::textNotResizeDirect3DWindow());
             }
         }
         ImGui_ImplDX11_NewFrame();
@@ -601,7 +603,7 @@ public:
                      ImGuiWindowFlags_NoSavedSettings);
         drawHeader();
         if (ImGui::BeginTabBar("mainTabs")) {
-            if (beginPanelTab("Комната", PanelTabIcon::hydrophone, animateIcons_ != FALSE)) {
+            if (beginPanelTab(l10n::textRoom(), PanelTabIcon::hydrophone, animateIcons_ != FALSE)) {
                 if (!controller_) drawJoin();
                 else {
                     if (settings_.lan) drawConnection();
@@ -616,20 +618,20 @@ public:
                 if (invited) multiplayerInviteShown_ = multiplayerInvite;
                 const auto multiplayerFlags = openInvite && multiplayerInvite ?
                     ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
-                if (beginPanelTab("Мультиплеер", PanelTabIcon::multiplayer, false, multiplayerFlags)) {
+                if (beginPanelTab(l10n::textMultiplayer(), PanelTabIcon::multiplayer, false, multiplayerFlags)) {
                     career_->drawMultiplayer(window_, graphics_);
                     ImGui::EndTabItem();
                 }
                 const auto careerFlags = openInvite && !multiplayerInvite ?
                     ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
-                if (beginPanelTab("Карьера", PanelTabIcon::captain, false, careerFlags)) {
+                if (beginPanelTab(l10n::textCareerLabel(), PanelTabIcon::captain, false, careerFlags)) {
                     career_->draw(window_, graphics_, returns_);
                     ImGui::EndTabItem();
                 }
             }
-            if (!career_ && settings_.lanGuest && beginPanelTab("Карьера", PanelTabIcon::captain)) {
+            if (!career_ && settings_.lanGuest && beginPanelTab(l10n::textCareerLabel(), PanelTabIcon::captain)) {
                 if (ImGui::BeginTabBar("careerTabs")) {
-                    if (ImGui::BeginTabItem("Возвращение")) {
+                    if (ImGui::BeginTabItem(l10n::returnTab())) {
                         returns_.draw(window_,true,settings_.logs,renownGame_);
                         ImGui::EndTabItem();
                     }
@@ -637,12 +639,12 @@ public:
                 }
                 ImGui::EndTabItem();
             }
-            if (paired_ && beginPanelTab("Опции", PanelTabIcon::gear)) {
+            if (paired_ && beginPanelTab(l10n::textOptions(), PanelTabIcon::gear)) {
                 drawMouseOptions();
                 if (controller_ && !guest_) drawHostOptions();
                 ImGui::EndTabItem();
             }
-            if (beginPanelTab("Debug", PanelTabIcon::bug)) {
+            if (beginPanelTab(l10n::debugTab(), PanelTabIcon::bug)) {
                 if (controller_) drawJournal();
                 drawRenown();
                 ImGui::EndTabItem();
@@ -651,7 +653,7 @@ public:
         }
         ImGui::End();
         ImGui::Render();
-        if (!graphics_.render(ImGui::GetDrawData())) throw std::runtime_error("The Direct3D device was lost.");
+        if (!graphics_.render(ImGui::GetDrawData())) throw std::runtime_error(l10n::textDirect3DDeviceLost());
     }
 
     void shortcut() {
@@ -712,24 +714,24 @@ private:
             discordSaveFailed_ = !WritePrivateProfileStringW(L"Discord", L"Enabled",
                 discordEnabled_ ? L"1" : L"0", settings_.profile.c_str());
         }
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Показывать в Discord статус, квадрат патруля, число игроков и время.");
-        if (discordSaveFailed_) ImGui::TextColored(warning, "Настройка действует до закрытия панели.");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip(l10n::textShowStatusPatrolGridPlayerCount());
+        if (discordSaveFailed_) ImGui::TextColored(warning, l10n::textThisSettingLastsUntilYouClose());
     }
 
     void drawJoin() {
-        beginCard("join", "Подключение по LAN");
+        beginCard("join", l10n::textJoinViaLan());
         ImGui::SetNextItemWidth(-1);
-        const bool enterAddress = ImGui::InputTextWithHint("##ip", "IPv4 хоста",
+        const bool enterAddress = ImGui::InputTextWithHint("##ip", l10n::textHostIpv4(),
             address_.data(), address_.size(), ImGuiInputTextFlags_EnterReturnsTrue);
         ImGui::SetNextItemWidth(-1);
-        const bool enterCode = ImGui::InputTextWithHint("##code", "Код комнаты",
+        const bool enterCode = ImGui::InputTextWithHint("##code", l10n::textRoomCode(),
             roomCode_.data(), roomCode_.size(), ImGuiInputTextFlags_EnterReturnsTrue);
-        ImGui::TextWrapped("В доверенной комнате хост может отправить копию карьеры и миссию. Панель установит их автоматически, сохранив твои файлы.");
-        if (ImGui::Button("Подключиться") || enterCode || (enterAddress && roomCode_[0])) {
+        ImGui::TextWrapped(l10n::textTrustedRoomHint());
+        if (ImGui::Button(l10n::textConnect()) || enterCode || (enterAddress && roomCode_[0])) {
             auto address = wide(address_.data());
             const auto code = sh3::parseRoomCode(wide(roomCode_.data()));
             if (!sh3::validIpv4Address(address) || code.empty()) {
-                joinError_ = "Введи IPv4 хоста и 12 символов кода из его панели.";
+                joinError_ = l10n::textEnterHostIpv4Address12Character();
             } else {
                 settings_.lan = sh3::LanSettings{std::move(address), code};
                 controller_ = std::make_unique<Controller>(settings_);
@@ -740,31 +742,31 @@ private:
             }
         }
         drawDiscord();
-        if (!joinError_.empty()) ImGui::TextColored(warning, "%s", joinError_.c_str());
+        if (!joinError_.empty()) ImGui::TextColored(warning, "%s", l10n::display(joinError_).c_str());
         ImGui::EndChild();
     }
 
     void drawConnection() {
         const auto& lan = *settings_.lan;
         if (!ImGui::BeginTable("roomLayout", 2, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_NoPadOuterX)) return;
-        ImGui::TableSetupColumn("Код комнаты", ImGuiTableColumnFlags_WidthFixed, 276.0f * scale_);
-        ImGui::TableSetupColumn("IPv4 хоста", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn(l10n::textRoomCode(), ImGuiTableColumnFlags_WidthFixed, 276.0f * scale_);
+        ImGui::TableSetupColumn(l10n::textHostIpv4(), ImGuiTableColumnFlags_WidthStretch);
         ImGui::TableNextColumn();
-        beginCard("roomCodeCard", "Код комнаты");
+        beginCard("roomCodeCard", l10n::textRoomCode());
         ImGui::PushFont(roomCodeFont_);
         ImGui::TextUnformatted(lan.roomCode.c_str());
         ImGui::PopFont();
-        if (ImGui::Button("Копировать код")) ImGui::SetClipboardText(lan.roomCode.c_str());
+        if (ImGui::Button(l10n::textCopyCode())) ImGui::SetClipboardText(lan.roomCode.c_str());
         ImGui::EndChild();
 
         players_.drawRoster(graphics_, scale_, view_.link.connected, view_.link.roster);
         ImGui::TableNextColumn();
-        beginCard("addressCard", "IPv4 хоста");
+        beginCard("addressCard", l10n::textHostIpv4());
         if (!guest_ && addresses_.empty()) {
-            ImGui::TextWrapped("Подключи ПК к локальной сети.");
+            ImGui::TextWrapped(l10n::textConnectPcLocalNetwork());
         } else if (ImGui::BeginTable("addresses", 2, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_NoPadOuterX)) {
-            ImGui::TableSetupColumn("Адрес", ImGuiTableColumnFlags_WidthStretch);
-            ImGui::TableSetupColumn("Действие", ImGuiTableColumnFlags_WidthFixed);
+            ImGui::TableSetupColumn(l10n::textAddress(), ImGuiTableColumnFlags_WidthStretch);
+            ImGui::TableSetupColumn(l10n::textAction(), ImGuiTableColumnFlags_WidthFixed);
             if (guest_) copyAddressRow(utf8(lan.address));
             else for (const auto& address : addresses_) copyAddressRow(utf8(address));
             ImGui::EndTable();
@@ -781,9 +783,9 @@ private:
 
     void drawMouseOptions() {
         using Mouse = sh3::MouseSensitivity;
-        beginCard("mouse", "Управление в SH3");
-        ImGui::TextUnformatted("Чувствительность мыши");
-        const auto reset = "Сбросить";
+        beginCard("mouse", l10n::textSh3Controls());
+        ImGui::TextUnformatted(l10n::textMouseSensitivity());
+        const auto reset = l10n::textReset();
         const float button = ImGui::CalcTextSize(reset).x + ImGui::GetStyle().FramePadding.x * 2;
         ImGui::SetNextItemWidth(std::max(80.f * scale_, std::min(360.f * scale_,
             ImGui::GetContentRegionAvail().x - button - ImGui::GetStyle().ItemSpacing.x)));
@@ -799,9 +801,9 @@ private:
             input_.setSensitivity(mousePercent_);
             saveMouse();
         }
-        ImGui::TextWrapped("Только для тебя, пока активно окно SH3. При 100 %% мышь работает как обычно.");
-        if (!input_.mouseReady()) ImGui::TextColored(warning, "Обработчик мыши недоступен.");
-        if (mouseSaveFailed_) ImGui::TextColored(warning, "Настройка действует до закрытия панели.");
+        ImGui::TextWrapped(l10n::textSensitivityHint());
+        if (!input_.mouseReady()) ImGui::TextColored(warning, l10n::textMouseControlUnavailable());
+        if (mouseSaveFailed_) ImGui::TextColored(warning, l10n::textThisSettingLastsUntilYouClose());
         ImGui::EndChild();
     }
 
@@ -812,17 +814,17 @@ private:
                          {start.x, start.y - 3*scale_}, 22*scale_);
         ImGui::Dummy({22*scale_, ImGui::GetTextLineHeight()});
         ImGui::SameLine();
-        ImGui::TextColored(teal, "Экспериментальные опции");
+        ImGui::TextColored(teal, l10n::textExperimentalOptions());
         auto& options = settings_.hostOptions;
-        bool changed = ImGui::Checkbox("Свободная карта",
+        bool changed = ImGui::Checkbox(l10n::textFreeMap(),
                                         &options.allowFastMap);
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Разрешить работу с картой на большом ускорении.");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip(l10n::textAllowMapControlsAtHighTime());
         ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted("Ожидание до ускорения");
+        ImGui::TextUnformatted(l10n::textDelayBeforeAcceleration());
         ImGui::SameLine();
         ImGui::SetNextItemWidth(116 * scale_);
         constexpr std::array delays{500, 1000, 2000};
-        constexpr const char* labels[]{"0,5 с", "1 с", "2 с"};
+        const char* labels[]{l10n::textHalfSecond(), l10n::textOneSecond(), l10n::textTwoSeconds()};
         int selected = options.stepDelayMs == 500 ? 0 : options.stepDelayMs == 1000 ? 1 : 2;
         if (ImGui::Combo("##accumulation", &selected, labels, static_cast<int>(std::size(labels)))) {
             options.stepDelayMs = delays[selected];
@@ -837,7 +839,7 @@ private:
             const bool savedDelay = WritePrivateProfileStringW(L"Host", L"SelectionDelayMs", delay.c_str(), path) != FALSE;
             saveFailed_ = !savedMap || !savedDelay;
         }
-        if (saveFailed_) ImGui::TextColored(warning, "Настройки действуют до закрытия панели.");
+        if (saveFailed_) ImGui::TextColored(warning, l10n::textTheseSettingsLastUntilYouClose());
         ImGui::EndChild();
     }
 
@@ -853,16 +855,24 @@ private:
         if (profile) ImGui::TableSetupColumn("Profile", ImGuiTableColumnFlags_WidthFixed, profileWidth);
         ImGui::TableNextColumn();
         graphics_.drawLogo(logo);
-        ImGui::TextColored(muted, "%s", !paired_ ? "Диагностика SH3" :
-                                    guest_ ? "CO-OP Tools   /   Гость" : "CO-OP Tools   /   Хост");
+        ImGui::TextColored(muted, "%s", !paired_ ? l10n::textSh3Diagnostics() :
+                                    guest_ ? l10n::textCoopToolsGuest() : l10n::textCoopToolsHost());
         ImGui::TableNextColumn();
-        if (controller_) drawProcess();
+        const float buttonX = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - 80 * scale_;
+        const auto top = ImGui::GetCursorPos();
+        ImGui::SetCursorPosX(buttonX);
+        if (drawLanguageSwitch(scale_)) languageSaveFailed_ = !l10n::save(settings_.profile.c_str());
+        if (controller_) {
+            ImGui::SetCursorPos(top);
+            drawProcess();
+        }
         if (profile) {
             ImGui::TableNextColumn();
             if (players_.drawProfile(window_, graphics_, scale_) && controller_)
                 controller_->submitPlayer(players_.local());
         }
         ImGui::EndTable();
+        if (languageSaveFailed_) ImGui::TextColored(warning, "%s", l10n::languageSaveError());
         ImGui::Spacing();
     }
 
@@ -874,9 +884,9 @@ private:
         ImGui::Dummy({8*scale_, ImGui::GetTextLineHeight()});
         ImGui::SameLine();
         if (ids_.size() > 1) {
-            const auto selected = live.pid ? "sh3.exe  ·  PID " + std::to_string(live.pid) : "Выбери процесс SH3";
+            const auto selected = live.pid ? "sh3.exe  ·  PID " + std::to_string(live.pid) : l10n::textSelectSh3Process();
             ImGui::BeginDisabled(!available());
-            ImGui::SetNextItemWidth(200*scale_);
+            ImGui::SetNextItemWidth(std::min(200*scale_, ImGui::GetContentRegionAvail().x - 90*scale_));
             if (ImGui::BeginCombo("##game-process", selected.c_str())) {
                 for (auto pid : ids_) {
                     const auto label = "sh3.exe  ·  PID " + std::to_string(pid);
@@ -887,7 +897,7 @@ private:
             }
             ImGui::EndDisabled();
         } else if (live.pid) ImGui::TextColored(teal, "sh3.exe  ·  PID %lu", live.pid);
-        else ImGui::TextColored(muted, "%s", view_.pending ? "Подключение к SH3…" : "Ожидаю sh3.exe");
+        else ImGui::TextColored(muted, "%s", view_.pending ? l10n::textConnectingSh3() : l10n::textWaitingSh3ExeLabel());
         if (ImGui::BeginTable("metrics", 3, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_NoPadOuterX)) {
             ImGui::TableSetupColumn("applied", ImGuiTableColumnFlags_WidthStretch, .8f);
             ImGui::TableSetupColumn("limit", ImGuiTableColumnFlags_WidthStretch, 1.15f);
@@ -897,30 +907,30 @@ private:
                 ImGui::TextColored(muted, "%s", label);
                 ImGui::TextWrapped("%s", value.c_str());
             };
-            metric("Применено", live.scale ? scaleText(live.scale->appliedScale) : "—");
-            metric("Выбор / предел", view_.link.preview ?
+            metric(l10n::textApplied(), live.scale ? scaleText(live.scale->appliedScale) : "—");
+            metric(l10n::textSelectedLimit(), view_.link.preview ?
                    scaleText(static_cast<float>(view_.link.preview)) :
                    live.scale ? scaleText(live.scale->selectedScale) + " / " + scaleText(live.scale->previousLimit) : "—");
             const auto& time = live.missionTime;
-            metric("Время GMT", time.size() < 19 ? "—" :
+            metric(l10n::textGmt(), time.size() < 19 ? "—" :
                 time.substr(8,2) + "." + time.substr(5,2) + "." + time.substr(0,4) + "  " + time.substr(11,8));
             ImGui::EndTable();
         }
     }
 
     void drawSessionStatus() {
-        beginCard("session", "Состояние сеанса");
+        beginCard("session", l10n::textSessionStatus());
         const auto& live = view_.live;
-        const auto status = closing_ ? std::string("Сохраняю журнал и возвращаю ×1…") :
-                            view_.pending ? std::string("Обрабатываю команду…") : utf8(live.message);
+        const auto status = closing_ ? std::string(l10n::textSavingLogRestoring1()) :
+                            view_.pending ? std::string(l10n::textProcessingCommand()) : utf8(l10n::display(live.message));
         ImGui::TextWrapped("%s", status.c_str());
-        if (!view_.link.message.empty()) ImGui::TextWrapped("%s", utf8(view_.link.message).c_str());
-        if (!view_.link.lastTrial.empty()) ImGui::TextColored(muted, "%s", utf8(view_.link.lastTrial).c_str());
+        if (!view_.link.message.empty()) ImGui::TextWrapped("%s", utf8(l10n::display(view_.link.message)).c_str());
+        if (!view_.link.lastTrial.empty()) ImGui::TextColored(muted, "%s", utf8(l10n::display(view_.link.lastTrial)).c_str());
 
         drawDiscord();
         if (!paired_ && !guest_) {
             ImGui::BeginDisabled(!available() || !canToggle());
-            if (ImGui::Button(live.accelerated ? "Вернуть ×1" : "Включить ×2")) shortcut();
+            if (ImGui::Button(live.accelerated ? l10n::textRestoreNormalSpeed() : l10n::textEnableDoubleSpeed())) shortcut();
             ImGui::EndDisabled();
             if (hotkeyReady_) {
                 ImGui::SameLine();
@@ -932,17 +942,17 @@ private:
     }
 
     void drawJournal() {
-        beginCard("journal", "Журнал");
+        beginCard("journal", l10n::textLog());
         const auto& live = view_.live;
-        ImGui::TextColored(muted, "%s", live.journal.empty() ? "Запись начнётся после подключения." :
+        ImGui::TextColored(muted, "%s", live.journal.empty() ? l10n::textLoggingStartsWhenConnected() :
                            utf8(live.journal.filename().wstring()).c_str());
         ImGui::BeginDisabled(!available() || !live.recording);
-        const float button = ImGui::CalcTextSize("Записать").x + 2 * ImGui::GetStyle().FramePadding.x;
+        const float button = ImGui::CalcTextSize(l10n::textRecord()).x + 2 * ImGui::GetStyle().FramePadding.x;
         ImGui::SetNextItemWidth(-(button + ImGui::GetStyle().ItemSpacing.x));
-        const auto enter = ImGui::InputTextWithHint("##note", "Пометка в журнал",
+        const auto enter = ImGui::InputTextWithHint("##note", l10n::textLogNote(),
             note_.data(), note_.size(), ImGuiInputTextFlags_EnterReturnsTrue);
         ImGui::SameLine();
-        if ((ImGui::Button("Записать") || enter) && note_[0]) {
+        if ((ImGui::Button(l10n::textRecord()) || enter) && note_[0]) {
             auto value = wide(note_.data());
             if (value.size() > 240) {
                 value.resize(240);
@@ -952,7 +962,7 @@ private:
         }
         ImGui::EndDisabled();
         ImGui::BeginDisabled(live.journal.empty());
-        if (ImGui::SmallButton("Папка журналов")) {
+        if (ImGui::SmallButton(l10n::textLogFolder())) {
             ShellExecuteW(window_, L"open", settings_.logs.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         }
         ImGui::EndDisabled();
@@ -960,14 +970,14 @@ private:
     }
 
     void drawRenown() {
-        beginCard("renown", "Заслуги в карьере");
-        const char* modes[]{"Новая карьера", "После возвращения в штаб"};
+        beginCard("renown", l10n::textCareerRenown());
+        const char* modes[]{l10n::textNewCareer(), l10n::textAfterReturningBase()};
         if (ImGui::Combo("##renownMode", &renownMode_, modes, 2)) renownMessage_.clear();
         const bool starting = renownMode_ == 0;
         ImGui::TextWrapped("%s", starting ?
-            "Прибавка действует на новые карьеры. Создай карьеру, закрой SH3 и восстанови стартовые значения." :
-            "Прибавка к награде за последний патруль. Примени её после возвращения в штаб.");
-        if (ImGui::Button(starting ? "Выбрать sh3.exe" : "Выбрать Patrols_0.cfg")) {
+            l10n::textStartingBonusHint() :
+            l10n::textPatrolBonusHint());
+        if (ImGui::Button(starting ? l10n::textSelectSh3Exe() : l10n::textSelectPatrols0Cfg())) {
             try {
                 auto selected = sh3::ui::selectFile(window_, starting ? sh3::ui::FileMode::game : sh3::ui::FileMode::patrol,
                     starting ? renownGame_ : renownPatrol_.empty() ? sh3::ui::configDirectory() / "Careers" :
@@ -980,6 +990,7 @@ private:
                         renownPatrol_ = std::move(selected);
                     }
                     renownMessage_.clear();
+                    lastGrant_.reset();
                 }
             } catch (const std::exception& error) {
                 renownMessage_ = error.what();
@@ -991,39 +1002,39 @@ private:
         const bool restoreAvailable = starting && !selected.empty() &&
             std::filesystem::exists(sh3::renown::startingBackup(renownGame_), fileError);
         ImGui::SetNextItemWidth(155.0f * scale_);
-        ImGui::InputInt("Прибавить заслуг", &renownAmount_, 0);
+        ImGui::InputInt(l10n::textRenownAdd(), &renownAmount_, 0);
         const bool gameOpen = !ids_.empty() || view_.live.pid;
-        if (gameOpen) ImGui::TextColored(muted, "Закрой SH3 перед изменением заслуг.");
+        if (gameOpen) ImGui::TextColored(muted, l10n::textCloseSh3BeforeChangingRenown());
         ImGui::BeginDisabled(selected.empty() || gameOpen || restoreAvailable ||
                              renownAmount_ < 1 || renownAmount_ > sh3::renown::maxAdd);
-        const bool grant = ImGui::Button(starting ? "Добавить к стартовым" : "Начислить заслуги");
+        const bool grant = ImGui::Button(starting ? l10n::textAddStartingRenown() : l10n::textGrantRenown());
         ImGui::EndDisabled();
         bool restore = false;
         if (restoreAvailable) {
             ImGui::SameLine();
             ImGui::BeginDisabled(gameOpen);
-            restore = ImGui::Button("Восстановить стартовые");
+            restore = ImGui::Button(l10n::textRestoreStartingValues());
             ImGui::EndDisabled();
         }
         try {
+            if (grant || restore) lastGrant_.reset();
             if (grant && starting) {
                 const auto count = sh3::renown::addStarting(renownGame_, renownAmount_);
-                renownMessage_ = "Прибавка сохранена для стартовых вариантов (" + std::to_string(count) +
-                                 "). Теперь можно создать карьеру.";
+                renownMessage_ = l10n::textStartingOptionsUpdated() + std::to_string(count) +
+                                 l10n::textYouCanNowCreateCareer();
             } else if (grant) {
-                const auto result = sh3::renown::addPatrol(renownPatrol_, renownAmount_);
-                char message[192]{};
-                std::snprintf(message, sizeof(message), "Награда за патруль №%d: %.2f → %.2f. Копия сохранена рядом с сейвом.",
-                              result.patrolNumber + 1, result.before, result.after);
-                renownMessage_ = message;
+                lastGrant_ = sh3::renown::addPatrol(renownPatrol_, renownAmount_);
+                renownMessage_.clear();
             } else if (restore) {
                 sh3::renown::restoreStarting(renownGame_);
-                renownMessage_ = "Исходные стартовые значения восстановлены.";
+                renownMessage_ = l10n::textOriginalStartingValuesRestored();
             }
         } catch (const std::exception& error) {
             renownMessage_ = error.what();
         }
-        if (!renownMessage_.empty()) ImGui::TextWrapped("%s", renownMessage_.c_str());
+        if (!renownMessage_.empty()) ImGui::TextWrapped("%s", l10n::display(renownMessage_).c_str());
+        else if (lastGrant_) ImGui::TextWrapped(l10n::textPatrolBonusSaved(),
+            lastGrant_->patrolNumber + 1, lastGrant_->before, lastGrant_->after);
         ImGui::EndChild();
     }
 
@@ -1044,11 +1055,11 @@ private:
         if (tabHeld_) {
             content = scoreContent(career_ ? career_->score() : std::nullopt);
         } else if (view_.link.mapStopPending) {
-            content.caption = L"Карта · все игры переходят к ×1";
+            content.caption = l10n::overlayMapAllPlayersReturning1Label();
         } else if (view_.link.mapReadyToEdit) {
-            content.caption = L"Карта · ×1, повтори действие";
+            content.caption = l10n::overlayMap1RepeatActionLabel();
         } else if (view_.link.preview) {
-            content.caption = L"Выбрано ×" + std::to_wstring(view_.link.preview);
+            content.caption = l10n::overlaySelectedScale() + std::to_wstring(view_.link.preview);
         }
         if (career_ && (tabHeld_ || content.caption.empty())) career_->overlay(content, tabHeld_);
         if (content.score) {
@@ -1056,7 +1067,7 @@ private:
                 ? career_->patrolRoster() : view_.link.roster;
             if (!content.patrol && roster.size() > 2) {
                 content.count = static_cast<int>(roster.size());
-                if (!content.orders) content.caption = L"Участники · ожидание итогов";
+                if (!content.orders) content.caption = l10n::overlayPlayersAwaitingResults();
                 for (auto& row : content.rows) row.fill(L"—");
             }
             const auto names = playerNames();
@@ -1065,7 +1076,7 @@ private:
                     roster[i].profile->name : !i ? names.host : names.guest;
                 content.rows[i][0] = std::to_wstring(i+1) + L" · " + wide(name);
             }
-            content.rows[content.count][0] = L"Общее";
+            content.rows[content.count][0] = l10n::overlayTotalLabel();
             players_.fillScoreAvatars(content, graphics_, roster);
         }
         overlay_.update(game, std::move(content));
@@ -1076,6 +1087,7 @@ private:
     bool paired_;
     std::unique_ptr<Controller> controller_;
     std::optional<sh3::discord::Presence> discord_;
+    bool languageSaveFailed_ = false;
     bool discordEnabled_ = true, discordSaveFailed_ = false;
     PanelGraphics graphics_;
     PlayerPanel players_{settings_.profile.parent_path(), guest_};
@@ -1101,6 +1113,7 @@ private:
     std::string joinError_;
     std::filesystem::path renownGame_, renownPatrol_;
     std::string renownMessage_;
+    std::optional<sh3::renown::PatrolGrant> lastGrant_;
     int renownMode_ = 0;
     int renownAmount_ = 5000;
     std::array<char, 16> address_{};
@@ -1169,7 +1182,7 @@ bool registerWindowClass(HINSTANCE instance, const wchar_t* name, WNDPROC proc) 
 int runPanel(HINSTANCE instance, int show) {
     if (!registerWindowClass(instance, panelClass, panelProc) ||
         !GameOverlay::registerClass(instance)) {
-        throw std::runtime_error("Could not register the panel windows.");
+        throw std::runtime_error(l10n::textNotRegisterPanelWindows());
     }
     Panel panel(readSettings());
     const auto dpi = GetDpiForSystem();
@@ -1178,7 +1191,7 @@ int runPanel(HINSTANCE instance, int show) {
     const auto height = std::min<LONG>(MulDiv(panel.joining() ? 570 : 820, dpi, 96), usable.bottom - usable.top - 24);
     const auto window = CreateWindowExW(0, panelClass, SH3_TOOLS_TITLE, WS_OVERLAPPEDWINDOW,
         CW_USEDEFAULT, CW_USEDEFAULT, MulDiv(780, dpi, 96), height, nullptr, nullptr, instance, &panel);
-    if (!window) throw std::runtime_error("Could not open the panel window.");
+    if (!window) throw std::runtime_error(l10n::textNotOpenPanelWindow());
 
     try {
         const BOOL dark = TRUE;
@@ -1214,7 +1227,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     try {
         status = runPanel(instance, show);
     } catch (const std::exception& error) {
-        MessageBoxW(nullptr, wide(error.what()).c_str(), SH3_TOOLS_TITLE, MB_OK | MB_ICONERROR);
+        MessageBoxW(nullptr, wide(l10n::display(error.what())).c_str(), SH3_TOOLS_TITLE, MB_OK | MB_ICONERROR);
     }
     if (SUCCEEDED(com)) CoUninitialize();
     return status;

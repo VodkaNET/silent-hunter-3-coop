@@ -1,5 +1,6 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include "ui_text.h"
 #include "native_patrol.h"
 #include "armament.h"
 #include "realism.h"
@@ -158,13 +159,13 @@ ProfileSection readSection(std::string_view text) {
                 const auto key = std::string(trimmed(line.substr(0, eq)));
                 const auto value = std::string(trimmed(line.substr(eq + 1)));
                 if (!result.fields.emplace(key, value).second) {
-                    throw std::runtime_error("В профиле SH3 повторяется поле " + key + ".");
+                    throw std::runtime_error(l10n::textDuplicateSh3ProfileField() + key + ".");
                 }
             }
         }
         at = next;
     }
-    if (result.start == text.npos) throw std::runtime_error("В файле отсутствует профиль лодки SH3.");
+    if (result.start == text.npos) throw std::runtime_error(l10n::textNoSh3BoatProfileFile());
     return result;
 }
 
@@ -231,7 +232,7 @@ std::string equipmentDifferences(const Fields& seen, const Boat& expected) {
 
 void replace(const Path& source, const Path& target, const Path* backup = nullptr) {
     if (!ReplaceFileW(target.c_str(), source.c_str(), backup ? backup->c_str() : nullptr, 0, nullptr, nullptr)) {
-        throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), "Запись профиля SH3");
+        throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), l10n::textWritingSh3Profile());
     }
 }
 
@@ -242,19 +243,19 @@ bool Boat::operator==(const Boat& other) const {
 }
 
 Boat readBoat(const Path& path) {
-    if (_wcsicmp(path.extension().c_str(), L".psc") != 0) throw std::runtime_error("Выбери файл .psc из карьеры SH3.");
+    if (_wcsicmp(path.extension().c_str(), L".psc") != 0) throw std::runtime_error(l10n::textSelectPscFileFromSh3Career());
     const auto file = bytes(path);
-    if (!file) throw std::runtime_error("Не удалось прочитать .psc.");
+    if (!file) throw std::runtime_error(l10n::textNotReadPscFile());
     auto fields = readSection(*file).fields;
     Boat boat{fields["UnitName"], fields["ClassName"], {}};
-    if (!validBoat(boat.name, boat.type)) throw std::runtime_error("Имя или класс лодки не поддерживается.");
+    if (!validBoat(boat.name, boat.type)) throw std::runtime_error(l10n::textUnsupportedBoatNameOrClass());
     for (size_t i = 0; i < boat.equipment.size(); ++i) {
         auto& value = boat.equipment[i];
         const std::string_view key = keys[i];
         value = fields[keys[i]];
         if (key == "Z01" || key == "E01" || key == "E02") std::replace(value.begin(), value.end(), '\\', '/');
         if (!validEquipment(key, value)) {
-            throw std::runtime_error(std::string("В .psc неподдерживаемое поле оснащения: ") + keys[i] + ".");
+            throw std::runtime_error(std::string(l10n::textUnsupportedPscEquipmentField()) + keys[i] + ".");
         }
     }
     return boat;
@@ -384,7 +385,7 @@ namespace {
 void writeReceipt(const Path& file, const std::string& content) {
     const auto existing = bytes(file);
     if (existing == content) return;
-    if (existing) throw std::runtime_error("Для этого похода уже сохранена другая запись.");
+    if (existing) throw std::runtime_error(l10n::textDifferentRecordAlreadyExistsThisPatrol());
 
     const Path temp = file.wstring() + L"-" + std::to_wstring(GetCurrentProcessId()) + L".tmp";
     write(temp, content);
@@ -392,7 +393,7 @@ void writeReceipt(const Path& file, const std::string& content) {
         const auto error = GetLastError();
         DeleteFileW(temp.c_str());
         if (bytes(file) == content) return;
-        throw std::system_error(static_cast<int>(error), std::system_category(), "Запись итогов похода");
+        throw std::system_error(static_cast<int>(error), std::system_category(), l10n::textRecordingPatrolResults());
     }
 }
 
@@ -400,7 +401,7 @@ void writeReceipt(const Path& file, const std::string& content) {
 
 void recordReturn(const Path& directory, const Exchange& patrol) {
     if (directory.empty() || patrol.returnDate.empty() || !validExchange(patrol)) {
-        throw std::runtime_error("Дата возвращения или поход недействительны.");
+        throw std::runtime_error(l10n::textInvalidReturnDateOrPatrol());
     }
     std::ostringstream line;
     line << "SH3COOP-RETURN-1 " << patrol.id << ' ' << patrol.revision << ' ' << patrol.grid << ' '
@@ -418,7 +419,7 @@ void recordReturn(const Path& directory, const Exchange& patrol) {
 
 void recordScores(const Path& directory, const Exchange& patrol) {
     if (directory.empty() || !patrol.scores || !validExchange(patrol)) {
-        throw std::runtime_error("Итоги или дата похода недействительны.");
+        throw std::runtime_error(l10n::textInvalidPatrolResultsOrDate());
     }
     recordReturn(directory, patrol);
     std::ostringstream line;
@@ -433,10 +434,10 @@ void recordScores(const Path& directory, const Exchange& patrol) {
 
 std::string applyBoat(std::string_view generated, const Boat& boat, std::string_view date, std::string_view grid) {
     if (!validBoat(boat) || !validDeparture(date, grid)) {
-        throw std::runtime_error("Проверь данные лодки, дату и квадрат хоста.");
+        throw std::runtime_error(l10n::textCheckBoatDateHostGrid());
     }
     const auto section = readSection(generated);
-    if (const auto type = section.fields.find("ClassName"); type == section.fields.end() || type->second != boat.type) throw std::runtime_error("Класс лодки в лобби отличается от профиля.");
+    if (const auto type = section.fields.find("ClassName"); type == section.fields.end() || type->second != boat.type) throw std::runtime_error(l10n::textLobbyBoatClassDiffersFromProfile());
     Fields revisions{{"UnitName", boat.name}};
     for (size_t i = 0; i < boat.equipment.size(); ++i) {
         if (!boat.equipment[i].empty()) revisions[keys[i]] = boat.equipment[i];
@@ -545,7 +546,7 @@ Fleet missionProfiles(Fleet fleet, EquipmentMode mode) {
 Fleet profilePlan(const Fleet& boats, size_t localSlot) {
     if (boats.size() < 2 || boats.size() > maxCaptains || localSlot >= boats.size() ||
         !std::all_of(boats.begin(), boats.end(), [](const Boat& b){ return validBoat(b); }))
-        throw std::runtime_error("Проверь состав команды и место в лобби SH3.");
+        throw std::runtime_error(l10n::textCheckRosterSh3LobbySlot());
     Fleet result{boats[localSlot]};
     result.insert(result.end(), boats.begin(), boats.end());
     return result;
@@ -554,17 +555,17 @@ Fleet profilePlan(const Fleet& boats, size_t localSlot) {
 void Startup::arm(DWORD pid, const Path& config, const Path& logFolder, const Exchange& host,
                   const Boat& guest, bool guestSide, const Fleet& roster, size_t localSlot, const std::string& missionPacket) {
     if (status().state == State::waiting || status().state == State::applied) {
-        throw std::runtime_error("Подстановка для этой игры уже запущена.");
+        throw std::runtime_error(l10n::textProfileSubstitutionAlreadyRunningThisGame());
     }
     requireGame(pid, gameProcesses());
     if (!validExchange(host) || !validBoat(guest) || !std::filesystem::is_directory(config)) {
-        throw std::runtime_error("Проверь профили лодок и папку документов SH3.");
+        throw std::runtime_error(l10n::textCheckBoatProfilesSh3DocumentsFolder());
     }
     const auto fleet = roster.empty() ? Fleet{host.boat, guest} : roster;
     const auto slot = guestSide ? localSlot : 0;
     auto boats = profilePlan(fleet, slot);
     if (!(boats[1] == host.boat) || !(boats[guestSide ? 0 : 2] == guest))
-        throw std::runtime_error("Лодки изменились. Подготовь выход заново.");
+        throw std::runtime_error(l10n::textBoatSelectionChangedPreparePatrolAgain());
     if (host.orders == career::Orders::patrol)
         boats = profilePlan(missionProfiles(fleet, host.equipmentMode), slot);
     cancel();
@@ -592,7 +593,7 @@ void Startup::arm(DWORD pid, const Path& config, const Path& logFolder, const Ex
         target.expected = boats[i].type;
         target.original = bytes(target.file);
         if (GetFileAttributesW(target.file.c_str()) != INVALID_FILE_ATTRIBUTES && !target.original) {
-            throw std::runtime_error("Файл профиля SH3 занят или имеет неожиданный размер.");
+            throw std::runtime_error(l10n::textSh3ProfileFileBusyOrHas());
         }
         if (target.original) write(evidence / (std::wstring(names[i]) + L".original"), *target.original);
         targets.push_back(std::move(target));
@@ -608,16 +609,16 @@ void Startup::arm(DWORD pid, const Path& config, const Path& logFolder, const Ex
     peerBoat_ = guestSide ? host.boat : guest;
     {
         const std::lock_guard lock(mutex_);
-        status_ = {State::waiting, stock ? "Используется штатное оснащение SH3." : armament->active()
-            ? "Посты ПВО подготовлены. Перед Ready повторно выбери класс лодки в SH3."
-            : "Доступен только перенос профиля. Подготовка постов ПВО пропущена, см. launch.log.", journal};
+        status_ = {State::waiting, stock ? l10n::textUsingDefaultSh3Equipment() : armament->active()
+            ? l10n::textAaStationsPreparedReselectClassSh3()
+            : l10n::textOnlyProfileTransferAvailableAaSetup(), journal};
     }
     const bool verifiedLobby = share::lobbyMatches(config, missionPacket);
     worker_ = std::thread([this, pid, host, boats, targets = std::move(targets), evidence, journal,
                            config, missionPacket, verifiedLobby, armament = std::move(armament)]() mutable {
         try {
             Handle game(OpenProcess(SYNCHRONIZE, FALSE, pid));
-            if (!game.get()) throw std::runtime_error("SH3 закрыта или недоступна.");
+            if (!game.get()) throw std::runtime_error(l10n::textSh3ClosedOrUnavailable());
             const auto gameOpen = [&] { return WaitForSingleObject(game.get(), 0) == WAIT_TIMEOUT; };
             log(journal, "armed pid=" + std::to_string(pid) + (host.date.empty() ? " mode=multiplayer" :
                 " mode=career date=" + host.date + " grid=" + host.grid));
@@ -641,8 +642,8 @@ void Startup::arm(DWORD pid, const Path& config, const Path& logFolder, const Ex
                 if (std::all_of(written.begin(), written.end(), [](const auto& type) { return !type.empty(); })) {
                     for (size_t i = 0; i < targets.size(); ++i) {
                         if (written[i] != targets[i].expected) {
-                            throw std::runtime_error("Класс в " + targets[i].file.filename().string() +
-                                ": " + written[i] + ". Для этого места выбери " + targets[i].expected + ".");
+                            throw std::runtime_error(l10n::textClass() + targets[i].file.filename().string() +
+                                ": " + written[i] + l10n::textThisSlotSelect() + targets[i].expected + ".");
                         }
                     }
                     matched = true;
@@ -652,11 +653,11 @@ void Startup::arm(DWORD pid, const Path& config, const Path& logFolder, const Ex
             }
             if (!matched) {
                 if (stop_) {
-                    publish(State::finished, "Подстановка отменена.");
+                    publish(State::finished, l10n::textProfileSubstitutionCancelled());
                     log(journal, "cancelled");
                     return;
                 }
-                throw std::runtime_error("Старт с ожидаемыми классами во всех файлах не обнаружен.");
+                throw std::runtime_error(l10n::textNoLaunchWithExpectedClassesAll());
             }
             for (size_t i = 0; i < targets.size(); ++i) {
                 auto& target = targets[i];
@@ -665,17 +666,16 @@ void Startup::arm(DWORD pid, const Path& config, const Path& logFolder, const Ex
             }
             for (auto& target : targets) {
                 if (bytes(target.file) != std::optional{target.generated}) {
-                    throw std::runtime_error("Профиль SH3 снова изменился до применения.");
+                    throw std::runtime_error(l10n::textSh3ProfileChangedAgainBeforeBe());
                 }
             }
-            if (stop_) throw std::runtime_error("Подстановка отменена.");
+            if (stop_) throw std::runtime_error(l10n::textProfileSubstitutionCancelled());
             if (!peerReady_) {
                 log(journal, "startup_blocked peer_not_armed");
-                throw std::runtime_error("Не все панели подтвердили профили для этого похода. "
-                                         "Подготовь их у всех игроков и запусти матч заново.");
+                throw std::runtime_error(l10n::textSomePanelsDidNotConfirmTheir());
             }
             if (verifiedLobby && !share::lobbyMatches(config, missionPacket))
-                throw std::runtime_error("Выбран другой сценарий SH3. Подготовка отменена.");
+                throw std::runtime_error(l10n::textAnotherSh3ScenarioSelectedSetupCancelled());
             for (auto& target : targets) {
                 replace(target.temporary, target.file, &target.rollback);
                 target.changed = true;
@@ -733,9 +733,9 @@ void Startup::arm(DWORD pid, const Path& config, const Path& logFolder, const Ex
                 mismatch += keys[i];
             }
             log(journal, "armament generated_local=" + (!armament ? std::string("stock") : mismatch.empty() ? std::string("match") : "different fields=" + mismatch));
-            publish(State::applied, !armament ? "Штатное оснащение SH3 без подстановки рубки и приборов." : mismatch.empty()
-                ? "SH3 создала нужную рубку и орудия. Проверь посты ПВО и боезапас."
-                : "Исходное вооружение SH3 отличается. Профили заменены, проверь посты ПВО и боезапас.");
+            publish(State::applied, !armament ? l10n::textDefaultSh3LoadoutWithOriginalTower() : mismatch.empty()
+                ? l10n::textSh3CreatedExpectedTowerGunsCheck()
+                : l10n::textOriginalSh3WeaponsDifferProfilesApplied());
             const auto releaseBy = Clock::now() + 90s;
             for (size_t i = 0; i < targets.size(); ++i) {
                 const auto& target = targets[i];
@@ -767,7 +767,7 @@ void Startup::arm(DWORD pid, const Path& config, const Path& logFolder, const Ex
                         for (const auto& target : targets) write(target.temporary, target.installed);
                         for (const auto& target : targets) {
                             if (stop_ || !peerReady_ || bytes(target.file) != std::optional{target.generated})
-                                throw std::runtime_error("Состав изменился при повторной загрузке.");
+                                throw std::runtime_error(l10n::textRosterChangedReload());
                             replace(target.temporary, target.file);
                         }
                         rewriteLogged.assign(targets.size(), false);
@@ -779,7 +779,7 @@ void Startup::arm(DWORD pid, const Path& config, const Path& logFolder, const Ex
                             checkSettings();
                         }
                         log(journal, "reapplied matching_lobby all_profiles");
-                        publish(State::applied, "Повторный старт той же миссии. Профили восстановлены.");
+                        publish(State::applied, l10n::textMissionRestartedProfilesRestored());
                     } else if (!reportedMismatch) {
                         releaseSettings();
                         log(journal, "reload_skipped different_lobby");
@@ -798,7 +798,7 @@ void Startup::arm(DWORD pid, const Path& config, const Path& logFolder, const Ex
                         write(evidence / (name.wstring() + L".rewritten"), *current);
                         log(journal, "equipment_rewritten " + name.string() + " fields=" + changed);
                         rewriteLogged[i] = true;
-                        publish(State::applied, "SH3 повторно записала поля оснащения. Открой журнал запуска.");
+                        publish(State::applied, l10n::textSh3RewroteEquipmentFieldsOpenLaunch());
                     } catch (const std::runtime_error&) {
                         // A file that is still being written can be checked on the next pass.
                     }
@@ -812,7 +812,7 @@ void Startup::arm(DWORD pid, const Path& config, const Path& logFolder, const Ex
                         write(target.temporary, *target.original);
                         replace(target.temporary, target.file);
                     } else if (!DeleteFileW(target.file.c_str())) {
-                        throw std::runtime_error("Не удалось убрать временный профиль SH3.");
+                        throw std::runtime_error(l10n::textNotRemoveTemporarySh3Profile());
                     }
                     log(journal, "restored " + target.file.filename().string());
                 }
@@ -820,7 +820,7 @@ void Startup::arm(DWORD pid, const Path& config, const Path& logFolder, const Ex
                 releaseSettings();
                 log(journal, "panel closed while game was running; originals retained in log folder");
             }
-            publish(State::finished, "Проверка завершена. Журнал сохранён.");
+            publish(State::finished, l10n::textCheckCompleteLogSaved());
         } catch (const std::exception& e) {
             if (armament) armament->restore();
             for (const auto& target : targets) {

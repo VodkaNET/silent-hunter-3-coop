@@ -1,6 +1,27 @@
 #include "panel_tabs.h"
-
+#include "ui_text.h"
 #include <cmath>
+#include <string>
+
+bool drawLanguageSwitch(float scale) {
+    bool changed = false;
+    const auto selected = l10n::language();
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {6 * scale, 2 * scale});
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {2 * scale, 0});
+    for (auto lang : {l10n::Language::russian, l10n::Language::english}) {
+        if (lang == l10n::Language::english) ImGui::SameLine();
+        const bool active = selected == lang;
+        if (active) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_HeaderActive));
+        if (ImGui::Button(lang == l10n::Language::english ? "EN" : "RU", {38 * scale, 0}) && !active) {
+            l10n::select(lang);
+            changed = true;
+        }
+        if (active) ImGui::PopStyleColor();
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", l10n::languageHint());
+    }
+    ImGui::PopStyleVar(2);
+    return changed;
+}
 
 void drawPanelTabIcon(ImDrawList& draw, PanelTabIcon icon, ImVec2 origin, float size, bool animate) {
     constexpr ImU32 white = IM_COL32_WHITE;
@@ -113,7 +134,9 @@ bool beginPanelTab(const char* label, PanelTabIcon icon, bool animate, ImGuiTabI
     const auto textSize = ImGui::CalcTextSize(label);
     ImGui::SetNextItemWidth(padding.x * 2 + iconSize + gap + textSize.x);
     ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(0, 0, 0, 0));
-    const bool selected = ImGui::BeginTabItem(label, nullptr, flags);
+    // Keep selection when the visible label changes language.
+    const std::string tab = std::string(label) + "###panel-" + std::to_string(static_cast<int>(icon));
+    const bool selected = ImGui::BeginTabItem(tab.c_str(), nullptr, flags);
     ImGui::PopStyleColor();
     if (ImGui::IsItemVisible()) {
         const auto start = ImGui::GetItemRectMin();

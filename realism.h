@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ui_text.h"
 #include <array>
 #include <filesystem>
 #include <optional>
@@ -10,27 +11,27 @@ namespace sh3::realism {
 
 struct Option {
     const char* key;
-    const char* label;
+    l10n::Text label;
 };
 
 inline constexpr std::array<Option, 17> options{{
-    {"LimitedBatteries", "Расход батарей"},
-    {"LimitedCompressedAir", "Расход сжатого воздуха"},
-    {"LimitedO2", "Расход кислорода"},
-    {"LimitedFuel", "Расход топлива"},
-    {"RealisticVulnerability", "Реалистичные повреждения"},
-    {"RealisticRepairTime", "Реалистичное время ремонта"},
-    {"RealisticShipSinkingTime", "Реалистичное затопление"},
-    {"ManualTargetingSystem", "Ручной ввод данных стрельбы"},
-    {"NoMapUpdate", "Без контактов на карте"},
-    {"RealisticSensors", "Реалистичные средства обнаружения"},
-    {"DudTorpedoes", "Отказы торпед"},
-    {"RealisticReload", "Реалистичная перезарядка"},
-    {"NoEventCamera", "Без камеры событий"},
-    {"NoExternalView", "Без внешней камеры"},
-    {"NoStabilizeView", "Без стабилизации вида"},
-    {"NoNoiseMeter", "Без индикатора шума"},
-    {"NoWeaponOfficerAssist", "Без помощи офицера вооружения"}
+    {"LimitedBatteries", l10n::textLimitedBatteries},
+    {"LimitedCompressedAir", l10n::textLimitedCompressedAir},
+    {"LimitedO2", l10n::textLimitedOxygen},
+    {"LimitedFuel", l10n::textLimitedFuel},
+    {"RealisticVulnerability", l10n::textRealisticDamage},
+    {"RealisticRepairTime", l10n::textRealisticRepairTime},
+    {"RealisticShipSinkingTime", l10n::textRealisticSinkingTime},
+    {"ManualTargetingSystem", l10n::textManualTargeting},
+    {"NoMapUpdate", l10n::textNoMapContacts},
+    {"RealisticSensors", l10n::textRealisticSensors},
+    {"DudTorpedoes", l10n::textDudTorpedoes},
+    {"RealisticReload", l10n::textRealisticReloadTime},
+    {"NoEventCamera", l10n::textNoEventCamera},
+    {"NoExternalView", l10n::textNoExternalCamera},
+    {"NoStabilizeView", l10n::textNoViewStabilization},
+    {"NoNoiseMeter", l10n::textNoNoiseMeter},
+    {"NoWeaponOfficerAssist", l10n::textNoWeaponsOfficerAssistance}
 }};
 
 inline constexpr int all = (1 << options.size()) - 1;

@@ -1,5 +1,6 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include "ui_text.h"
 #include "career_renown.h"
 #include "time_control.h"
 
@@ -67,12 +68,12 @@ void readFields(View document, Visit visit) {
 std::string read(const Path& file) {
     std::error_code error;
     const auto size = std::filesystem::file_size(file, error);
-    if (error || !size || size > 4 * 1024 * 1024) throw std::runtime_error("Не удалось прочитать конфиг SH3.");
+    if (error || !size || size > 4 * 1024 * 1024) throw std::runtime_error(l10n::textNotReadSh3Configuration());
     std::ifstream input(file, std::ios::binary);
     std::string text(static_cast<size_t>(size), '\0');
     if (!input.read(text.data(), static_cast<std::streamsize>(text.size())) ||
         input.peek() != std::char_traits<char>::eof() || text.find('\0') != std::string::npos) {
-        throw std::runtime_error("Файл SH3 занят или имеет неподдерживаемый формат.");
+        throw std::runtime_error(l10n::textSh3FileBusyOrHasUnsupported());
     }
     return text;
 }
@@ -85,7 +86,7 @@ Path adjacent(const Path& source, const wchar_t* suffix) {
 
 Path flotilla(const Path& game) {
     if (game.empty() || !std::filesystem::is_regular_file(game / L"sh3.exe")) {
-        throw std::runtime_error("Сначала выбери sh3.exe.");
+        throw std::runtime_error(l10n::textSelectSh3ExeFirst());
     }
     return game / L"data/Cfg/Flotilla.cfg";
 }
@@ -95,7 +96,7 @@ Handle lockFile(const Path& file) {
     const auto lock = CreateFileW(adjacent(file, L".coop-renown.lock").c_str(), GENERIC_WRITE | DELETE,
                                   0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
     if (lock == INVALID_HANDLE_VALUE) {
-        throw std::runtime_error("Файл занят или у панели нет доступа на запись.");
+        throw std::runtime_error(l10n::textFileBusyOrWriteAccessDenied());
     }
     return Handle(lock);
 }
@@ -105,14 +106,14 @@ void replace(const Path& file, const std::string& original, const std::string& u
     try {
         std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
         if (!out.write(updated.data(), static_cast<std::streamsize>(updated.size()))) {
-            throw std::runtime_error("Не удалось записать временный конфиг SH3.");
+            throw std::runtime_error(l10n::textNotWriteTemporarySh3Configuration());
         }
         out.close();
-        if (!out) throw std::runtime_error("Не удалось сохранить временный конфиг SH3.");
-        if (!gameProcesses().empty()) throw std::runtime_error("Закрой Silent Hunter III перед изменением заслуг.");
-        if (read(file) != original) throw std::runtime_error("Игра или другая программа изменила конфиг. Повтори действие.");
+        if (!out) throw std::runtime_error(l10n::textNotSaveTemporarySh3Configuration());
+        if (!gameProcesses().empty()) throw std::runtime_error(l10n::textCloseSilentHunterIiiBeforeChanging());
+        if (read(file) != original) throw std::runtime_error(l10n::textGameOrAnotherProgramChangedConfiguration());
         if (!ReplaceFileW(file.c_str(), temporary.c_str(), backup ? backup->c_str() : nullptr, 0, nullptr, nullptr)) {
-            throw std::runtime_error("Не удалось записать конфиг SH3. Проверь доступ к папке игры или сейва.");
+            throw std::runtime_error(l10n::textNotWriteSh3ConfigurationCheckAccess());
         }
     } catch (...) {
         DeleteFileW(temporary.c_str());
@@ -121,7 +122,7 @@ void replace(const Path& file, const std::string& original, const std::string& u
 }
 
 void checkAmount(int amount) {
-    if (amount < 1 || amount > maxAdd) throw std::runtime_error("Введи прибавку от 1 до 1 000 000.");
+    if (amount < 1 || amount > maxAdd) throw std::runtime_error(l10n::textEnterBonusFrom11000());
 }
 
 std::vector<Field> startingFields(View text) {
@@ -131,18 +132,18 @@ std::vector<Field> startingFields(View text) {
         if (section == "Flotilla" && key.substr(0, prefix.size()) == prefix &&
             number<int>(key.substr(prefix.size()))) {
             const auto value = number<int>(field.text);
-            if (!value || *value < 0) throw std::runtime_error("Не удалось прочитать стартовые заслуги в Flotilla.cfg.");
+            if (!value || *value < 0) throw std::runtime_error(l10n::textNotReadStartingRenownFromFlotilla());
             fields.push_back(field);
         }
     });
-    if (fields.empty()) throw std::runtime_error("В Flotilla.cfg нет параметров PlayerStartRenown.");
+    if (fields.empty()) throw std::runtime_error(l10n::textNoPlayerstartrenownEntriesFlotillaCfg());
     return fields;
 }
 
 std::string boostedStarting(std::string text, const std::vector<Field>& fields, int amount) {
     for (auto it = fields.rbegin(); it != fields.rend(); ++it) {
         const auto total = static_cast<long long>(*number<int>(it->text)) + amount;
-        if (total > 10000000) throw std::runtime_error("Слишком большое значение стартовых заслуг.");
+        if (total > 10000000) throw std::runtime_error(l10n::textStartingRenownTooHigh());
         text.replace(it->offset, it->text.size(), std::to_string(total));
     }
     return text;
@@ -160,7 +161,7 @@ int addStarting(const Path& game, int amount) {
     const auto file = flotilla(game);
     const auto lock = lockFile(file);
     const auto backup = startingBackup(game);
-    if (std::filesystem::exists(backup)) throw std::runtime_error("Сначала восстанови предыдущие стартовые значения.");
+    if (std::filesystem::exists(backup)) throw std::runtime_error(l10n::textRestorePreviousStartingValuesFirst());
     const auto original = read(file);
     const auto fields = startingFields(original);
     replace(file, original, boostedStarting(original, fields, amount), &backup);
@@ -179,17 +180,17 @@ void restoreStarting(const Path& game) {
         const auto delta = static_cast<long long>(*number<int>(currentFields.front().text)) -
                            *number<int>(savedFields.front().text);
         if (delta < 1 || delta > maxAdd || boostedStarting(original, savedFields, static_cast<int>(delta)) != current) {
-            throw std::runtime_error("Flotilla.cfg изменился после прибавки. Исходный файл сохранён рядом в .coop-renown.bak.");
+            throw std::runtime_error(l10n::textFlotillaCfgChangedAfterBonusOriginal());
         }
         replace(file, current, original);
     }
-    if (!DeleteFileW(backup.c_str())) throw std::runtime_error("Исходные значения на месте. Не удалось убрать копию .bak.");
+    if (!DeleteFileW(backup.c_str())) throw std::runtime_error(l10n::textOriginalValuesRestoredNotRemoveBak());
 }
 
 PatrolGrant addPatrol(const Path& patrolFile, int amount) {
     checkAmount(amount);
     if (_wcsicmp(patrolFile.filename().c_str(), L"Patrols_0.cfg") != 0) {
-        throw std::runtime_error("Выбери Patrols_0.cfg в папке нужной карьеры.");
+        throw std::runtime_error(l10n::textSelectPatrols0CfgDesiredCareer());
     }
     const auto lock = lockFile(patrolFile);
     const auto original = read(patrolFile);
@@ -208,17 +209,17 @@ PatrolGrant addPatrol(const Path& patrolFile, int amount) {
         else if (key == "EndMonth") last.month = number<int>(field.text).value_or(0);
         else if (key == "EndDay") last.day = number<int>(field.text).value_or(0);
         else if (key == "DeltaRenown") {
-            if (last.delta) throw std::runtime_error("В последнем патруле повторяется DeltaRenown.");
+            if (last.delta) throw std::runtime_error(l10n::textDuplicateDeltarenownLastPatrol());
             last.delta = field;
         }
     });
     if (last.number < 0 || last.year < 1939 || last.month < 1 || last.month > 12 || last.day < 1 || last.day > 31) {
-        throw std::runtime_error("Заверши текущий патруль и вернись в штаб. Для новой карьеры используй стартовую прибавку.");
+        throw std::runtime_error(l10n::textCompletePatrolReturnBaseNewCareer());
     }
     const auto before = last.delta ? number<double>(last.delta->text) : std::nullopt;
-    if (!before || !std::isfinite(*before)) throw std::runtime_error("В последнем патруле нет корректного DeltaRenown.");
+    if (!before || !std::isfinite(*before)) throw std::runtime_error(l10n::textInvalidOrMissingDeltarenownLastPatrol());
     const auto after = *before + amount;
-    if (after > 10000000) throw std::runtime_error("Слишком большое значение заслуг за патруль.");
+    if (after > 10000000) throw std::runtime_error(l10n::textPatrolRenownTooHigh());
     std::ostringstream value;
     value.imbue(std::locale::classic());
     value << std::fixed << std::setprecision(6) << after;

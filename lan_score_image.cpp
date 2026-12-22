@@ -1,5 +1,6 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include "ui_text.h"
 #include "lan_score_image.h"
 
 #include <winrt/Windows.Foundation.h>
@@ -233,7 +234,7 @@ imaging::SoftwareBitmap capture(DWORD pid) {
     RECT rect{};
     if (!window || !pid || !GetWindowThreadProcessId(window, &owner) || owner != pid ||
         IsIconic(window) || !GetClientRect(window, &rect) || rect.right < 400 || rect.bottom < 100) {
-        throw std::runtime_error("Открой персональные результаты в активном окне SH3.");
+        throw std::runtime_error(l10n::textOpenPersonalResultsActiveSh3Window());
     }
     const auto limit = std::min<int>(4096, OcrEngine::MaxImageDimension());
     const int largest = std::max<int>({limit, rect.right, rect.bottom});
@@ -256,7 +257,7 @@ imaging::SoftwareBitmap capture(DWORD pid) {
     if (image) DeleteObject(image);
     if (memory) DeleteDC(memory);
     if (dc) ReleaseDC(window, dc);
-    if (!captured) throw std::runtime_error("Не удалось прочитать окно SH3. Попробуй оконный режим.");
+    if (!captured) throw std::runtime_error(l10n::textNotCaptureSh3TryWindowedMode());
     return imaging::SoftwareBitmap::CreateCopyFromBuffer(pixels, imaging::BitmapPixelFormat::Bgra8,
                                                          width, height, imaging::BitmapAlphaMode::Ignore);
 }
@@ -267,7 +268,7 @@ imaging::SoftwareBitmap fromFile(const std::filesystem::path& file) {
     const auto decoder = imaging::BitmapDecoder::CreateAsync(screenshot.OpenAsync(FileAccessMode::Read).get()).get();
     const auto max = OcrEngine::MaxImageDimension();
     const auto width = decoder.PixelWidth(), height = decoder.PixelHeight();
-    if (width < 400 || height < 100) throw std::runtime_error("Открой скриншот всей таблицы персональных результатов.");
+    if (width < 400 || height < 100) throw std::runtime_error(l10n::textOpenScreenshotFullPersonalResultsTable());
     imaging::BitmapTransform transform;
     const auto largest = std::max(width, height);
     if (largest > max) {
@@ -280,14 +281,14 @@ imaging::SoftwareBitmap fromFile(const std::filesystem::path& file) {
 }
 
 ScoreImage recognize(const std::filesystem::path& file, DWORD pid, size_t count) {
-    if (count < 2 || count > 8) throw std::runtime_error("Неизвестен состав похода.");
+    if (count < 2 || count > 8) throw std::runtime_error(l10n::textUnknownPatrolRoster());
     try {
         winrt::init_apartment();
         struct Apartment { ~Apartment() { winrt::uninit_apartment(); } } apartment;
         auto primary = OcrEngine::TryCreateFromLanguage(Language(L"en-US"));
         auto alternative = OcrEngine::TryCreateFromLanguage(Language(L"ru-RU"));
         if (!primary) primary = OcrEngine::TryCreateFromUserProfileLanguages();
-        if (!primary) throw std::runtime_error("Распознавание Windows недоступно. Проверь языковые компоненты Windows.");
+        if (!primary) throw std::runtime_error(l10n::textWindowsTextRecognitionUnavailableCheckWindows());
         Reading source{pid ? capture(pid) : fromFile(file), primary, alternative};
         const auto english = words(primary, source.bitmap);
         const auto localized = words(alternative, source.bitmap);
@@ -309,14 +310,14 @@ ScoreImage recognize(const std::filesystem::path& file, DWORD pid, size_t count)
             }
             if (!consistent) continue;
             if (auto rows = readRows(source, english, localized, points)) {
-                if (score) throw std::runtime_error("Найдено несколько таблиц. Обрежь снимок до итогов матча.");
+                if (score) throw std::runtime_error(l10n::textMultipleTablesFoundCropScreenshotMatch());
                 score = std::move(rows);
             }
         }
         if (score) return *score;
-        throw std::runtime_error("Не удалось уверенно прочитать строки всех игроков. Нужна вся таблица персональных результатов.");
+        throw std::runtime_error(l10n::textNotReliablyReadAllPlayersInclude());
     } catch (const winrt::hresult_error& error) {
-        throw std::runtime_error("Распознавание Windows не открыло снимок: " + winrt::to_string(error.message()));
+        throw std::runtime_error(l10n::textWindowsNotReadScreenshot() + winrt::to_string(error.message()));
     }
 }
 
@@ -327,7 +328,7 @@ ScoreImage readScoreImage(const std::filesystem::path& file, size_t count) {
 }
 
 ScoreImage readScoreWindow(DWORD pid, size_t count) {
-    if (!pid) throw std::runtime_error("SH3 не подключена.");
+    if (!pid) throw std::runtime_error(l10n::textSh3NotConnected());
     return recognize({}, pid, count);
 }
 

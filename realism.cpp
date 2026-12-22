@@ -1,5 +1,6 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include "ui_text.h"
 #include <windows.h>
 #include "realism.h"
 #include "time_control.h"
@@ -61,13 +62,13 @@ std::uintptr_t settingsAddress(HANDLE game) {
         region.Type != MEM_IMAGE || region.Protect != PAGE_READWRITE ||
         reinterpret_cast<std::uintptr_t>(region.AllocationBase) != base ||
         address + sizeof(Flags) > reinterpret_cast<std::uintptr_t>(region.BaseAddress) + region.RegionSize)
-        throw std::runtime_error("unrecognized gameplay table");
+        throw std::runtime_error(l10n::textUnrecognizedGameplayTable());
     for (size_t i = 0; i < keys.size(); ++i) {
         char key[32]{};
         if (keys[i] < base + 0x9000 || keys[i] > base + 0x9fff ||
             !fetch(game, keys[i], key) || !std::memchr(key, 0, sizeof(key)) ||
             std::strcmp(key, options[i].key) != 0)
-            throw std::runtime_error("gameplay key order mismatch");
+            throw std::runtime_error(l10n::textGameplayKeyOrderMismatch());
     }
     return address;
 }
@@ -133,7 +134,7 @@ void Match::testTable() {
     struct { Flags flags{}; unsigned guard = 0x12345678; } data;
     for (int i : {0, 2, 5, 9, 10}) data.flags[i] = 1;
     const auto original = data.flags;
-    auto verify = [](bool ok) { if (!ok) throw std::runtime_error("Realism table invariant"); };
+    auto verify = [](bool ok) { if (!ok) throw std::runtime_error(l10n::textRealismTableInvariant()); };
     {
         Match disabled(&data.flags, -1);
         verify(!disabled.sync(1573) && data.flags == original);
@@ -181,19 +182,19 @@ std::optional<int> read(const std::filesystem::path& file) {
 }
 
 void apply(const std::filesystem::path& file, int mask) {
-    if (mask < 0 || mask >= (1 << options.size())) throw std::runtime_error("Invalid realism settings.");
+    if (mask < 0 || mask >= (1 << options.size())) throw std::runtime_error(l10n::textInvalidRealismSettings());
     std::ifstream input(file, std::ios::binary);
-    if (!input) throw std::runtime_error("GameplaySettings.cfg отсутствует. Один раз запусти SH3 и выйди из игры.");
+    if (!input) throw std::runtime_error(l10n::textGameplaysettingsCfgMissingStartSh3Once());
     std::vector<std::string> lines;
     for (std::string line; std::getline(input, line);) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         lines.push_back(std::move(line));
     }
-    if (input.bad()) throw std::runtime_error("Cannot read GameplaySettings.cfg.");
+    if (input.bad()) throw std::runtime_error(l10n::textCannotReadGameplaysettingsCfg());
     input.close();
 
     const auto first = std::find_if(lines.begin(), lines.end(), [](const auto& line) { return trim(line) == "[Current]"; });
-    if (first == lines.end()) throw std::runtime_error("В GameplaySettings.cfg отсутствует раздел [Current].");
+    if (first == lines.end()) throw std::runtime_error(l10n::textMissingCurrentSectionGameplaysettingsCfg());
     auto end = std::find_if(first + 1, lines.end(), [](const auto& line) {
         const auto text = trim(line);
         return !text.empty() && text.front() == '[';
@@ -220,7 +221,7 @@ void apply(const std::filesystem::path& file, int mask) {
     if (!MoveFileExW(temporary.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
         const auto error = GetLastError();
         DeleteFileW(temporary.c_str());
-        throw std::system_error(static_cast<int>(error), std::system_category(), "Saving SH3 realism");
+        throw std::system_error(static_cast<int>(error), std::system_category(), l10n::textSavingSh3Realism());
     }
 }
 

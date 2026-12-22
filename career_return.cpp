@@ -1,4 +1,5 @@
 #define NOMINMAX
+#include "ui_text.h"
 #include "career_return.h"
 #include "port_config.h"
 #include "patrol_share.h"
@@ -13,14 +14,14 @@ using std::string;
 using std::to_string;
 namespace fs = std::filesystem;
 
-void check(bool valid, const char* message = "Несовместимый или неполный отчёт о походе.") {
+void check(bool valid, const char* message = l10n::textIncompatibleOrIncompletePatrolReport()) {
     if (!valid) throw std::runtime_error(message);
 }
 
 string read(const Path& f) {
     std::ifstream in(f, std::ios::binary | std::ios::ate);
     const auto size = in.tellg();
-    check(in && size > 0 && size <= 4 * 1024 * 1024, "Не найден файл сохранения или итогов похода.");
+    check(in && size > 0 && size <= 4 * 1024 * 1024, l10n::textSaveOrPatrolResultsFileNot());
     string data(static_cast<size_t>(size), '\0');
     in.seekg(0);
     check(bool(in.read(data.data(), data.size())));
@@ -31,7 +32,7 @@ void store(const Path& f, const string& data) {
     std::ofstream out(f, std::ios::binary | std::ios::trunc);
     out.write(data.data(), data.size());
     out.close();
-    check(bool(out), "Не удалось записать копию карьеры.");
+    check(bool(out), l10n::textNotWriteCareerCopy());
 }
 
 // Preserve line endings, legacy Cyrillic bytes, field order and unknown mod fields.
@@ -47,7 +48,7 @@ string edit(const string& data, const Config& edits) {
             const auto key = trim(line.substr(0, eq));
             const auto& row = edits.at(section);
             if (row.count(key)) {
-                check(pending[section].erase(key) == 1, "Повтор поля в сохранении.");
+                check(pending[section].erase(key) == 1, l10n::textDuplicateFieldSave());
                 line = line.substr(0, eq + 1) + row.at(key) + (line.back() == '\r' ? "\r" : "");
             }
         }
@@ -55,7 +56,7 @@ string edit(const string& data, const Config& edits) {
     }
     for (const auto& pair : pending)
         if (!pair.second.empty())
-            throw std::runtime_error("Нет поля " + pair.first + " / " + pair.second.begin()->first);
+            throw std::runtime_error(l10n::textMissingField() + pair.first + " / " + pair.second.begin()->first);
     return result;
 }
 
@@ -91,7 +92,7 @@ Exchange receipt(const Path& logs, bool guest, ReturnPlan& plan) {
         check(tag == "SH3COOP-SCORES-1");
     check(bool(in >> id >> revision >> grid >> start >> end));
     const auto prefix = id + " " + to_string(revision) + " " + grid + " " + start + " " + end;
-    check(read(logs / "return.state") == "SH3COOP-RETURN-1 " + prefix + "\n", "Дата возврата и отчёт различаются.");
+    check(read(logs / "return.state") == "SH3COOP-RETURN-1 " + prefix + "\n", l10n::textReturnDateDiffersFromReport());
     const auto orders = parse(logs / "patrol.state").at("Patrol");
     const auto seconds = number(orders, "Seconds");
     const auto reached = field(orders, "ReachGridObjCompleted");
@@ -107,7 +108,7 @@ Exchange receipt(const Path& logs, bool guest, ReturnPlan& plan) {
         check(!plan.slot && slot.size() == 6 && slot[5] >= '1' && slot[5] < '1' + count);
         plan.slot = slot[5] - '0';
     }
-    check(plan.slot && (plan.slot > 1) == guest, "Выбери журнал своей панели.");
+    check(plan.slot && (plan.slot > 1) == guest, l10n::textSelectPanelLog());
     const auto file = plan.slot == 1   ? "host.state"
                       : plan.slot == 2 ? "guest.state"
                                        : "guest-" + to_string(plan.slot - 1) + ".state";
@@ -120,7 +121,7 @@ Exchange receipt(const Path& logs, bool guest, ReturnPlan& plan) {
     check(parsed && parsed->orders == career::Orders::patrol && parsed->id == id && parsed->revision == revision &&
               parsed->grid == grid && parsed->date == start && parsed->returnDate == end && parsed->scores &&
               parsed->scores->size() == static_cast<size_t>(count),
-          "Данные выхода и итогов не совпадают.");
+          l10n::textDepartureResultsDoNotMatch());
     plan.name = "COOP_" + id.substr(0, 9);
     plan.start = start;
     plan.end = end;
@@ -143,7 +144,7 @@ void nextOrder(ReturnPlan& plan, const Fields& patrol, const Fields& flotilla) {
             break;
         }
     }
-    check(!flot.empty(), "В Flotilla.cfg нет флотилии карьеры.");
+    check(!flot.empty(), l10n::textCareerFlotillaMissingFromFlotillaCfg());
     const auto dates = number(flotilla, "NbDate" + flot);
     check(dates > 0 && dates <= 100);
     for (int j = 0; j < dates; ++j) {
@@ -160,7 +161,7 @@ void nextOrder(ReturnPlan& plan, const Fields& patrol, const Fields& flotilla) {
             matching = static_cast<int>(at);
         }
     }
-    check(!period.empty(), "Нет приказов флотилии на эту дату.");
+    check(!period.empty(), l10n::textNoFlotillaOrdersThisDate());
     static const char* months[]{"Jan",  "Febr", "March", "April", "May", "June",
                                 "July", "Aug",  "Sept",  "Oct",   "Nov", "Dec"};
     std::vector<string> grids;
@@ -171,7 +172,7 @@ void nextOrder(ReturnPlan& plan, const Fields& patrol, const Fields& flotilla) {
             grids.push_back(it->second);
     }
     // All clients with the same fleet calendar and SH3 data use the same seed.
-    check(!grids.empty(), "Нет подходящего квадрата в Flotilla.cfg.");
+    check(!grids.empty(), l10n::textNoMatchingGridFlotillaCfg());
     plan.nextGrid = grids[std::stoul(plan.name.substr(5, 7), nullptr, 16) % grids.size()];
     if (!plan.lost) return;
     if (hull.empty()) hull = period;
@@ -181,7 +182,7 @@ void nextOrder(ReturnPlan& plan, const Fields& patrol, const Fields& flotilla) {
         if (it != flotilla.end() && it->second != plan.boat && it->second.rfind("U-", 0) == 0)
             names.push_back(it->second);
     }
-    check(!names.empty(), "Во флотилии нет номера запасной лодки.");
+    check(!names.empty(), l10n::textNoReplacementBoatNumberThisFlotilla());
     plan.replacement = names[(plan.slot - 1) % names.size()];
 }
 
@@ -206,7 +207,7 @@ Changes rewards(ReturnPlan& plan, const Config& basic, const Fields& current, co
     const auto experience = number<double>(gear, "Experience") + std::max(0., points);
     check(std::isfinite(plan.balance) && std::abs(plan.balance) < 1e9 && std::isfinite(experience) &&
               std::abs(experience) < 1e9,
-          "Проверь баланс карьеры.");
+          l10n::textCheckCareerBalance());
     now["PlayerName"] = out.gear["PlayerName"] = plan.name;
     now["Renown"] = out.gear["Renown"] = next["DeltaRenown"] = to_string(plan.balance);
     now["Experience"] = out.gear["Experience"] = to_string(experience);
@@ -223,7 +224,7 @@ Changes rewards(ReturnPlan& plan, const Config& basic, const Fields& current, co
     const auto& rules = basic.at("MEDALS_CREW");
     auto award = [&](const char* key, const char* rule, int amount) {
         const auto step = number(rules, rule);
-        check(step > 0, "Неверный порог награды в Basic.cfg.");
+        check(step > 0, l10n::textInvalidAwardThresholdBasicCfg());
         const int earned = std::max(0, amount) / step;
         const auto available = number(order, key);
         check(available >= 0 && available <= 10000 && earned <= 10000);
@@ -243,7 +244,7 @@ Changes rewards(ReturnPlan& plan, const Config& basic, const Fields& current, co
         out.crew[section]["Patrols"] = to_string(n + 1);
         ++plan.crew;
     }
-    check(plan.crew > 0, "Не найден экипаж перед выходом.");
+    check(plan.crew > 0, l10n::textPreDepartureCrewNotFound());
     p["AssignQual"] = next["AssignQual"] = "Yes";
     p["PatrolNumber"] = to_string(plan.index);
     p["DeltaRenown"] = to_string(points);
@@ -293,18 +294,18 @@ void generate(const Path& root, ReturnPlan& plan, bool write) {
     const int n = number(current, "Patrols");
     check(n >= 1 && n < 999 && number(history.at("INIT"), "Patrols") == n && current.at("Finished") == "false" &&
               current.at("WarOver") == "false",
-          "Нужна действующая карьера с записью возврата в базу.");
+          l10n::textActiveCareerWithReturnBaseRequired());
     plan.index = n;
     const auto careerKey = "CAREER " + suffix(n), patrolKey = "PATROL " + suffix(n);
     const auto nextCareer = "CAREER " + suffix(n + 1), nextPatrol = "PATROL " + suffix(n + 1);
     check(!gears.count(nextCareer) && !orders.count(nextPatrol) && !history.count(patrolKey) &&
               gears.count(careerKey) && orders.count(patrolKey) && history.count("PATROL " + suffix(n - 1)),
-          "Нужен последний незавершённый приказ из базы SH3.");
+          l10n::textSelectLatestOpenDepartureOrderFrom());
     const auto& order = orders.at(patrolKey);
     const auto& gear = gears.at(careerKey);
     check(number(order, "EndYear") == 0 && number<double>(order, "TonnageSunk") == 0 &&
               number(order, "ShipsSunkNb") == 0 && field(order, "Flotilla") == field(current, "CrtFlotilla"),
-          "Проверь последний приказ и флотилию.");
+          l10n::textCheckLastOrderFlotilla());
     const auto basic = parse(plan.game / "data/Cfg/Basic.cfg");
     Fields calendar;
     setDate(calendar, "Start", plan.end, true);
@@ -339,16 +340,16 @@ void generate(const Path& root, ReturnPlan& plan, bool write) {
     const auto crew = edit(read(crewFile), changes.crew);
     store(root / "Crew_Career_0.cfg", crew);
     const auto nextCrew = root / ("Crew_Career_" + to_string(n + 1) + "0.cfg");
-    check(!fs::exists(nextCrew), "Экипаж следующего похода уже существует.");
+    check(!fs::exists(nextCrew), l10n::textNextPatrolAlreadyHasCrew());
     store(nextCrew, crew);
     const auto next = portDeparture(root, plan.game, n + 1);
     check(next.mission.date == plan.nextDate && next.mission.grid == plan.nextGrid &&
               next.boat.name == (plan.lost ? plan.replacement : plan.boat),
-          "Проверка следующего выхода не прошла.");
+          l10n::textNextDepartureVerificationFailed());
     const auto slots = portSaves(root, plan.game);
     check(!slots.empty() && slots.front().after && slots.front().error.empty() &&
               slots.front().mission.date == plan.end && slots.front().index == n,
-          "Ошибка проверки возврата в базу.");
+          l10n::textReturnBaseVerificationFailed());
     store(root / ".sh3coop-return", plan.receipt + "slot=" + to_string(plan.slot) + "\nboat=" + plan.boat +
                                         "\nreplacement=" + plan.replacement + "\nnext=" + plan.nextDate + " " +
                                         plan.nextGrid + "\n");
@@ -366,7 +367,7 @@ ReturnPlan planReturn(const std::filesystem::path& logs, bool guest, const std::
     generate(source, plan, false);
     const auto slot = portDeparture(source, game, plan.index);
     check(slot.mission.date == plan.start && slot.mission.grid == plan.grid && slot.boat == launch.boat,
-          "Дата, квадрат или комплектация отличаются от выхода. Проверь карьеру.");
+          l10n::textDateGridOrLoadoutDiffersFrom());
     return plan;
 }
 
@@ -376,7 +377,7 @@ void applyReturn(const ReturnPlan& preview) {
               preview.index == fresh.index && preview.seconds == fresh.seconds && preview.balance == fresh.balance &&
               preview.nextGrid == fresh.nextGrid && preview.nextDate == fresh.nextDate &&
               preview.replacement == fresh.replacement,
-          "Данные изменились. Обнови предварительный просмотр.");
+          l10n::textDataChangedRefreshPreview());
     share::publishContinuation(fresh.source, fresh.index, fresh.name, fresh.slot != 1, [&](const auto& stage) {
         auto checkPlan = planReturn(fresh.logs, fresh.slot != 1, stage, fresh.game, fresh.lost);
         check(checkPlan.receipt == fresh.receipt && checkPlan.balance == fresh.balance &&

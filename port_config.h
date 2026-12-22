@@ -1,4 +1,5 @@
 #pragma once
+#include "ui_text.h"
 #include "port_save.h"
 #include <charconv>
 #include <cstdio>
@@ -35,7 +36,7 @@ inline Config parse(const Path& path) {
 
 inline const std::string& field(const Fields& row, const std::string& key) {
     const auto it = row.find(key);
-    if (it == row.end() || it->second.empty()) throw std::runtime_error("Нет поля " + key);
+    if (it == row.end() || it->second.empty()) throw std::runtime_error(l10n::textMissingField() + key);
     return it->second;
 }
 
@@ -45,7 +46,7 @@ T number(const Fields& row, const std::string& key) {
     T value{};
     const auto end = text.data() + text.size();
     const auto result = std::from_chars(text.data(), end, value);
-    if (result.ec != std::errc{} || result.ptr != end) throw std::runtime_error("Проверь поле " + key);
+    if (result.ec != std::errc{} || result.ptr != end) throw std::runtime_error(l10n::textCheckField() + key);
     return value;
 }
 
@@ -55,20 +56,20 @@ inline std::string date(const Fields& row, const std::string& prefix, int days =
         const auto v = number(row, prefix + key);
         text += (v < 10 ? "0" : "") + std::to_string(v);
     }
-    if (!career::validDate(text) || days < 0 || days > 3650) throw std::runtime_error("Проверь дату похода.");
+    if (!career::validDate(text) || days < 0 || days > 3650) throw std::runtime_error(l10n::textCheckPatrolDate());
     if (!days) return text;
     SYSTEMTIME t{};
     t.wYear = WORD(number(row, prefix+"Year"));
     t.wMonth = WORD(number(row, prefix+"Month"));
     t.wDay = WORD(number(row, prefix+"Day"));
     FILETIME ft{};
-    if (!SystemTimeToFileTime(&t, &ft)) throw std::runtime_error("Проверь дату выхода.");
+    if (!SystemTimeToFileTime(&t, &ft)) throw std::runtime_error(l10n::textCheckDepartureDate());
     ULARGE_INTEGER ticks{};
     ticks.LowPart = ft.dwLowDateTime;
     ticks.HighPart = ft.dwHighDateTime;
     ticks.QuadPart += 864000000000ULL * days;
     ft = {ticks.LowPart, ticks.HighPart};
-    if (!FileTimeToSystemTime(&ft, &t)) throw std::runtime_error("Проверь срок в порту.");
+    if (!FileTimeToSystemTime(&ft, &t)) throw std::runtime_error(l10n::textCheckTimePort());
     char buffer[16]{};
     sprintf_s(buffer, "%04u%02u%02u", unsigned(t.wYear), unsigned(t.wMonth), unsigned(t.wDay));
     return buffer + text.substr(8);

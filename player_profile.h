@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ui_text.h"
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -37,8 +38,8 @@ struct PlayerNames {
 
 // Score rows are always ordered by role, including on the guest's panel.
 inline PlayerNames playerNames(bool guest, const PlayerProfile& local, const PlayerProfile* peer) {
-    if (guest) return {peer ? peer->name : "Хост", local.name};
-    return {local.name, peer ? peer->name : "Гость"};
+    if (guest) return {peer ? peer->name : l10n::textHost(), local.name};
+    return {local.name, peer ? peer->name : l10n::textGuest()};
 }
 
 bool validNickname(std::string_view text);

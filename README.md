@@ -16,23 +16,25 @@
 
 1. Use the same SH3 version, mods, and CO-OP Tools release on every PC. Back up your careers in `Documents\SH3\data\cfg\Careers`.
 2. Extract the tools outside the game folder. Connect everyone to the same LAN or trusted VPN and allow TCP and UDP port `36312`.
-3. Start SH3 and leave it at the main menu. The **host** runs `SH3-LAN-Host.exe` and shares the room code and IPv4 address from **Комната**. **Guests** run `SH3-LAN-Guest.exe`, enter both, and click **Подключиться**.
+3. Start SH3 and leave it at the main menu. The **host** runs `SH3-LAN-Host.exe` and shares the room code and IPv4 address from **Room**. **Guests** run `SH3-LAN-Guest.exe`, enter both, and click **Connect**.
+
+Select **EN** at the top of either panel to follow this guide in English. The panel remembers your choice.
 
 <h2 align="center">First patrol</h2>
 
-1. **Host** — Open **Карьера → Совместный выход → Из базы SH3** and select a **До похода** (In Base before mission) save. This sends a copy of the career to every guest.
-2. **Guests** — Equip your boat in your copy of the career, save in SH3, then select your own save under **Из базы SH3**.
-3. **Host** — Check the roster, click **Создать и отправить миссию**, and wait for installation to finish on every PC. Select the new `Coop_…` mission in **Multiplayer → LAN**.
-4. **Everyone** — Guests join the LAN lobby in the order shown in **Комната**. Once the host sees **Все панели готовы**, select your assigned boat class. Guests click **Ready** and the host starts the patrol.
+1. **Host** — Open **Career → Sail together → From SH3 base** and select a **Before mission** (In Base before mission) save. This sends a copy of the career to every guest.
+2. **Guests** — Equip your boat in your copy of the career, save in SH3, then select your own save under **From SH3 base**.
+3. **Host** — Check the roster, click **Create and send mission**, and wait for installation to finish on every PC. Select the new `Coop_…` mission in **Multiplayer → LAN**.
+4. **Everyone** — Guests join the LAN lobby in the order shown in **Room**. Once the host sees **All panels ready**, select your assigned boat class. Guests click **Ready** and the host starts the patrol.
 
 At sea, the host uses **Numpad + / −** to change time compression. Hold **Tab** to check progress. Keep the host’s boat inside the assigned grid for 24 in-game hours.
 
-**Standard missions** — Import your boats under **Мультиплеер**. The host chooses a regular LAN mission and clicks **Подготовить все панели** before everyone selects their boat class.
+**Standard missions** — Import your boats under **Multiplayer**. The host chooses a regular LAN mission and clicks **Prepare all panels** before everyone selects their boat class.
 
 <h2 align="center">Return to port</h2>
 
-1. **Host** — Open **Personal Results** in SH3. Check each score in **Карьера → Совместный выход**, mark any lost boats with **Лодка потеряна**, and click **Сохранить итоги и отправить гостям**.
-2. **Everyone** — Once all guests have saved the results, close SH3. Open **Карьера → Возвращение** and click **Создать продолжение в SH3**. Load your new `COOP_…` career for the next patrol.
+1. **Host** — Open **Personal Results** in SH3. Check each score in **Career → Sail together**, mark any lost boats with **Boat lost**, and click **Save results and send to guests**.
+2. **Everyone** — Once all guests have saved the results, close SH3. Open **Career → Return to port** and click **Create continuation in SH3**. Load your new `COOP_…` career for the next patrol.
 
 Career continuation is experimental and requires at least one completed SH3 career patrol and a matching pre-mission save.
 
@@ -43,8 +45,8 @@ Install **Visual Studio 2022** with **Desktop development with C++**, the x86 to
 ```powershell
 cmake -S . -B build -G "Visual Studio 17 2022" -A Win32 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
 cmake --build build --config Release --target sh3_panel
-Copy-Item .\build\Release\sh3_sync_panel_v27.exe .\build\Release\SH3-LAN-Host.exe
-Copy-Item .\build\Release\sh3_sync_panel_v27.exe .\build\Release\SH3-LAN-Guest.exe
+Copy-Item .\build\Release\sh3_sync_panel_v28.exe .\build\Release\SH3-LAN-Host.exe
+Copy-Item .\build\Release\sh3_sync_panel_v28.exe .\build\Release\SH3-LAN-Guest.exe
 ```
 
 The two executables in `build\Release` use their filenames to select the host and guest roles. Keep those names when sharing them.

@@ -1,5 +1,6 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include "ui_text.h"
 #include "live_session.h"
 #include "game_exit.h"
 #include <cstdio>
@@ -19,7 +20,7 @@ std::string toUtf8(const std::wstring& text) {
     const int size = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text.data(), length,
                                          nullptr, 0, nullptr, nullptr);
     if (!size) {
-        throw std::runtime_error("Could not encode the journal note.");
+        throw std::runtime_error(l10n::textNotEncodeJournalNote());
     }
     std::string result(size, '\0');
     WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text.data(), length,
@@ -63,7 +64,7 @@ void LiveSession::connect(DWORD pid) {
     journal_.clear();
     journal_.open(state_.journal, std::ios::out | std::ios::binary);
     if (!journal_) {
-        throw std::runtime_error("Could not open the CSV journal.");
+        throw std::runtime_error(l10n::textNotOpenCsvJournal());
     }
     journal_ << "\xEF\xBB\xBF"
              << "wall_utc_ms,elapsed_ms,role,pid,selected_scale,applied_scale,scale_limit,"
@@ -75,7 +76,7 @@ void LiveSession::connect(DWORD pid) {
     state_.pid = pid;
     state_.recording = true;
     sample();
-    state_.message = L"SH3 подключена. Журнал записывается.";
+    state_.message = l10n::overlaySh3ConnectedLoggingActive();
     record("connected");
 }
 
@@ -100,7 +101,7 @@ void LiveSession::disconnect() {
     state_.canEnable = false;
     state_.scale.reset();
     state_.missionTime.clear();
-    state_.message = L"Хост отключён.";
+    state_.message = l10n::overlayHostDisconnected();
     awaitingNormal_ = false;
 }
 
@@ -167,7 +168,7 @@ void LiveSession::tick() {
             record("event_query_unavailable");
         }
         disconnect();
-        state_.message = L"SH3 закрыта. Журнал сохранён.";
+        state_.message = l10n::overlaySh3ClosedLogSaved();
         return;
     }
 
@@ -179,13 +180,13 @@ void LiveSession::tick() {
     if (override_ && (!readable || current.selectedScale != target || !allowsScale(current, target))) {
         stopAcceleration();
         sample();
-        state_.message = L"Игра изменила множитель или ограничила ускорение.";
+        state_.message = l10n::overlaySh3ChangedOrLimitedTimeCompression();
         record("game_changed_scale");
     } else {
         sample();
         if (override_ && !appliedLogged_ && state_.scale && state_.scale->appliedScale == target) {
             appliedLogged_ = true;
-            state_.message = L"SH3 применила ×" + std::to_wstring(state_.target) + L". Запись продолжается.";
+            state_.message = l10n::overlaySh3Applied() + std::to_wstring(state_.target) + l10n::overlayLoggingContinues();
             record(("applied_" + std::to_string(state_.target) + "x").c_str());
         }
     }
@@ -201,13 +202,13 @@ void LiveSession::setAcceleration(int scale) {
         stopAcceleration();
         awaitingNormal_ = true;
         sample(false);
-        state_.message = L"Запрошен возврат к ×1. Запись продолжается.";
+        state_.message = l10n::overlayReturn1RequestedLoggingContinues();
         record(("disabled_" + std::to_string(previous) + "x").c_str());
         return;
     }
     if (!supportedScale(scale) || !state_.recording || !client_ ||
         (!override_ && !state_.canEnable)) {
-        throw std::runtime_error("Time acceleration is unavailable in this state.");
+        throw std::runtime_error(l10n::textTimeAccelerationUnavailableThisState());
     }
     ScaleFields verified{};
     requireStableScale(*client_, verified, static_cast<float>(state_.target), static_cast<float>(scale));
@@ -223,7 +224,7 @@ void LiveSession::setAcceleration(int scale) {
     state_.accelerated = true;
     state_.target = scale;
     appliedLogged_ = false;
-    state_.message = L"Отправлено ×" + std::to_wstring(scale) + L". Ожидание применения.";
+    state_.message = l10n::overlayRequested() + std::to_wstring(scale) + l10n::overlayWaitingForGame();
     sample(false);
     record(("enabled_" + std::to_string(scale) + "x").c_str());
 }
@@ -236,7 +237,7 @@ void LiveSession::recordEvent(const char* event, const std::string& detail) {
 
 void LiveSession::stopAcceleration() {
     if (override_ && !override_->restore()) {
-        throw std::runtime_error("Could not restore 1x. Retry the button or use sh3_probe reset PID.");
+        throw std::runtime_error(l10n::textNotRestore1XRetryButtonOr());
     }
     override_.reset();
     writeSlot_.reset();
@@ -255,13 +256,19 @@ void LiveSession::reportFailure(const std::string& message) {
     try {
         stopAcceleration();
     } catch (const std::exception&) {
-        state_.message = L"Возврат к ×1 не подтверждён. Нажми «Вернуть ×1».";
+        state_.message = l10n::overlayReturn1UnconfirmedClickRestore1();
         state_.accelerated = override_.has_value();
         return;
     }
 
-    state_.message = L"Ошибка диагностики. ";
-    state_.message.append(message.begin(), message.end());
+    state_.message = l10n::overlayDiagnosticError();
+    const auto reason = l10n::display(message);
+    const int size = MultiByteToWideChar(CP_UTF8, 0, reason.c_str(), -1, nullptr, 0);
+    if (size > 0) {
+        std::wstring detail(size, L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, reason.c_str(), -1, detail.data(), size);
+        state_.message += detail.c_str();
+    }
     if (!journal_) {
         state_.recording = false;
     }
@@ -303,7 +310,7 @@ void LiveSession::record(const char* event, const std::string& detail) {
     if (!journal_) {
         state_.recording = false;
         state_.canEnable = false;
-        throw std::runtime_error("The CSV journal is no longer writable.");
+        throw std::runtime_error(l10n::textCsvJournalNoLongerWritable());
     }
 }
 
