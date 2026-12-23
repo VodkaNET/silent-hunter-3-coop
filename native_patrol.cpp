@@ -95,6 +95,13 @@ void writeScores(std::ostream& out, const Scoreboard& scores) {
         const auto& score = scores.at(i);
         out << ' ' << score.merchantTonnage << ' ' << score.warshipTonnage << ' ' << score.renownHundredths;
     }
+    if (scores.journal) {
+        out << " C";
+        for (size_t i=0; i<scores.size(); ++i) {
+            const auto& row=scores.at(i);
+            out << ' ' << row.merchants << ' ' << row.warships << ' ' << row.planes;
+        }
+    }
     if (scores.lostBoats) out << " L " << scores.lostBoats;
 }
 
@@ -263,11 +270,12 @@ Boat readBoat(const Path& path) {
 
 bool Score::operator==(const Score& other) const {
     return merchantTonnage == other.merchantTonnage && warshipTonnage == other.warshipTonnage &&
-        renownHundredths == other.renownHundredths;
+        renownHundredths == other.renownHundredths && merchants == other.merchants &&
+        warships == other.warships && planes == other.planes;
 }
 
 bool Scoreboard::operator==(const Scoreboard& other) const {
-    return host == other.host && guest == other.guest && others == other.others && lostBoats == other.lostBoats;
+    return host == other.host && guest == other.guest && others == other.others && lostBoats == other.lostBoats && journal == other.journal;
 }
 
 Score Scoreboard::total() const {
@@ -276,6 +284,9 @@ Score Scoreboard::total() const {
         result.merchantTonnage += at(i).merchantTonnage;
         result.warshipTonnage += at(i).warshipTonnage;
         result.renownHundredths += at(i).renownHundredths;
+        result.merchants += at(i).merchants;
+        result.warships += at(i).warships;
+        result.planes += at(i).planes;
     }
     return result;
 }
@@ -283,7 +294,9 @@ Score Scoreboard::total() const {
 bool validScore(const Score& score) {
     constexpr int maxTonnage = 10000000;
     constexpr int maxRenown = 100000000;
-    return score.merchantTonnage >= 0 && score.warshipTonnage >= 0 &&
+    return score.merchants >= 0 && score.merchants <= 4096 && score.warships >= 0 &&
+        score.warships <= 4096 && score.planes >= 0 && score.planes <= 4096 &&
+        score.merchantTonnage >= 0 && score.warshipTonnage >= 0 &&
         static_cast<std::int64_t>(score.merchantTonnage) + score.warshipTonnage <= maxTonnage &&
         score.renownHundredths >= -maxRenown && score.renownHundredths <= maxRenown;
 }
@@ -312,6 +325,7 @@ std::string encode(const Exchange& data) {
     if (data.orders != career::Orders::none)
         out << " Q1 " << data.progress.seconds << ' '
             << (data.progress.inside ? 2 : data.progress.located ? 1 : 0);
+    if (!data.combatFrame.empty() && data.returnDate.empty()) out << " B " << std::quoted(data.combatFrame);
     if (!data.returnDate.empty()) out << ' ' << data.returnDate;
     if (data.scores) {
         if (data.scores->size() > 2) out << " N " << data.scores->size();
@@ -357,6 +371,11 @@ std::optional<Exchange> decode(std::string_view text) {
         exchange.progress.located = status != 0;
         exchange.progress.inside = status == 2;
     }
+    if (!(in >> std::ws).eof() && in.peek() == 'B') {
+        in.get();
+        if (!(in >> std::quoted(exchange.combatFrame)) || exchange.combatFrame.size()>400 ||
+            !(in >> std::ws).eof()) return {};
+    }
     if (!(in >> std::ws).eof()) {
         if (!(in >> exchange.returnDate)) return {};
         if (!(in >> std::ws).eof()) {
@@ -370,6 +389,14 @@ std::optional<Exchange> decode(std::string_view text) {
             for (size_t i = 0; i < count; ++i) {
                 auto* score = !i ? &scores.host : i == 1 ? &scores.guest : &scores.others[i-2];
                 if (!(in >> score->merchantTonnage >> score->warshipTonnage >> score->renownHundredths)) return {};
+            }
+            if (!(in >> std::ws).eof() && in.peek() == 'C') {
+                in.get();
+                scores.journal=true;
+                for (size_t i=0; i<count; ++i) {
+                    auto& row=scores.at(i);
+                    if (!(in >> row.merchants >> row.warships >> row.planes)) return {};
+                }
             }
             if (!(in >> std::ws).eof()) {
                 std::string tag;

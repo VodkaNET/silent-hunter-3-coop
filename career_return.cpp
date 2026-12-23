@@ -129,7 +129,8 @@ Exchange receipt(const Path& logs, bool guest, ReturnPlan& plan) {
     plan.score = parsed->scores->at(plan.slot - 1);
     plan.lost = (parsed->scores->lostBoats & (1u << (plan.slot - 1))) != 0;
     plan.boat = parsed->boat.name;
-    plan.counts = combat::confirmed(logs / "combat.tsv", *parsed, plan.slot);
+    plan.counts = parsed->scores->journal ? combat::Counts{plan.score.merchants,plan.score.warships} :
+        combat::confirmed(logs / "combat.tsv", *parsed, plan.slot);
     return *parsed;
 }
 
@@ -252,14 +253,14 @@ Changes rewards(ReturnPlan& plan, const Config& basic, const Fields& current, co
     p["TonnageSunk"] = to_string(double(tons));
     p["MerchantTonnageSunk"] = to_string(double(score.merchantTonnage));
     p["WarshipTonnageSunk"] = to_string(double(score.warshipTonnage));
-    // The scoreboard already supplies tonnes and renown. A matching local
-    // log contributes only the missing counts, never another monetary award.
+    // Journal receipts already contain the personal tonnes and renown.
     const auto addCount = [&](const char* patrolKey, const char* totalKey, int count) {
         if (!count) return;
         if (order.count(patrolKey)) p[patrolKey] = to_string(count);
         if (current.count(totalKey))
             now[totalKey] = to_string(number(current, totalKey) + static_cast<long long>(count));
     };
+    addCount("PlanesDownNb", "PlanesDownNb", score.planes);
     addCount("ShipsSunkNb", "ShipsSunkNb", plan.counts.merchant + plan.counts.warship);
     addCount("MerchantShipsSunkNb", "MerchantTotalShipsSunk", plan.counts.merchant);
     addCount("WarShipsSunkNb", "WarshipsTotalShipsSunk", plan.counts.warship);

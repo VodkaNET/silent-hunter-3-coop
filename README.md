@@ -33,7 +33,7 @@ At sea, the host uses **Numpad + / −** to change time compression. Hold **Tab*
 
 <h2 align="center">Return to port</h2>
 
-1. **Host** — Open **Personal Results** in SH3. Check each score in **Career → Sail together**, mark any lost boats with **Boat lost**, and click **Save results and send to guests**.
+1. **Host** — Hold **Tab** to see the shared score. In **Career → Sail together**, mark any **Lost boats** and click **End patrol using combat log**. The first report gets credit for a shared sighting. You can change the captain before ending the patrol.
 2. **Everyone** — Once all guests have saved the results, close SH3. Open **Career → Return to port** and click **Create continuation in SH3**. Load your new `COOP_…` career for the next patrol.
 
 Career continuation is experimental and requires at least one completed SH3 career patrol and a matching pre-mission save.
@@ -45,8 +45,8 @@ Install **Visual Studio 2022** with **Desktop development with C++**, the x86 to
 ```powershell
 cmake -S . -B build -G "Visual Studio 17 2022" -A Win32 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
 cmake --build build --config Release --target sh3_panel
-Copy-Item .\build\Release\sh3_sync_panel_v32.exe .\build\Release\SH3-LAN-Host.exe
-Copy-Item .\build\Release\sh3_sync_panel_v32.exe .\build\Release\SH3-LAN-Guest.exe
+Copy-Item .\build\Release\sh3_sync_panel_v33.exe .\build\Release\SH3-LAN-Host.exe
+Copy-Item .\build\Release\sh3_sync_panel_v33.exe .\build\Release\SH3-LAN-Guest.exe
 ```
 
 The two executables in `build\Release` use their filenames to select the host and guest roles. Keep those names when sharing them.

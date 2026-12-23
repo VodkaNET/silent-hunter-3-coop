@@ -42,14 +42,21 @@ std::string key(const Event& e) {
 
 Catalog::Catalog(const Path& game) {
     if (game.empty()) return;
-    std::map<std::string,std::pair<int,int>> ships;
+    struct Unit { int type, nominal, renown; };
+    std::map<std::string,Unit> ships;
+    std::map<std::string,int> aircraft;
     std::error_code ec;
     for (const auto& dir : fs::directory_iterator(game/"data/Sea",ec)) {
         if (!fs::is_directory(dir.symlink_status(ec))) continue;
         auto unit = parse(dir.path()/(dir.path().filename().wstring()+L".cfg"))["Unit"];
         const int type = numberOr(unit["UnitType"]);
         if (shipType(type) && !unit["ClassName"].empty())
-            ships[unit["ClassName"]] = {type,numberOr(unit["Displacement"],0)};
+            ships[unit["ClassName"]] = {type,numberOr(unit["Displacement"],0),numberOr(unit["RenownAwarded"],0)};
+    }
+    for (const auto& dir : fs::directory_iterator(game/"data/Air",ec)) {
+        if (!fs::is_directory(dir.symlink_status(ec))) continue;
+        auto unit=parse(dir.path()/(dir.path().filename().wstring()+L".cfg"))["Unit"];
+        if (!unit["ClassName"].empty()) aircraft[unit["ClassName"]]=numberOr(unit["RenownAwarded"],0);
     }
     for (bool german : {false,true}) {
         const auto names = german ? "GermanNames.cfg" : "EnglishNames.cfg";
@@ -73,9 +80,11 @@ Catalog::Catalog(const Path& game) {
                 e.id = id;
                 e.label = toUtf8(label,page);
                 if (!air) {
-                    e.type = ships.at(id).first;
-                    e.nominal = ships.at(id).second;
-                }
+                    e.type = ships.at(id).type;
+                    e.nominal = ships.at(id).nominal;
+                    e.renown = ships.at(id).renown;
+                } else if (aircraft.count(id)) e.renown=aircraft.at(id);
+                if (e.renown<0 || e.renown>100000) e.renown=0;
                 auto [it,inserted] = p.units.emplace(label,e);
                 if (!inserted && it->second.type!=e.type) it->second.id.clear();
             }
@@ -139,6 +148,7 @@ std::vector<Event> Catalog::log(const Path& file) const {
         auto events = messages(text);
         if (events.size()!=1) continue;
         events.front().date=stamp;
+        events.front().fromFile=true;
         result.push_back(std::move(events.front()));
     }
     std::stable_sort(result.begin(),result.end(),[](const Event& a,const Event& b){return a.date<b.date;});
@@ -247,11 +257,122 @@ Stamps files(const Path& cfg, const Path& career) {
 }
 }
 
+void FleetLog::start(size_t size) {
+    *this={};
+    if (size<2 || size>8) return;
+    scores_.others.resize(size-2);
+    scores_.journal=true;
+}
+
+std::string FleetLog::report(size_t ack, const Event* e, bool finished) {
+    std::ostringstream out;
+    if (!e) out << (finished ? 'F' : 'I') << ' ' << ack;
+    else out << "E " << ack+1 << ' ' << e->date << ' ' << e->grid << ' ' << e->id << ' '
+             << e->type << ' ' << e->tons << ' ' << e->renown << ' ' << e->fromFile;
+    return out.str();
+}
+
+void FleetLog::update(size_t slot, const Event& e, int sign) {
+    auto& score=scores_.at(slot);
+    score.renownHundredths+=sign*e.renown*100;
+    if (e.air) score.planes+=sign;
+    else if (e.type>=100) {
+        score.merchants+=sign;
+        score.merchantTonnage+=sign*e.tons;
+    } else {
+        score.warships+=sign;
+        score.warshipTonnage+=sign*e.tons;
+    }
+}
+
+bool FleetLog::accept(size_t slot, const std::string& report, const std::string& start) {
+    if (!scores_.journal || slot>=scores_.size()) return false;
+    std::istringstream in(report);
+    char kind;
+    size_t sequence=0;
+    if (!(in>>kind>>sequence)) return false;
+    const auto bit=1u<<slot;
+    if (kind=='F' && closing && sequence==ack_[slot] && (in>>std::ws).eof()) finished_|=bit;
+    if (kind!='E' || sequence!=ack_[slot]+1 || sequence>4096) return false;
+    Event e;
+    if (!(in>>e.date>>e.grid>>e.id>>e.type>>e.tons>>e.renown>>e.fromFile) || !(in>>std::ws).eof() ||
+        !career::validDate(e.date) || e.date<start || !gridCode(e.grid) || e.id.size()>64 ||
+        e.id.find_first_of(":\t\r\n|")!=e.id.npos || e.renown<0 || e.renown>100000) return false;
+    e.air=e.type==-1;
+    if (e.air ? e.tons!=0 : (!shipType(e.type) || e.tons<=0 || e.tons>200000)) return false;
+    // The game message contains no attacker. Pair each observation at most
+    // once per captain. Live timestamps reflect detection, not the sinking.
+    auto copy=std::find_if(credits_.begin(),credits_.end(),[&](const Credit& c){
+        return !(c.observers&bit) && c.event.id==e.id && c.event.grid==e.grid && c.event.tons==e.tons &&
+               (!c.event.fromFile || !e.fromFile || c.event.date==e.date);
+    });
+    if (copy!=credits_.end()) {
+        copy->observers|=bit;
+        if (e.fromFile && !copy->event.fromFile) copy->event=e;
+    } else {
+        update(slot,e,1);
+        if (!patrol::validScore(scores_.at(slot))) { update(slot,e,-1); return false; }
+        credits_.push_back({std::move(e),slot,bit});
+    }
+    finished_&=~bit;
+    ack_[slot]=sequence;
+    return true;
+}
+
+void FleetLog::assign(size_t index, size_t slot) {
+    auto& c=credits_.at(index);
+    if (slot==c.owner || slot>=scores_.size()) return;
+    update(slot,c.event,1);
+    if (!patrol::validScore(scores_.at(slot))) { update(slot,c.event,-1); return; }
+    update(c.owner,c.event,-1);
+    c.owner=slot;
+}
+
+bool FleetLog::ready() const {
+    return closing && finished_==(1u<<scores_.size())-1;
+}
+
+std::string FleetLog::board() const {
+    std::ostringstream out;
+    out<<"H "<<closing<<' '<<scores_.size();
+    for (size_t i=0;i<scores_.size();++i) {
+        const auto& s=scores_.at(i);
+        out<<' '<<ack_[i]<<' '<<s.merchantTonnage<<' '<<s.warshipTonnage<<' '
+           <<s.merchants<<' '<<s.warships<<' '<<s.planes;
+    }
+    return out.str();
+}
+
+bool FleetLog::receive(const std::string& frame) {
+    std::istringstream in(frame);
+    char tag;
+    bool close;
+    size_t count;
+    if (!scores_.journal || !(in>>tag>>close>>count) || tag!='H' || count!=scores_.size() ||
+        (closing && !close)) return false;
+    auto scores=scores_;
+    auto ack=ack_;
+    for (size_t i=0;i<count;++i) {
+        auto& s=scores.at(i);
+        if (!(in>>ack[i]>>s.merchantTonnage>>s.warshipTonnage>>s.merchants>>s.warships>>s.planes) ||
+            ack[i]<ack_[i] || ack[i]>4096 || !patrol::validScore(s)) return false;
+    }
+    if (!(in>>std::ws).eof()) return false;
+    closing=close;
+    scores_=std::move(scores);
+    ack_=ack;
+    return true;
+}
+
 Watch::Watch(const Path& game, const Path& cfg, const Path& career, const Path& logs,
              DWORD pid, const patrol::Exchange& mission, int slot) : now_(mission.date) {
     worker_=std::thread([this,game,cfg,career,logs,pid,mission,slot] {
         using namespace std::chrono_literals;
         try {
+            struct Done {
+                std::atomic<bool>& flag;
+                ~Done() { flag=true; }
+            } done{finished_};
             SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
             std::ofstream trace(logs/"combat.log",std::ios::app);
             auto original=files(cfg,career);
@@ -301,7 +422,8 @@ Watch::Watch(const Path& game, const Path& cfg, const Path& career, const Path& 
             unsigned rounds=0;
             while (!end_) {
                 if (process && WaitForSingleObject(process->get(),0)==WAIT_OBJECT_0) break;
-                if (live && rounds%4==0) {
+                const bool finalPass=finish_;
+                if (live && (finalPass || rounds%4==0)) {
                     sampleLogbook(process->get(),catalog,end_,record);
                     if (baseline) trace<<"baseline="<<seen.size()<<std::endl;
                 }
@@ -313,7 +435,8 @@ Watch::Watch(const Path& game, const Path& cfg, const Path& career, const Path& 
                 }
                 if (++rounds%30==0)
                     trace<<"polls="<<rounds<<" file_events="<<fileEvents<<" live_events="<<liveEvents<<std::endl;
-                for (int i=0;i<20 && !end_;++i) std::this_thread::sleep_for(50ms);
+                if (finalPass) break;
+                for (int i=0;i<20 && !end_ && !finish_;++i) std::this_thread::sleep_for(50ms);
             }
             trace<<"polls="<<rounds<<" observed="<<history_.events.size()<<std::endl;
         } catch (const std::exception&) {
@@ -325,6 +448,10 @@ Watch::Watch(const Path& game, const Path& cfg, const Path& career, const Path& 
 void Watch::clock(const std::string& value) {
     std::lock_guard lock(mutex_);
     if (career::validDate(value)) now_=value;
+}
+std::string Watch::report(size_t ack) const {
+    std::lock_guard lock(mutex_);
+    return FleetLog::report(ack, ack<history_.events.size() ? &history_.events[ack] : nullptr, finished_);
 }
 History Watch::history() const {
     std::lock_guard lock(mutex_);

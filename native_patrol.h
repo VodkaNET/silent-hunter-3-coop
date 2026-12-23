@@ -21,6 +21,7 @@ struct Score {
     int merchantTonnage = 0;
     int warshipTonnage = 0;
     int renownHundredths = 0;
+    int merchants = 0, warships = 0, planes = 0;
 
     bool operator==(const Score& other) const;
 };
@@ -29,7 +30,9 @@ struct Scoreboard {
     Score host, guest;
     std::vector<Score> others{};
     unsigned lostBoats = 0; // bit per departure slot, independent of the order on the SH3 scoreboard
+    bool journal = false;
     size_t size() const { return 2 + others.size(); }
+    Score& at(size_t i) { return !i ? host : i == 1 ? guest : others.at(i - 2); }
     const Score& at(size_t i) const { return !i ? host : i == 1 ? guest : others.at(i - 2); }
     Score total() const;
 
@@ -58,6 +61,7 @@ struct Exchange {
     Progress progress;
     EquipmentMode equipmentMode = EquipmentMode::full;
     int realism = -1; // -1 leaves LAN in control. Zero disables every restriction.
+    std::string combatFrame;
 };
 
 Boat readBoat(const std::filesystem::path& path);

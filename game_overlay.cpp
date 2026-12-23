@@ -77,7 +77,7 @@ void GameOverlay::update(HWND game, OverlayContent content) {
         return;
     }
     const bool changed = content_.count != content.count || content_.caption != content.caption || content_.score != content.score ||
-                         content_.avatars != content.avatars || content_.patrol != content.patrol || content_.rows != content.rows;
+                         content_.avatars != content.avatars || content_.combat != content.combat || content_.patrol != content.patrol || content_.rows != content.rows;
     content_ = std::move(content);
     RECT bounds{};
     GetWindowRect(window_, &bounds);
@@ -131,9 +131,9 @@ void GameOverlay::paint(HDC dc) const {
     FillRect(dc, &divider, brush);
     text(dc, content_.caption.c_str(), {px(12), px(59), bounds.right - px(12), px(83)}, white);
     if (content_.score) {
-        const auto headings = content_.patrol ? std::array{l10n::overlayPlayer(), l10n::overlayTotalT(), L"", l10n::overlayMerchT(), l10n::overlayWarT(), l10n::overlayRenown()} :
-            std::array{l10n::overlayPlayer(), l10n::overlayTonnage(), l10n::overlayTotal(), l10n::overlayMerchants(), l10n::overlayWarships(), l10n::overlayOther()};
-        const auto fractions = content_.patrol ? std::array{0, 39, 54, 54, 69, 84, 100} : std::array{0, 37, 51, 60, 75, 89, 100};
+        const auto headings = content_.patrol && !content_.combat ? std::array{l10n::overlayPlayer(), l10n::overlayTotalT(), L"", l10n::overlayMerchT(), l10n::overlayWarT(), l10n::overlayRenown()} :
+            std::array{l10n::overlayPlayer(), l10n::overlayTonnage(), l10n::overlayTotal(), l10n::overlayMerchants(), l10n::overlayWarships(), content_.combat ? l10n::overlayPlanes() : l10n::overlayOther()};
+        const auto fractions = content_.combat ? std::array{0, 34, 48, 57, 72, 85, 100} : content_.patrol ? std::array{0, 39, 54, 54, 69, 84, 100} : std::array{0, 37, 51, 60, 75, 89, 100};
         const int contentWidth = bounds.right - 2 * px(12);
         constexpr int rowStart = 105, rowHeight = 36, avatarSide = 28;
         const int ruleY = rowStart + content_.count*rowHeight + 3;

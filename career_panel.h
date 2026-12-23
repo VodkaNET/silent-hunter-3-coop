@@ -111,7 +111,14 @@ private:
     sh3::patrol::EquipmentMode equipmentMode_ = sh3::patrol::EquipmentMode::mounts;
     sh3::patrol::Watch watch_;
     std::unique_ptr<sh3::combat::Watch> combat_;
-    bool combatStarted_ = false;
+    bool combatStarted_ = false, finishError_ = false;
+    size_t combatSlot_ = 0;
+    sh3::combat::FleetLog fleetLog_;
+    std::string returnClock_;
+    std::chrono::steady_clock::time_point forceReturnAt_{};
+    void updateCombat();
+    void saveCombat();
+    void drawCombatReturn();
     std::future<std::unique_ptr<sh3::patrol::HostTrack>> locating_;
     std::unique_ptr<sh3::patrol::HostTrack> track_;
     bool searchStarted_ = false;

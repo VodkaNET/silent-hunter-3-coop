@@ -18,6 +18,7 @@ struct OverlayContent {
     bool score = false;
     bool patrol = false;
     bool orders = false;
+    bool combat = false;
     int count = 2;
     std::array<std::shared_ptr<const OverlayAvatar>, 8> avatars{};
     std::array<std::array<std::wstring, 6>, 9> rows{};

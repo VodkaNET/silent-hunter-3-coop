@@ -326,7 +326,7 @@ PanelSettings readSettings() {
         result.logs = result.shared / L"logs";
         std::filesystem::create_directories(result.shared);
     } else if (count != 1) {
-        throw std::runtime_error(l10n::textUsageSh3SyncPanelV32Host());
+        throw std::runtime_error(l10n::textUsageSh3SyncPanelV33Host());
     } else if (_wcsicmp(executable.filename().c_str(), L"SH3-LAN-Host.exe") == 0) {
         result.lan.emplace();
         result.lan->roomCode = sh3::newRoomCode();

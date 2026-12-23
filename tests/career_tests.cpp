@@ -77,7 +77,7 @@ void combatLog(const fs::path& root) {
     write(game/"data/Menu/en_menu.txt","4180=Ship sunk!|%s|%s, %d tons\n4181=Plane down!|%s|%s\n");
     write(game/"data/Sea/EnglishNames.cfg","[Names]\nKSQ=Coastal merchant\nCOFlower=Flower\n");
     write(game/"data/Air/EnglishNames.cfg","[Names]\nTBF=Avenger\n");
-    write(game/"data/Sea/NKSQ/NKSQ.cfg","[Unit]\nClassName=KSQ\nUnitType=102\nDisplacement=1960\n");
+    write(game/"data/Sea/NKSQ/NKSQ.cfg","[Unit]\nClassName=KSQ\nUnitType=102\nDisplacement=1960\nRenownAwarded=60\n");
     write(game/"data/Sea/NCO/NCO.cfg","[Unit]\nClassName=COFlower\nUnitType=1\nDisplacement=950\n");
     const sh3::combat::Catalog catalog(game);
     const auto file = root/"test.clg";
@@ -97,6 +97,33 @@ void combatLog(const fs::path& root) {
     patrol::Exchange launch{"123456789ABC",1,"193909011040","AL36",false,false,{}};
     launch.returnDate="193909101958";
     launch.scores=patrol::Scoreboard{{2042,950,32125},{0,0,0}};
+    using sh3::combat::FleetLog;
+    FleetLog fleet,guest;
+    fleet.start(8);
+    guest.start(8);
+    const auto first=FleetLog::report(0,&events[0],false);
+    check(fleet.accept(7,first,launch.date) && !fleet.accept(7,first,launch.date) &&
+          !fleet.accept(7,FleetLog::report(2,&events[1],false),launch.date),"Duplicate or skipped sequence");
+    const auto stale=fleet.board();
+    auto delayed=events[0];
+    delayed.fromFile=false;
+    delayed.date="193909031127";
+    check(fleet.accept(1,FleetLog::report(0,&delayed,false),launch.date) &&
+          fleet.accept(0,FleetLog::report(0,&events[1],false),launch.date) &&
+          fleet.accept(2,FleetLog::report(0,&events[2],false),launch.date), "Guest events missing");
+    check(fleet.credits().size()==3 && fleet.scores().at(7).renownHundredths==6000 &&
+          fleet.scores().total().merchantTonnage==2042 && fleet.scores().total().planes==1,
+          "Shared sinking counted twice or base reward missing");
+    fleet.assign(0,1);
+    check(fleet.scores().at(7).merchants==0 && fleet.scores().guest.renownHundredths==6000 &&
+          guest.receive(fleet.board()) && !guest.receive(stale) && guest.scores().guest.merchants==1 &&
+          guest.scores().total().warshipTonnage==950 && guest.ack(7)==1, "Stale or misassigned credit");
+    fleet.closing=true;
+    for (size_t i=0;i<8;++i) {
+        check(!fleet.ready(),"Premature close");
+        fleet.accept(i,FleetLog::report(fleet.ack(i),nullptr,true),launch.date);
+    }
+    check(fleet.ready() && guest.receive(fleet.board()) && guest.closing,"Missing end of journal");
     const auto session=root/"observed";
     write(session/"baseline.clg",read(file).c_str());
     {
@@ -807,6 +834,9 @@ void nativeDeparture(const fs::path& root) {
     eight.scores->lostBoats = 256;
     check(patrol::encode(eight).empty(), "Unknown captain lost a boat");
     eight.scores->lostBoats = 130;
+    eight.scores->journal = true;
+    eight.scores->at(7).planes = 3;
+    eight.scores->guest.warships = 1;
     const auto totals = eight.scores->total();
     const auto parsed = patrol::decode(patrol::encode(eight));
     check(parsed && parsed->scores == eight.scores && totals.merchantTonnage == 327 &&
@@ -1180,12 +1210,12 @@ struct CareerPanelFixture {
                                    "Medal2=-1\nMedal3=-1\nMedal4=-1\nMedal5=-1\nMedal6=-1\n";
         append(source / "Careers.cfg", medals + "Finished=false\nWarOver=false\nCrtYear=1943\nCrtMonth=5\nCrtDay=5\n"
                                                 "CrtFlotilla=904\nNbFlot=1\nNbPatrolsInFlotilla0=1\nTonnageSunk="
-                                                "90\nMerchantTotalTonnage=0\nWarshipsTotalTonnage=90\nShipsSunkNb=1\nMerchantTotalShipsSunk=0\nWarshipsTotalShipsSunk=1\n");
+                                                "90\nMerchantTotalTonnage=0\nWarshipsTotalTonnage=90\nShipsSunkNb=1\nMerchantTotalShipsSunk=0\nWarshipsTotalShipsSunk=1\nPlanesDownNb=3\n");
         append(source / "Careers_0.cfg", medals);
         append(source / "Patrols.cfg", "[INIT]\nPatrols=1\n");
         append(source / "Patrols_0.cfg",
                "EndYear=0\nEndMonth=0\nEndDay=0\nEndHour=0\nEndMin=0\nFlotilla=904\n"
-               "TonnageSunk=0\nMerchantTonnageSunk=0\nWarshipTonnageSunk=0\nShipsSunkNb=0\nWarShipsSunkNb=0\nMerchantShipsSunkNb=0\nDeltaRenown=1200\n"
+               "TonnageSunk=0\nMerchantTonnageSunk=0\nWarshipTonnageSunk=0\nShipsSunkNb=0\nWarShipsSunkNb=0\nMerchantShipsSunkNb=0\nPlanesDownNb=0\nDeltaRenown=1200\n"
                "PatrolNumber=0\nNbSaves=0\nReachGridObjCompleted=No\nPatrolGridObjCompleted=No\nCompletedPatrol=No\n"
                "HullIntegrity=100\nAssignQual=No\nNbMedalsFront=2\nNbMedals2ndCross=0\nNbMedals1stCross=0\n"
                "NbMedalsGerman=0\nNbMedalsKnights=0\nNbMedalsUboat=0\n[INIT]\nPatrols=1\n");
@@ -1201,7 +1231,14 @@ struct CareerPanelFixture {
         launch.returnDate = "194307031958";
         launch.scores = patrol::Scoreboard{{1000, 0, 5000}, {24394, 950, 32125}};
         launch.scores->lostBoats = 2;
+        launch.scores->journal=true;
+        launch.scores->guest.merchants=6;
+        launch.scores->guest.warships=1;
+        launch.scores->guest.planes=2;
         patrol::recordScores(logs, launch);
+        const auto direct=patrol::planReturn(logs,true,source,game);
+        check(direct.counts.merchant==6 && direct.counts.warship==1 && direct.score.planes==2,
+              "Journal result required a screen or local log");
         write(logs/"combat.tsv","SH3COMBAT-1 123456789ABC 1 2\n"
               "194306050952 file AN43 KSQ 102 2042 1960 Coastal merchant\n"
               "194306051000 file AF78 KSQ 102 2043 1960 Coastal merchant\n"
@@ -1224,7 +1261,9 @@ struct CareerPanelFixture {
         check(order.mission.date == "194307311958" && order.boat.name == "U-211" &&
                   order.boat.equipment == slot.boat.equipment && read(copy / ".sh3coop-origin") == plan.name,
               "Guest lost equipment, calendar or identity");
-        check(read(copy / "Patrols.cfg").find("ShipsSunkNb=7") != std::string::npos &&
+        check(read(copy / "Patrols.cfg").find("PlanesDownNb=2") != std::string::npos &&
+                  read(copy / "Careers.cfg").find("PlanesDownNb=5") != std::string::npos &&
+                  read(copy / "Patrols.cfg").find("ShipsSunkNb=7") != std::string::npos &&
                   read(copy / "Patrols.cfg").find("WarShipsSunkNb=1") != std::string::npos &&
                   read(copy / "Patrols.cfg").find("MerchantShipsSunkNb=6") != std::string::npos &&
                   read(copy / "Careers.cfg").find("ShipsSunkNb=8") != std::string::npos &&
@@ -1256,6 +1295,14 @@ struct CareerPanelFixture {
             write(panel->gamePath_ / "sh3.exe", "");
             write(panel->gamePath_ / "data/Submarine/NSS_Uboat7c/NSS_Uboat7c.cfg",
                   "[Unit]\nClassName=SSTypeVIIC\nUnitType=200\nHumanPlayable=YES\nLength=67.4\n");
+        }
+        if (stock) for (auto panel : {&host,&guest}) {
+            const auto data=panel->gamePath_/"data";
+            write(data/"Menu/en_menu.txt","4180=Ship sunk!|%s|%s, %d tons\n4181=Plane down!|%s|%s\n");
+            write(data/"Sea/EnglishNames.cfg","[Names]\nKSQ=Merchant\n");
+            write(data/"Sea/NKSQ/NKSQ.cfg","[Unit]\nClassName=KSQ\nUnitType=102\nDisplacement=1960\nRenownAwarded=60\n");
+            write(data/"Air/EnglishNames.cfg","[Names]\nTBF=Avenger\n");
+            write(data/"Air/TBF/TBF.cfg","[Unit]\nClassName=TBF\nRenownAwarded=25\n");
         }
         const auto save = host.cfgPath_ / "Careers/COOP_TEST/0/1.psc";
         const std::string base = "[PLAYER_SUBMARINE]\nClassName=SSTypeVIIC\nUnitName=U-707\nH01=GHG\n";
@@ -1481,6 +1528,37 @@ struct CareerPanelFixture {
             const auto logs = panel->nativeJournal_.parent_path();
             check(read(logs / "patrol.partial").find("Seconds=86400\nReached=1\nComplete=1") != std::string::npos &&
                   !fs::exists(logs / "patrol.state"), "Missing progress or premature return");
+        }
+        if (stock) {
+            wait([&]{return read(host.nativeJournal_.parent_path()/"combat.log").find("file_watch=on")!=std::string::npos &&
+                             read(guest.nativeJournal_.parent_path()/"combat.log").find("file_watch=on")!=std::string::npos;},
+                 "Combat watches not started");
+            const auto ship="[Log Entry 0]\nEntryText=Ship sunk!|Grid AN 43|Merchant, 2042 tons\nDate=19430602\nTime=429\n";
+            write(guest.cfgPath_/"hit.clg",ship);
+            wait([&]{return guest.fleetLog_.scores().guest.merchants==1;},"Guest kill not broadcast");
+            write(host.cfgPath_/"hit.clg",(std::string(ship)+
+                "[Log Entry 1]\nEntryText=Plane down!|Grid AM 52|Avenger\nDate=19430602\nTime=429\n").c_str());
+            host.overlay(hostTab,true);
+            guest.overlay(guestTab,true);
+            check(hostTab.combat && guestTab.combat && hostTab.rows==guestTab.rows &&
+                  guestTab.rows[1][1]==L"2042" && guestTab.rows[2][3]==L"1" &&
+                  !fs::exists(host.nativeJournal_.parent_path()/"results.state"),"Live Tab missing before return");
+            host.returnClock_=host.lastPatrolDate_;
+            host.lostBoats_=2;
+            host.fleetLog_.closing=true;
+            wait([&]{return host.scoresAcknowledged_;},"Journal did not close without screenshot");
+            host.overlay(hostTab,true);
+            guest.overlay(guestTab,true);
+            check(hostTab.combat && guestTab.combat && hostTab.rows==guestTab.rows &&
+                  guestTab.rows[1][1]==L"2042" && guestTab.rows[2][1]==L"2042" &&
+                  guestTab.rows[0][5]==L"1" && guestTab.rows[2][2]==L"1" &&
+                  guest.nativeReturn_->scores->host.renownHundredths==2500 &&
+                  guest.nativeReturn_->scores->guest.renownHundredths==6000 &&
+                  guest.nativeReturn_->scores->lostBoats==2 &&
+                  read(host.nativeJournal_.parent_path()/"results.state")==read(guest.nativeJournal_.parent_path()/"results.state"),
+                  "End-of-patrol duplicate or wrong Tab/receipt");
+            check(WaitForSingleObject(gameHandle.get(),6000)==WAIT_OBJECT_0,"Fixture did not exit");
+            return;
         }
         auto restart = [&] {
             for (auto file : {"PlayerSettings.cfg", "PlayerSettings0.cfg", "PlayerSettings1.cfg"})
