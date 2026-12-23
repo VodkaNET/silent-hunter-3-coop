@@ -1138,6 +1138,43 @@ void realismSettings(const fs::path& root) {
 
 // Drive the actual host and guest panels without a renderer or a real game.
 struct CareerPanelFixture {
+    // Exercise the real departure widgets without SH3, a graphics device or a visible window.
+    static void departureView(CareerPanel& panel, const fs::path& report) {
+        ImGui::CreateContext();
+        auto& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.DisplaySize = {765,620};
+        unsigned char* pixels;
+        int width, height;
+        io.Fonts->GetTexDataAsRGBA32(&pixels,&width,&height);
+        PanelGraphics graphics;
+        for (int frame=0; frame<4; ++frame) {
+            ImGui::NewFrame();
+            ImGui::SetNextWindowSize(io.DisplaySize);
+            ImGui::SetNextWindowPos({0,0});
+            ImGui::Begin("departure",nullptr,ImGuiWindowFlags_NoDecoration);
+            if (frame==3) ImGui::LogToFile(0,report.u8string().c_str());
+            panel.drawNative(nullptr,true,graphics);
+            if (frame==3) ImGui::LogFinish();
+            ImGui::End();
+            ImGui::Render();
+        }
+        ImGui::DestroyContext();
+        const auto text=read(report);
+        const auto boat=text.find("U-707");
+        const auto brief=text.find(l10n::patrolBrief());
+        const auto gear=text.find(l10n::patrolGeneration());
+        const auto realism=text.find(l10n::patrolRealism(),gear);
+        check(boat<brief && brief<gear && gear<realism && realism!=std::string::npos &&
+              text.find("BD39")!=std::string::npos, "Missing departure cards");
+        const auto create=text.find(l10n::textCreateSendMission());
+        const auto manual=text.find(l10n::patrolManual());
+        check(panel.guest_ ? create==text.npos && manual==text.npos :
+              realism<create && create<manual && manual!=text.npos, "Wrong departure controls");
+        check(text.find("24:00:00")==text.npos && text.find(l10n::textCheckLoadout())==text.npos,
+              "Old checklist or progress before departure");
+    }
+
     static void portFiles(const fs::path& root, bool guest) {
         const std::string gear =
             "E01=NULL\nE02=NULL\nM01=-1\nA01=7\nA02=-100\nS01=-100\nS02=-100\nS03=-100\n"
@@ -1413,6 +1450,10 @@ struct CareerPanelFixture {
         check(host.fleet_.empty(), "Stale realism reply kept fleet ready");
         wait([&]{return host.fleet_.size() == 2 && guest.nativeExchange() &&
                        guest.nativeExchange()->realism == host.lanRealism_;}, "Realism not echoed");
+        if (port) {
+            departureView(host,root/"host-ui.txt");
+            departureView(guest,root/"guest-ui.txt");
+        }
         host.prepareMission();
         wait([&]{return host.peerInstalled_;}, "Mission not installed");
         if (port) {

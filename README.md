@@ -24,7 +24,7 @@ Select **EN** at the top of either panel to follow this guide in English. The pa
 
 1. **Host** — Open **Career → Sail together → Choose save**. Select a green **✓ REC** entry and click **Share career**. If the list is empty, browse to your SH3 **Careers** folder.
 2. **Guests** — Equip your boat in the shared career and return to the main menu. When SH3 saves, the guest panel automatically sends your boat profile to the host. If SH3 skips the save, use **Choose save** or **Keep the host’s boat**.
-3. **Host** — Check the roster, click **Create and send mission**, and wait for installation to finish on every PC. Select the new `Coop_…` mission in **Multiplayer → LAN**.
+3. **Host** — Check the boats, loadout transfer and realism settings. Click **Create and send mission**. Once everyone has it, select the new `Coop_…` mission in **Multiplayer → LAN**. The panels prepare automatically. Use **Prepare manually** only if the lobby goes undetected.
 4. **Everyone** — Guests join the LAN lobby in the order shown in **Room**. Once the host sees **All panels ready**, select your assigned boat class. Guests click **Ready** and the host starts the patrol.
 
 At sea, the host uses **Numpad + / −** to change time compression. Press **F12** for free view or double-tap it to jump to the next loaded allied boat (experimental). Change these keys in **Options**. Hold **Tab** to check progress. Keep the host’s boat inside the assigned grid for 24 in-game hours.
@@ -45,8 +45,8 @@ Install **Visual Studio 2022** with **Desktop development with C++**, the x86 to
 ```powershell
 cmake -S . -B build -G "Visual Studio 17 2022" -A Win32 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
 cmake --build build --config Release --target sh3_panel
-Copy-Item .\build\Release\sh3_sync_panel_v34.exe .\build\Release\SH3-LAN-Host.exe
-Copy-Item .\build\Release\sh3_sync_panel_v34.exe .\build\Release\SH3-LAN-Guest.exe
+Copy-Item .\build\Release\sh3_sync_panel_v35.exe .\build\Release\SH3-LAN-Host.exe
+Copy-Item .\build\Release\sh3_sync_panel_v35.exe .\build\Release\SH3-LAN-Guest.exe
 ```
 
 The two executables in `build\Release` use their filenames to select the host and guest roles. Keep those names when sharing them.

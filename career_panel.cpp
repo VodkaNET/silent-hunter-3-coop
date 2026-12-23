@@ -85,7 +85,7 @@ std::string dateText(std::string_view compact) {
            std::string(compact.substr(10, 2));
 }
 
-void realismOptions(int& mask, const std::filesystem::path& file) {
+void realismOptions(int& mask, const std::filesystem::path& file, bool compact = false) {
     constexpr int normal = (1 << 0) | (1 << 2) | (1 << 5) | (1 << 9) | (1 << 10);
     bool shared = mask >= 0;
     if (ImGui::Checkbox(l10n::textShareRealismSettings(), &shared)) {
@@ -93,7 +93,11 @@ void realismOptions(int& mask, const std::filesystem::path& file) {
         if (shared && mask < 0) ImGui::OpenPopup("realismReadError");
     }
     bool failed = false;
-    if (mask >= 0 && ImGui::TreeNode(l10n::textConfigureRealism())) {
+    if (mask >= 0 && compact) {
+        if (ImGui::SmallButton(l10n::textConfigureRealism())) ImGui::OpenPopup("realismOptions");
+        ImGui::SetNextWindowSize({std::min(ImGui::GetFontSize()*43.f, ImGui::GetIO().DisplaySize.x-16),0});
+    }
+    if (mask >= 0 && (compact ? ImGui::BeginPopup("realismOptions") : ImGui::TreeNode(l10n::textConfigureRealism()))) {
         if (ImGui::SmallButton(l10n::textLoadCurrentSh3Settings())) {
             if (const auto current = sh3::realism::read(file)) mask = *current;
             else failed = true;
@@ -111,7 +115,8 @@ void realismOptions(int& mask, const std::filesystem::path& file) {
             }
             ImGui::EndTable();
         }
-        ImGui::TreePop();
+        if (compact) ImGui::EndPopup();
+        else ImGui::TreePop();
     }
     if (failed) ImGui::OpenPopup("realismReadError");
     if (ImGui::BeginPopup("realismReadError")) {
@@ -868,30 +873,18 @@ void CareerPanel::updateShare(bool offered) {
     }
 }
 
-void CareerPanel::drawShare() {
-    if (!seedRoot_.empty()) ImGui::Text(l10n::textCareer(), seedRoot_.filename().u8string().c_str());
-    if (guest_) {
-        if (!saveError_.empty()) {
-            ImGui::TextWrapped("%s %s", l10n::textRetrySave(), l10n::display(saveError_).c_str());
-        } else if (guestSaves_.pending()) {
-            ImGui::TextWrapped("%s", l10n::textWaitingSave());
-        } else if (!transferNotice_.empty()) {
-            const auto status = sh3::patrol::scoreCaptainLabel(l10n::display(transferNotice_));
-            ImGui::TextUnformatted(status.c_str());
-            if (download_.valid()) ImGui::ProgressBar(receivedPercent_.load() / 100.f);
-        } else if (!shareText_.empty()) ImGui::TextWrapped("%s", l10n::display(shareText_).c_str());
-        if (!transferError_.empty()) ImGui::TextWrapped("%s", l10n::display(transferError_).c_str());
-    } else {
-        const auto local = nativeExchange();
-        for (size_t i = 1; local && i < roomRoster_.size(); ++i) {
-            if (roomRoster_[i].career == "B10 " + local->id)
-                ImGui::TextWrapped(l10n::textChoosingCareerLoadout(), captainLabel(i).c_str());
-        }
-        const bool synced = local && nativePeer_ && sh3::patrol::samePatrol(*local, *nativePeer_);
-        ImGui::TextWrapped("%s", peerError_ ? l10n::textGuestReportedInstallationErrorSeeTheir() : !synced ? l10n::textWaitingGuestsInstallCareerSelectTheir() : !installedGuest_ ?
-            l10n::textProfilesReceivedCheckTowersRadarBefore() :
-            peerInstalled_ ? l10n::textAllGuestsConfirmedMissionInstallation() : l10n::textWaitingGuestsInstallMission());
-    }
+void CareerPanel::drawTransfer() {
+    if (!guest_ || !sharing_ || nativeReturn_) return;
+    if (!saveError_.empty()) {
+        ImGui::TextWrapped("%s %s", l10n::textRetrySave(), l10n::display(saveError_).c_str());
+    } else if (guestSaves_.pending()) {
+        ImGui::TextWrapped("%s", l10n::textWaitingSave());
+    } else if (!transferNotice_.empty()) {
+        const auto status = sh3::patrol::scoreCaptainLabel(l10n::display(transferNotice_));
+        ImGui::TextUnformatted(status.c_str());
+        if (download_.valid()) ImGui::ProgressBar(receivedPercent_.load() / 100.f);
+    } else if (!shareText_.empty() && (!nativeBoat_ || gamePath_.empty())) ImGui::TextWrapped("%s", l10n::display(shareText_).c_str());
+    if (!transferError_.empty()) ImGui::TextWrapped("%s", l10n::display(transferError_).c_str());
 }
 
 void CareerPanel::playerNames(std::string host, std::string guest) {
@@ -899,34 +892,41 @@ void CareerPanel::playerNames(std::string host, std::string guest) {
     guestName_ = std::move(guest);
 }
 
-void CareerPanel::drawBoat(const PanelGraphics& graphics) {
-    const auto& boat = *nativeBoat_;
-    if (specsGame_ != gamePath_ || specsType_ != boat.type || previewEquipment_ != boat.equipment) {
-        specsGame_ = gamePath_;
-        specsType_ = boat.type;
-        specs_ = sh3::career::boatSpecs(gamePath_, boat.type);
-        boatImage_ = {};
-        previewEquipment_ = boat.equipment;
-        previewLayers_.clear();
-        if (!specs_.preview.empty() && boatImage_.loadTga(graphics, specs_.preview)) {
-            previewLayers_ = sh3::career::boatLayers(gamePath_, boat.type, boat.equipment);
-            const auto atlas = gamePath_ / "data/Menu/Data/Damage";
-            if (!previewLayers_.empty()) {
+bool CareerPanel::drawPreview(const PanelGraphics& graphics, const sh3::patrol::Boat& boat, size_t index, bool compact) {
+    if (gamePath_ != previewGame_) {
+        previewGame_ = gamePath_;
+        previews_ = {};
+        atlasLoaded_ = false;
+    }
+    auto& cache = previews_.at(index);
+    const bool changed = cache.type != boat.type;
+    if (changed) {
+        cache.type = boat.type;
+        cache.specs = sh3::career::boatSpecs(gamePath_, boat.type);
+        cache.hull = {};
+        if (graphics.device() && !cache.specs.preview.empty()) cache.hull.loadTga(graphics, cache.specs.preview);
+    }
+    if (changed || cache.equipment != boat.equipment) {
+        cache.equipment = boat.equipment;
+        cache.layers.clear();
+        if (cache.hull.id()) {
+            cache.layers = sh3::career::boatLayers(gamePath_, boat.type, boat.equipment);
+            if (!cache.layers.empty() && !atlasLoaded_) {
+                const auto atlas = gamePath_ / "data/Menu/Data/Damage";
                 towerImage_.loadTga(graphics, atlas / "Coning.tga");
                 gunImage_.loadTga(graphics, atlas / "Guns.tga");
+                atlasLoaded_ = true;
             }
         }
     }
-    constexpr ImVec4 accent{.42f, .81f, .77f, 1};
-    ImGui::BeginChild("boatSummary", {0,0}, ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
-    ImGui::TextColored(accent, l10n::textBoatType(), boat.name.c_str(), boat.type.c_str() + 6);
-    ImGui::SameLine();
-    ImGui::TextDisabled("·  %s", nativeSource_.filename().u8string().c_str());
-    if (boatImage_.id()) {
-        const float width = ImGui::GetContentRegionAvail().x;
+    if (cache.hull.id()) {
+        const float available = ImGui::GetContentRegionAvail().x;
+        const float width = compact ? std::min(available, ImGui::GetFontSize()*23.f) : available;
+        if (width < 1.f) return false;
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX()+(available-width)*.5f);
         // The barracks layout uses a 1024-wide hull, with its bottom-origin reference at 605.
         const float unit = width / 1024.f;
-        const float top = previewLayers_.empty() ? 8.f : 74.f;
+        const float top = !compact && cache.layers.empty() ? 8.f : 74.f;
         const float height = (top + 140.f) * unit;
         const auto start = ImGui::GetCursorScreenPos();
         auto& draw = *ImGui::GetWindowDrawList();
@@ -934,8 +934,8 @@ void CareerPanel::drawBoat(const PanelGraphics& graphics) {
             return ImVec2{start.x + x * unit, start.y + (top + y) * unit};
         };
         draw.AddRectFilled(start, {start.x+width,start.y+height}, IM_COL32(29,43,47,255), 6.f);
-        draw.AddImage(boatImage_.id(), point(0,0), point(1024,128));
-        for (const auto& layer : previewLayers_) {
+        draw.AddImage(cache.hull.id(), point(0,0), point(1024,128));
+        for (const auto& layer : cache.layers) {
             const auto image = layer.tower ? towerImage_.id() : gunImage_.id();
             if (!image) continue;
             const auto& pos = layer.position;
@@ -944,9 +944,21 @@ void CareerPanel::drawBoat(const PanelGraphics& graphics) {
                           {uv[0],uv[1]}, {uv[0]+uv[2],uv[1]+uv[3]});
         }
         ImGui::Dummy({width,height});
-    } else if (gamePath_.empty()) {
-        ImGui::TextDisabled(l10n::textStartSh3SeeBoatPreviewSpecifications());
+        return true;
     }
+    return false;
+}
+
+void CareerPanel::drawBoat(const PanelGraphics& graphics) {
+    const auto& boat = *nativeBoat_;
+    constexpr ImVec4 accent{.42f, .81f, .77f, 1};
+    ImGui::BeginChild("boatSummary", {0,0}, ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+    ImGui::TextColored(accent, l10n::textBoatType(), boat.name.c_str(), boat.type.c_str() + 6);
+    ImGui::SameLine();
+    ImGui::TextDisabled("·  %s", nativeSource_.filename().u8string().c_str());
+    if (!drawPreview(graphics, boat, 0, false) && gamePath_.empty())
+        ImGui::TextDisabled(l10n::textStartSh3SeeBoatPreviewSpecifications());
+    const auto& specs = previews_[0].specs;
     const auto field = [](const char* title, const std::string& value) {
         ImGui::TableNextColumn();
         ImGui::TextDisabled("%s", title);
@@ -956,46 +968,66 @@ void CareerPanel::drawBoat(const PanelGraphics& graphics) {
         return value.empty() ? std::string{} : value + suffix;
     };
     if (ImGui::BeginTable("boatStats", 4, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoPadOuterX)) {
-        field(l10n::textLength(), units(specs_.length, l10n::textMetres()));
-        field(l10n::textBeam(), units(specs_.width, l10n::textMetres()));
-        field(l10n::textSurfaced(), units(specs_.surface, l10n::textKnots()));
-        field(l10n::textSubmerged(), units(specs_.submerged, l10n::textKnots()));
-        field(l10n::textMaxDepth(), units(specs_.depth, l10n::textMetres()));
-        field(l10n::textPeriscopeDepth(), units(specs_.periscope, l10n::textMetres()));
+        field(l10n::textLength(), units(specs.length, l10n::textMetres()));
+        field(l10n::textBeam(), units(specs.width, l10n::textMetres()));
+        field(l10n::textSurfaced(), units(specs.surface, l10n::textKnots()));
+        field(l10n::textSubmerged(), units(specs.submerged, l10n::textKnots()));
+        field(l10n::textMaxDepth(), units(specs.depth, l10n::textMetres()));
+        field(l10n::textPeriscopeDepth(), units(specs.periscope, l10n::textMetres()));
         field(l10n::textSavedTorpedoes(), nativeLoadout_.torpedoes ? std::to_string(*nativeLoadout_.torpedoes) : "");
         field(l10n::textSavedCrew(), nativeLoadout_.crew ? std::to_string(nativeLoadout_.crew->aboard) : "");
         ImGui::EndTable();
     }
     if (ImGui::TreeNode(l10n::textSavedLoadout())) {
-        const auto gear = [&](std::initializer_list<size_t> indices) {
-            std::string result;
-            for (auto index : indices) {
-                auto name = boat.equipment[index];
-                if (name.empty() || name == "NULL") continue;
-                name = name.substr(name.find_last_of('/') + 1);
-                if (name.size() >= 5 && name.compare(name.size()-5, 5, "_High") == 0) name.resize(name.size()-5);
-                std::replace(name.begin(), name.end(), '_', ' ');
-                if (!result.empty()) result += "  /  ";
-                result += name;
-            }
-            return result;
-        };
-        if (ImGui::BeginTable("equipment", 3, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoPadOuterX)) {
-            field(l10n::textConningTower(), gear({0}));
-            field(l10n::textDeckGun(), gear({1}));
-            field(l10n::textAaGuns(), gear({2,3,4,5,6}));
-            field(l10n::textHydrophones(), gear({11,12,13}));
-            field(l10n::textRadar(), gear({14}));
-            field(l10n::textRadarDetector(), gear({15}));
-            field(l10n::textSnorkel(), gear({9}));
-            field(l10n::textProtection(), gear({16,17,18}));
-            field(l10n::textEmblems(), gear({7,8}));
-            ImGui::EndTable();
-        }
+        drawBoatDetails(boat, false);
         ImGui::TextWrapped(l10n::textSh3SuppliesTorpedoesCrewLanGames());
         ImGui::TreePop();
     }
     ImGui::EndChild();
+}
+
+void CareerPanel::drawBoatDetails(const sh3::patrol::Boat& boat, bool own) {
+    const auto field = [](const char* title, const std::string& value) {
+        ImGui::TableNextColumn();
+        ImGui::TextDisabled("%s", title);
+        ImGui::TextWrapped("%s", value.empty() ? "—" : value.c_str());
+    };
+    const auto gear = [&](std::initializer_list<size_t> indices) {
+        std::string result;
+        for (auto index : indices) {
+            auto name = boat.equipment[index];
+            if (name.empty() || name == "NULL") continue;
+            name = name.substr(name.find_last_of('/') + 1);
+            if (name.size() >= 5 && name.compare(name.size()-5, 5, "_High") == 0) name.resize(name.size()-5);
+            std::replace(name.begin(), name.end(), '_', ' ');
+            if (!result.empty()) result += "  /  ";
+            result += name;
+        }
+        return result;
+    };
+    if (ImGui::BeginTable("equipment", 3, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoPadOuterX)) {
+        field(l10n::textConningTower(), gear({0}));
+        field(l10n::textDeckGun(), gear({1}));
+        field(l10n::textAaGuns(), gear({2,3,4,5,6}));
+        field(l10n::textHydrophones(), gear({11,12,13}));
+        field(l10n::textRadar(), gear({14}));
+        field(l10n::textRadarDetector(), gear({15}));
+        field(l10n::textSnorkel(), gear({9}));
+        field(l10n::textProtection(), gear({16,17,18}));
+        field(l10n::textEmblems(), gear({7,8}));
+        ImGui::EndTable();
+    }
+    if (own && (nativeLoadout_.crew || nativeLoadout_.torpedoes)) {
+        ImGui::Separator();
+        if (nativeLoadout_.torpedoes)
+            ImGui::Text(l10n::textTorpedoesPortLoadout(), *nativeLoadout_.torpedoes);
+        if (nativeLoadout_.crew) {
+            const auto& crew = *nativeLoadout_.crew;
+            ImGui::Text(l10n::textCrewAboardListed(), crew.aboard, crew.roster);
+            ImGui::Text(l10n::textAwardsCrewRoster(), crew.medals);
+        }
+        ImGui::TextWrapped("%s", l10n::textSh3SuppliesTorpedoesCrewLanGames());
+    }
 }
 
 void CareerPanel::choosePort(sh3::patrol::PortSave slot, bool career) {
@@ -1025,26 +1057,308 @@ void CareerPanel::choosePort(sh3::patrol::PortSave slot, bool career) {
     nativeMessage_.clear();
 }
 
+void CareerPanel::drawRealismState(const sh3::patrol::Exchange& local, const sh3::patrol::Status& state) {
+    if (local.realism >= 0) {
+        ImGui::Text(l10n::textHostRealismBatteryDrain(), (local.realism & 1) ? l10n::textOn() : l10n::textOff());
+        if (state.state == sh3::patrol::State::applied && !nativeReturn_) {
+            if (state.realismReleased) {
+                ImGui::TextDisabled(l10n::textPanelNoLongerControlsRealismThis());
+            } else {
+                if (state.liveRealism == local.realism)
+                    ImGui::TextUnformatted(l10n::textAll17Sh3SettingsMatch());
+                else
+                    ImGui::TextWrapped(l10n::textSh3SettingsUnconfirmedCheckRealismEntries());
+                if (state.liveRealism >= 0 && ImGui::SmallButton(l10n::textRestoreLocalSettingsAfterMatch()))
+                    nativeStartup_.endRealism();
+            }
+        }
+    } else {
+        ImGui::TextDisabled(l10n::textSh3LobbyControlsRealism());
+    }
+}
+
+namespace {
+constexpr ImVec4 seaGreen{.42f, .81f, .77f, 1};
+
+void beginPatrolCard(const char* id, const char* heading = nullptr) {
+    const auto f = ImGui::GetFontSize();
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {f*.85f, f*.65f});
+    ImGui::BeginChild(id, {0,0}, ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+    ImGui::PopStyleVar();
+    if (heading) ImGui::TextColored(seaGreen, "%s", heading);
+}
+
+std::string equipmentLabel(const std::string& path) {
+    if (path.empty() || path == "NULL") return "—";
+    auto name = path.substr(path.find_last_of("/\\")+1);
+    for (const std::string_view suffix : {"_High", "_hd"})
+        if (name.size() >= suffix.size() && name.compare(name.size()-suffix.size(),suffix.size(),suffix)==0)
+            name.resize(name.size()-suffix.size());
+    std::replace(name.begin(),name.end(),'_', ' ');
+    return name;
+}
+
+constexpr auto cardColumns = ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoPadOuterX;
+} // namespace
+
+void CareerPanel::drawFleet(const PanelGraphics& graphics, const sh3::patrol::Exchange& order, bool started) {
+    using namespace sh3::patrol;
+    const auto& roster = started ? departureRoster_ : roomRoster_;
+    const auto count = std::clamp<size_t>(roster.size(), 1, previews_.size());
+    const auto f = ImGui::GetFontSize();
+    const int columns = count == 1 || ImGui::GetContentRegionAvail().x < 34*f ? 1 : 2;
+    if (!ImGui::BeginTable("departureFleet",columns,cardColumns)) return;
+    // Show each received profile immediately, even while the remaining guests are choosing.
+    // Once under way the original slots must not change when a guest leaves the room.
+    const auto& boats = started ? preparedFleet_ : fleet_;
+    const auto complete = boats.size()==count && count>1 && (started ||
+        (nativePeer_ && samePatrol(order,*nativePeer_) && !guestChoosing_));
+    const auto profiles = complete ? missionProfiles(boats, order.equipmentMode) : Fleet{};
+    for (size_t i=0; i<count; ++i) {
+        ImGui::TableNextColumn();
+        ImGui::PushID(static_cast<int>(i));
+        beginPatrolCard("craft");
+        const bool self = roster.empty() || roster[i].self;
+        const auto captain = roster.empty() ? (guest_ ? guestName_ : hostName_) : captainLabel(i);
+        const char* status = l10n::textAwaitingProfile();
+        std::optional<Exchange> incoming;
+        const Boat* boat = nullptr;
+        if (complete) boat = &profiles[i];
+        else if (self) boat = &*nativeBoat_;
+        else if (guest_ && !i && nativePeer_) boat = &nativePeer_->boat;
+        else if (!started) {
+            const auto& packet = roster[i].career;
+            if (packet=="B10 "+order.id) status = l10n::patrolChoosing();
+            else if (packet=="E10 "+order.id || packet.rfind("F10 ",0)==0) status = l10n::textError();
+            else {
+                const bool shared = packet.rfind("C10 ",0)==0 || packet.rfind("M10 ",0)==0;
+                incoming = decode(std::string_view(packet).substr(shared ? 4 : 0));
+                if (incoming && samePatrol(order,*incoming)) boat = &incoming->boat;
+            }
+        }
+        ImGui::TextColored(seaGreen,"%s",captain.c_str());
+        if (boat) {
+            ImGui::SameLine();
+            ImGui::TextWrapped("%s  ·  %s",boat->name.c_str(),boat->type.substr(6).c_str());
+            auto shown = *boat;
+            if (order.equipmentMode==EquipmentMode::stock) shown.equipment={};
+            drawPreview(graphics,shown,i,true);
+            if (ImGui::SmallButton(l10n::patrolDetails())) ImGui::OpenPopup("gear");
+            if (ImGui::BeginPopup("gear")) {
+                ImGui::PushTextWrapPos(ImGui::GetCursorPosX()+f*32);
+                ImGui::TextColored(seaGreen,"%s  ·  %s",captain.c_str(),l10n::textSavedLoadout());
+                ImGui::Dummy({std::min(f*32,ImGui::GetIO().DisplaySize.x*.8f),0});
+                drawBoatDetails(complete ? boats[i] : *boat,self);
+                ImGui::PopTextWrapPos();
+                ImGui::EndPopup();
+            }
+            ImGui::SameLine();
+            if (order.equipmentMode==EquipmentMode::stock) ImGui::TextDisabled("%s",l10n::textDefaultSh3Loadout());
+            else {
+                const auto radar = order.equipmentMode==EquipmentMode::mounts ? "LAN" : equipmentLabel(boat->equipment[14]);
+                ImGui::TextWrapped("%s  ·  %s %s",equipmentLabel(boat->equipment[0]).c_str(),l10n::textRadar(),radar.c_str());
+            }
+        } else {
+            const float width = ImGui::GetContentRegionAvail().x;
+            const float height = std::min(width,23*f)*214.f/1024.f + ImGui::GetTextLineHeightWithSpacing();
+            const auto corner = ImGui::GetCursorScreenPos();
+            const auto size = ImGui::CalcTextSize(status);
+            auto* draw = ImGui::GetWindowDrawList();
+            draw->AddText({corner.x+(width-size.x)*.5f,corner.y+(height-size.y)*.5f},
+                          ImGui::GetColorU32(ImGuiCol_TextDisabled),status);
+            ImGui::Dummy({width,height});
+        }
+        ImGui::EndChild();
+        ImGui::PopID();
+    }
+    ImGui::EndTable();
+}
+
+void CareerPanel::drawOrders(const sh3::patrol::Exchange& order, bool installed, bool started) {
+    const bool returned = !order.returnDate.empty();
+    const auto& progress = order.progress;
+    const int seconds = std::clamp(progress.seconds, 0, sh3::career::patrolSeconds);
+    beginPatrolCard("orders",l10n::patrolBrief());
+    ImGui::SameLine();
+    ImGui::TextDisabled("%s GMT",dateText(order.date).c_str());
+    if (installed && !returned && !started) {
+        const auto name = "Coop_" + order.id + "_1_R" + std::to_string(order.revision);
+        ImGui::SameLine();
+        ImGui::TextWrapped("%s",name.c_str());
+    }
+    const auto task = [&](const char* description, const char* status, bool done) {
+        ImGui::TableNextColumn();
+        ImGui::TextWrapped(description,order.grid.c_str());
+        if (started || returned) {
+            ImGui::TableNextColumn();
+            ImGui::TextColored(done ? seaGreen : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),"%s",status);
+        }
+    };
+    if (ImGui::BeginTable("objectives",started || returned ? 2 : 1,ImGuiTableFlags_NoPadOuterX)) {
+        ImGui::TableSetupColumn("##order",ImGuiTableColumnFlags_WidthStretch);
+        if (started || returned) ImGui::TableSetupColumn("##status",ImGuiTableColumnFlags_WidthFixed,ImGui::GetFontSize()*12);
+        task(l10n::patrolReach(),progress.seconds>=0 ? l10n::textObjectiveComplete() :
+             l10n::textObjectiveIncomplete(),progress.seconds>=0);
+        const bool done = seconds==sh3::career::patrolSeconds;
+        task(l10n::patrolStay(),done ? l10n::textObjectiveComplete() : returned ? l10n::textObjectiveIncomplete() :
+             !progress.located ? l10n::textWaitingHostPosition() : progress.inside ? l10n::textCounting() :
+             progress.seconds<0 ? l10n::textEnRoute() : l10n::textPaused(),done);
+        ImGui::EndTable();
+    }
+    if (started || returned) {
+        char timer[32]{};
+        std::snprintf(timer,sizeof(timer),"%02d:%02d:%02d / 24:00:00",seconds/3600,seconds/60%60,seconds%60);
+        ImGui::ProgressBar(float(seconds)/sh3::career::patrolSeconds,{-1,0},timer);
+    }
+    ImGui::EndChild();
+}
+
+bool CareerPanel::drawGeneration(HWND window, bool locked, const sh3::patrol::Exchange& order) {
+    using sh3::patrol::EquipmentMode;
+    const auto oldMode = equipmentMode_;
+    const int before = lanRealism_;
+    const auto f = ImGui::GetFontSize();
+    const int columns = ImGui::GetContentRegionAvail().x < 34*f ? 1 : 2;
+    if (!ImGui::BeginTable("generation",columns,cardColumns)) return false;
+    ImGui::TableNextColumn();
+    beginPatrolCard("transfer", l10n::patrolGeneration());
+    const char* modes[]{l10n::textFullTransfer(), l10n::textTowerGunsEmblems(), l10n::textDefaultSh3Loadout()};
+    const char* hints[]{l10n::textFullEquipmentHint(), l10n::textCareerTowerGunsEmblemsLanSupplies(), l10n::textStockEquipmentHint()};
+    int selection = static_cast<int>(order.equipmentMode);
+    bool choose = false;
+    if (guest_) ImGui::TextWrapped("%s",modes[selection]);
+    else {
+        ImGui::BeginDisabled(locked || installedGuest_.has_value());
+        ImGui::SetNextItemWidth(-1);
+        if (ImGui::Combo("##equipment",&selection,modes,3)) equipmentMode_ = static_cast<EquipmentMode>(selection);
+        ImGui::EndDisabled();
+    }
+    ImGui::SetItemTooltip("%s",hints[selection]);
+    if (!guest_) {
+        ImGui::BeginDisabled(locked);
+        if (gamePath_.empty()) choose = ImGui::SmallButton(l10n::textSelectSh3Exe());
+        else if (ImGui::SmallButton(l10n::textGameFolderMissionLanguage())) ImGui::OpenPopup("location");
+        if (ImGui::BeginPopup("location")) {
+            ImGui::TextUnformatted(gamePath_.u8string().c_str());
+            choose = ImGui::SmallButton(l10n::textSelectSh3Exe());
+            int locale = german_ ? 1 : 0;
+            const char* languages[]{l10n::englishLabel(), l10n::germanLabel()};
+            ImGui::SetNextItemWidth(9*f);
+            if (ImGui::Combo(l10n::textSh3Missions(), &locale, languages, 2)) {
+                german_ = locale==1;
+                nativeNeedsNewRevision_ = installedGuest_.has_value() || nativeNeedsNewRevision_;
+                installedGuest_.reset();
+            }
+            ImGui::EndPopup();
+        }
+        ImGui::EndDisabled();
+    }
+    ImGui::EndChild();
+    ImGui::TableNextColumn();
+    beginPatrolCard("restrictions",l10n::patrolRealism());
+    if (guest_) {
+        if (order.realism<0) ImGui::TextWrapped("%s",l10n::textSh3LobbyControlsRealism());
+        else {
+            ImGui::TextUnformatted(l10n::textShareRealismSettings());
+            if (ImGui::SmallButton(l10n::patrolDetails())) ImGui::OpenPopup("guestRealism");
+            if (ImGui::BeginPopup("guestRealism")) {
+                for (size_t i=0; i<sh3::realism::options.size(); ++i) {
+                    const bool enabled = (order.realism & (1<<i))!=0;
+                    ImGui::TextColored(enabled ? seaGreen : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),
+                        "%s  %s", enabled ? "+" : "−", sh3::realism::options[i].label());
+                }
+                ImGui::EndPopup();
+            }
+        }
+    } else {
+        ImGui::BeginDisabled(locked || installedGuest_.has_value());
+        realismOptions(lanRealism_, cfgPath_/"GameplaySettings.cfg", true);
+        ImGui::EndDisabled();
+    }
+    ImGui::EndChild();
+    ImGui::EndTable();
+    if (choose) {
+        const auto file = selectFile(window,FileMode::game,gamePath_);
+        if (!file.empty() && file.parent_path()!=gamePath_) {
+            gamePath_ = file.parent_path();
+            nativeNeedsNewRevision_ = installedGuest_.has_value() || nativeNeedsNewRevision_;
+            installedGuest_.reset();
+        }
+    }
+    return before!=lanRealism_ || oldMode!=equipmentMode_ || (!guest_ && order.installed!=installedGuest_.has_value());
+}
+
+void CareerPanel::drawLaunch(HWND window, const sh3::patrol::Exchange& order, const sh3::patrol::Status& state, bool ready) {
+    using sh3::patrol::State;
+    const bool waiting = state.state==State::waiting;
+    const bool applied = state.state==State::applied;
+    const bool confirmed = waiting && nativeStartup_.peerReady();
+    if (!guest_ && !applied && order.returnDate.empty()) {
+        const bool canCreate = !waiting && !installedGuest_ && nativePeer_ && !fleet_.empty() &&
+            !peerError_ && !gamePath_.empty() && sh3::patrol::samePatrol(order,*nativePeer_);
+        const auto width = (ImGui::GetContentRegionAvail().x-ImGui::GetStyle().ItemSpacing.x)*.5f;
+        const bool stack = width < ImGui::GetFontSize()*15;
+        const ImVec2 size{stack ? -1.f : width,0};
+        ImGui::BeginDisabled(!canCreate);
+        const bool create = ImGui::Button(installedGuest_ ? l10n::patrolSent() :
+            sharing_ ? l10n::textCreateSendMission() : l10n::textInstallGroupPatrol(),size);
+        ImGui::EndDisabled();
+        if (!stack) ImGui::SameLine();
+        ImGui::BeginDisabled(!waiting && (!ready || !nativePid_ || nativeInMission_));
+        const bool prepare = ImGui::Button(waiting ? l10n::textCancel() :
+            sharing_ ? l10n::patrolManual() : l10n::textPrepareAllPanels(),size);
+        ImGui::EndDisabled();
+        if (sharing_ && !waiting && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("%s",l10n::patrolAuto());
+        if (create) { prepareMission(); return; }
+        if (prepare) {
+            if (waiting) nativeStartup_.cancel();
+            else armHost(order,false);
+            return;
+        }
+    }
+    if (state.state==State::failed && !state.detail.empty()) ImGui::TextWrapped("%s",l10n::display(state.detail).c_str());
+    else if (!nativeMessage_.empty()) ImGui::TextWrapped("%s",l10n::display(nativeMessage_).c_str());
+    else if (peerError_) ImGui::TextWrapped("%s",l10n::textGuestReportedInstallationErrorSeeTheir());
+    else if (waiting) {
+        if (confirmed) {
+            ImGui::PushStyleColor(ImGuiCol_Text,seaGreen);
+            ImGui::TextWrapped("%s",guest_ ? l10n::textProfileReadyReselectClassClickReady() :
+                                              l10n::textAllPanelsReadyReselectClassesBefore());
+            ImGui::PopStyleColor();
+        } else ImGui::TextDisabled("%s",l10n::patrolPreparing());
+    } else if (!applied && order.returnDate.empty() && transferNotice_.empty() && transferError_.empty() &&
+               saveError_.empty() && !guestSaves_.pending()) {
+        const char* hint = nullptr;
+        if (ready) hint = !nativePid_ ? l10n::textWaitingSh3Exe() :
+            guest_ ? l10n::textGuestLobbyHint() : sharing_ ? l10n::patrolAuto() : l10n::textLobbyClassHint();
+        else if (guest_) hint = l10n::patrolAwaitMission();
+        else if (installedGuest_) hint = l10n::textWaitingGuestsInstallMission();
+        else if (roomRoster_.size()<2) hint = l10n::patrolPending();
+        if (hint) ImGui::TextWrapped("%s",hint);
+    }
+    if (((!state.detail.empty() && state.state!=State::failed) || !state.journal.empty()) &&
+        ImGui::TreeNode(l10n::patrolDetails())) {
+        if (!state.detail.empty() && state.state!=State::failed)
+            ImGui::TextWrapped("%s",l10n::display(state.detail).c_str());
+        if (!state.journal.empty() && ImGui::SmallButton(l10n::textOpenLog()))
+            ShellExecuteW(window,L"open",state.journal.parent_path().c_str(),nullptr,nullptr,SW_SHOWNORMAL);
+        ImGui::TreePop();
+    }
+}
+
 void CareerPanel::drawNative(HWND window, bool career, const PanelGraphics& graphics) {
     const auto state = nativeStartup_.status();
     const bool working = state.state == sh3::patrol::State::waiting || state.state == sh3::patrol::State::applied;
-    if (!working && (!guest_ || (!career && !sharing_) || (career && sharing_ && nativeBoat_ &&
-        nativePeer_ && !nativePeer_->armed && seedId_ == nativePeer_->id && !nativeReturn_))) {
-        drawSavePicker(window, career);
-    }
-    if (career && !guest_ && !sharing_) ImGui::TextWrapped("%s",l10n::saveShareHint());
-    if (career && sharing_ && !nativeReturn_) {
-        drawShare();
-        if (!nativeSource_.empty()) ImGui::TextDisabled(l10n::textProfile(), (nativeSource_.parent_path().filename() / nativeSource_.filename()).generic_u8string().c_str());
-        if (guest_ && guestChoosing_ && nativeBoat_ && nativePeer_ && seedId_ == nativePeer_->id &&
-            !working && !nativePeer_->armed) {
-            ImGui::TextWrapped(l10n::textChooseLoadoutHint());
-            if (ImGui::Button(l10n::textKeepHostBoat())) {
-                guestSaves_.start(seedRoot_, gamePath_);
-                acceptGuestBoat(false);
-                shareText_ = l10n::textHostLoadoutConfirmed();
-            }
+    const bool picker = !working && (!guest_ || (!career && !sharing_) || (career && sharing_ && nativeBoat_ &&
+        nativePeer_ && !nativePeer_->armed && seedId_ == nativePeer_->id && !nativeReturn_));
+    if (picker) drawSavePicker(window, career);
+    if (career) {
+        if (!seedRoot_.empty()) {
+            if (picker) ImGui::SameLine();
+            ImGui::TextDisabled("%s",seedRoot_.filename().u8string().c_str());
         }
+        drawTransfer();
     }
     if (!nativeBoat_) {
         if (career && guest_ && !sharing_) ImGui::TextWrapped(l10n::textWaitingHostCareer());
@@ -1052,34 +1366,10 @@ void CareerPanel::drawNative(HWND window, bool career, const PanelGraphics& grap
         if (!nativeMessage_.empty()) ImGui::TextWrapped("%s", l10n::display(nativeMessage_).c_str());
         return;
     }
-    if (guest_ && career && guestChoosing_) {
+    if (!career) {
+        if (port_) ImGui::TextDisabled("%s · %d · %s", port_->root.filename().u8string().c_str(), port_->index + 1,
+                                      port_->after ? l10n::textAfterMissionLabel() : l10n::textBeforeMissionLabel());
         drawBoat(graphics);
-        if (!nativeMessage_.empty()) ImGui::TextWrapped("%s", l10n::display(nativeMessage_).c_str());
-        return;
-    }
-    if (port_) ImGui::TextDisabled("%s · %d · %s", port_->root.filename().u8string().c_str(), port_->index + 1,
-                                  port_->after ? l10n::textAfterMissionLabel() : l10n::textBeforeMissionLabel());
-    if (!career) drawBoat(graphics);
-    else ImGui::Text(l10n::textBoat(), nativeBoat_->name.c_str(), nativeBoat_->type.c_str());
-
-    if (career && ImGui::TreeNode(l10n::textCheckLoadout())) {
-        drawBoat(graphics);
-        ImGui::TreePop();
-    }
-    if (career && ImGui::TreeNode(l10n::textTorpedoesCrewSelectedSave())) {
-        if (nativeLoadout_.torpedoes) {
-            ImGui::Text(l10n::textTorpedoesPortLoadout(), *nativeLoadout_.torpedoes);
-        }
-        if (nativeLoadout_.crew) {
-            const auto& crew = *nativeLoadout_.crew;
-            ImGui::Text(l10n::textCrewAboardListed(), crew.aboard, crew.roster);
-            ImGui::Text(l10n::textAwardsCrewRoster(), crew.medals);
-        }
-        if (!nativeLoadout_.torpedoes && !nativeLoadout_.crew) {
-            ImGui::TextWrapped(l10n::textNoTorpedoLoadoutOrCrewFiles());
-        }
-        ImGui::TextWrapped(l10n::textReferenceOnlyLanSuppliesItsOwn());
-        ImGui::TreePop();
     }
 
     const bool showGuestReturn = guest_ && career && !nativePeer_ && nativeReturn_.has_value();
@@ -1091,7 +1381,7 @@ void CareerPanel::drawNative(HWND window, bool career, const PanelGraphics& grap
         ImGui::EndDisabled();
         if (select) {
             if (career && port_) choosePort(*port_, true);
-            else selectNativeMode(career);
+            else selectNativeMode(false);
             active = true;
         }
     }
@@ -1103,142 +1393,79 @@ void CareerPanel::drawNative(HWND window, bool career, const PanelGraphics& grap
         return;
     }
 
-    if (career && !guest_ && (gamePath_.empty() || ImGui::CollapsingHeader(l10n::textGameFolderMissionLanguage()))) {
-        ImGui::BeginDisabled(working);
-        const bool chooseGame = ImGui::SmallButton(l10n::textSelectSh3Exe());
-        ImGui::SetNextItemWidth(120);
-        int locale = german_ ? 1 : 0;
-        const char* languages[]{l10n::englishLabel(), l10n::germanLabel()};
-        if (ImGui::Combo(l10n::textSh3Missions(), &locale, languages, 2)) {
-            german_ = locale == 1;
-            nativeNeedsNewRevision_ = installedGuest_.has_value() || nativeNeedsNewRevision_;
-            installedGuest_.reset();
-        }
-        ImGui::EndDisabled();
-        if (chooseGame) {
-            const auto file = selectFile(window, FileMode::game, gamePath_);
-            if (!file.empty() && file.parent_path() != gamePath_) {
-                gamePath_ = file.parent_path();
-                nativeNeedsNewRevision_ = installedGuest_.has_value() || nativeNeedsNewRevision_;
-                installedGuest_.reset();
-            }
-        }
-    }
-
-    using sh3::patrol::EquipmentMode;
-    if (!guest_) {
-        const int before = lanRealism_;
-        const auto oldMode = equipmentMode_;
-        ImGui::PushID("lanRealism");
-        ImGui::BeginDisabled(working || installedGuest_.has_value() || nativeReturn_.has_value());
-        if (career) {
-            const char* modes[]{l10n::textFullTransfer(), l10n::textTowerGunsEmblems(), l10n::textDefaultSh3Loadout()};
-            int selection = static_cast<int>(equipmentMode_);
-            ImGui::SetNextItemWidth(270);
-            if (ImGui::Combo(l10n::textGroupLoadout(), &selection, modes, 3))
-                equipmentMode_ = static_cast<EquipmentMode>(selection);
-        }
-        realismOptions(lanRealism_, cfgPath_ / "GameplaySettings.cfg");
-        ImGui::EndDisabled();
-        ImGui::PopID();
-        if (before != lanRealism_ || oldMode != equipmentMode_) return; // Give the roster a frame to invalidate old acknowledgements.
-    }
     const auto local = showGuestReturn ? nativeReturn_ : nativeExchange();
-    if (career && local) {
-        ImGui::TextWrapped("%s", local->equipmentMode == EquipmentMode::mounts ?
-            l10n::textCareerTowerGunsEmblemsLanSupplies() :
-            local->equipmentMode == EquipmentMode::stock ?
-            l10n::textStockEquipmentHint() :
-            l10n::textFullEquipmentHint());
-    }
-    if (local && local->realism >= 0) {
-        ImGui::Text(l10n::textHostRealismBatteryDrain(), (local->realism & 1) ? l10n::textOn() : l10n::textOff());
-        if (state.state == sh3::patrol::State::applied && !nativeReturn_) {
-            if (state.realismReleased) {
-                ImGui::TextDisabled(l10n::textPanelNoLongerControlsRealismThis());
-            } else {
-                if (state.liveRealism == local->realism)
-                    ImGui::TextUnformatted(l10n::textAll17Sh3SettingsMatch());
-                else
-                    ImGui::TextWrapped(l10n::textSh3SettingsUnconfirmedCheckRealismEntries());
-                if (state.liveRealism >= 0 && ImGui::SmallButton(l10n::textRestoreLocalSettingsAfterMatch()))
-                    nativeStartup_.endRealism();
-            }
-        }
-    } else if (local) {
-        ImGui::TextDisabled(l10n::textSh3LobbyControlsRealism());
-    }
     const bool matched = local && nativePeer_ && sh3::patrol::samePatrol(*local, *nativePeer_);
-    if (!guest_ && local && roomRoster_.size() > 2 && fleet_.empty() && !nativeReturn_) {
-        ImGui::TextWrapped(l10n::textJoinSh3LanLobbyRoomOrder());
-        for (size_t i = 0; i < roomRoster_.size(); ++i) {
-            const auto& data = roomRoster_[i].career;
-            const auto reply = i ? sh3::patrol::decode(std::string_view(data).substr(
-                data.rfind("P9 ", 0) == 0 ? 0 : std::min<size_t>(4, data.size()))) : local;
-            const bool valid = reply && sh3::patrol::samePatrol(*local, *reply);
-            const auto statusText = data.rfind("F10 ", 0) == 0 || data.rfind("E10 ", 0) == 0 ? l10n::textError() :
-                !valid ? l10n::textAwaitingProfile() : reply->armed ? l10n::textReady() : data.rfind("M10 ", 0) == 0 ?
-                l10n::textMissionInstalled() : i ? l10n::textProfileReceived() : l10n::textHost();
-            ImGui::Text("%s · %s · %s · %s", captainLabel(i).c_str(), valid ? reply->boat.name.c_str() : "…",
-                        valid ? reply->boat.type.c_str() : "…", statusText);
-        }
-    } else if (matched && !fleet_.empty()) {
-        ImGui::TextWrapped(l10n::textJoinSh3LanLobbyRoomOrder());
-        const auto profiles = career ? sh3::patrol::missionProfiles(fleet_, local->equipmentMode) : fleet_;
-        for (size_t i = 0; i < profiles.size(); ++i) {
-            const auto& boat = profiles[i];
-            if (local->equipmentMode == EquipmentMode::stock) {
-                ImGui::TextWrapped("%s · %s · %s · LAN", captainLabel(i).c_str(), boat.name.c_str(), boat.type.c_str());
-                continue;
-            }
-            const auto& tower = boat.equipment[0];
-            const auto radar = local->equipmentMode == EquipmentMode::mounts ? "LAN" : boat.equipment[14].empty() || boat.equipment[14] == "NULL" ? "—" : boat.equipment[14].c_str();
-            ImGui::TextWrapped(l10n::textBoatRadarSummary(), captainLabel(i).c_str(), boat.name.c_str(),
-                boat.type.c_str(), tower.substr(tower.find_last_of('/') + 1).c_str(), radar);
-        }
-    }
-    else if (!showGuestReturn) ImGui::TextUnformatted(guest_ ? l10n::textWaitingLanHostProfile() :
-                                                         l10n::textWaitingPlayerProfilesFromLanRoom());
-
-    ImGui::BeginDisabled(working || guest_ || !matched || fleet_.empty() || peerError_ || gamePath_.empty() || installedGuest_.has_value() ||
-                         (local && !local->returnDate.empty()));
-    const bool installClicked = career && !guest_ && ImGui::Button(sharing_ ? l10n::textCreateSendMission() : l10n::textInstallGroupPatrol());
-    ImGui::EndDisabled();
-    if (installClicked) {
-        prepareMission();
-        ImGui::TextWrapped("%s", l10n::display(nativeMessage_).c_str());
-        return;
-    }
-
     const bool ready = matched && !fleet_.empty() && !peerError_ && (!sharing_ || (guest_ ? missionRevision_ == local->revision : peerInstalled_)) &&
         (guest_ ? nativePeer_->installed : !career || installedGuest_.has_value());
-    if (career && local && local->orders == Orders::patrol) {
-        const auto& progress = local->progress;
-        const bool returned = !local->returnDate.empty();
-        const int seconds = std::max(progress.seconds, 0);
-        ImGui::Text(l10n::textGroupOrdersGmt(), local->grid.c_str(), dateText(local->date).c_str());
-        if (!returned) {
-            if (const auto area = sh3::career::station(local->grid)) {
-                ImGui::TextDisabled(l10n::textSh3ChartReference(),
-                    std::abs(area->y/120000), area->y > 0 ? "N" : "S", std::abs(area->x/120000), area->x > 0 ? "E" : "W");
+    const bool started = career && local && nativeStartup_.appliedFor(*local);
+    if (career && local) {
+        drawFleet(graphics,*local,started);
+        if (guestChoosing_ && guest_ && sharing_ && nativePeer_ && seedId_==nativePeer_->id &&
+            !working && !nativePeer_->armed) {
+            if (ImGui::Button(l10n::textKeepHostBoat())) {
+                guestSaves_.start(seedRoot_, gamePath_);
+                acceptGuestBoat(false);
+                shareText_ = l10n::textHostLoadoutConfirmed();
+            }
+            ImGui::TextWrapped("%s",l10n::patrolGuestChoice());
+        }
+        if (local->orders == Orders::patrol)
+            drawOrders(*local, guest_ ? missionRevision_==local->revision : installedGuest_.has_value(), started);
+        if (!started && local->returnDate.empty()) {
+            if (drawGeneration(window, working || nativeReturn_.has_value(), *local)) return;
+        } else if (local->realism>=0) {
+            beginPatrolCard("liveRealism",l10n::patrolRealism());
+            drawRealismState(*local,state);
+            ImGui::EndChild();
+        }
+        if (!guestChoosing_) drawLaunch(window,*local,state,ready);
+    }
+    if (!career) {
+        if (!guest_) {
+            const int before = lanRealism_;
+            ImGui::PushID("lanRealism");
+            ImGui::BeginDisabled(working || installedGuest_.has_value() || nativeReturn_.has_value());
+            realismOptions(lanRealism_, cfgPath_ / "GameplaySettings.cfg");
+            ImGui::EndDisabled();
+            ImGui::PopID();
+            if (before!=lanRealism_) return;
+        }
+        if (local) drawRealismState(*local,state);
+        using sh3::patrol::EquipmentMode;
+        if (!guest_ && local && roomRoster_.size() > 2 && fleet_.empty() && !nativeReturn_) {
+            ImGui::TextWrapped(l10n::textJoinSh3LanLobbyRoomOrder());
+            for (size_t i = 0; i < roomRoster_.size(); ++i) {
+                const auto& data = roomRoster_[i].career;
+                const auto reply = i ? sh3::patrol::decode(std::string_view(data).substr(
+                    data.rfind("P9 ", 0) == 0 ? 0 : std::min<size_t>(4, data.size()))) : local;
+                const bool valid = reply && sh3::patrol::samePatrol(*local, *reply);
+                const auto statusText = data.rfind("F10 ", 0) == 0 || data.rfind("E10 ", 0) == 0 ? l10n::textError() :
+                    !valid ? l10n::textAwaitingProfile() : reply->armed ? l10n::textReady() : data.rfind("M10 ", 0) == 0 ?
+                    l10n::textMissionInstalled() : i ? l10n::textProfileReceived() : l10n::textHost();
+                ImGui::Text("%s · %s · %s · %s", captainLabel(i).c_str(), valid ? reply->boat.name.c_str() : "…",
+                            valid ? reply->boat.type.c_str() : "…", statusText);
+            }
+        } else if (matched && !fleet_.empty()) {
+            ImGui::TextWrapped(l10n::textJoinSh3LanLobbyRoomOrder());
+            const auto& profiles = fleet_;
+            for (size_t i = 0; i < profiles.size(); ++i) {
+                const auto& boat = profiles[i];
+                if (local->equipmentMode == EquipmentMode::stock) {
+                    ImGui::TextWrapped("%s · %s · %s · LAN", captainLabel(i).c_str(), boat.name.c_str(), boat.type.c_str());
+                    continue;
+                }
+                const auto& tower = boat.equipment[0];
+                const auto radar = local->equipmentMode == EquipmentMode::mounts ? "LAN" : boat.equipment[14].empty() || boat.equipment[14] == "NULL" ? "—" : boat.equipment[14].c_str();
+                ImGui::TextWrapped(l10n::textBoatRadarSummary(), captainLabel(i).c_str(), boat.name.c_str(),
+                    boat.type.c_str(), tower.substr(tower.find_last_of('/') + 1).c_str(), radar);
             }
         }
-        ImGui::BulletText(l10n::textReachGrid(), local->grid.c_str(),
-            progress.seconds >= 0 ? l10n::textObjectiveComplete() : l10n::textObjectiveIncomplete());
-        ImGui::BulletText(l10n::textPatrolGrid24Hours(), local->grid.c_str(),
-            seconds == sh3::career::patrolSeconds ? l10n::textObjectiveComplete() : returned ? l10n::textObjectiveIncomplete() :
-            !nativeStartup_.appliedFor(*local) ? l10n::textBeforeDeparture() : !progress.located ? l10n::textWaitingHostPosition() :
-            progress.inside ? l10n::textCounting() : progress.seconds < 0 ? l10n::textEnRoute() : l10n::textPaused());
-        char timer[32]{};
-        std::snprintf(timer, sizeof(timer), "%02d:%02d:%02d / 24:00:00", seconds/3600, seconds/60%60, seconds%60);
-        ImGui::ProgressBar(float(seconds) / sh3::career::patrolSeconds, {-1, 0}, timer);
-        if (!returned) ImGui::TextDisabled(l10n::textStationaryPatrolHint());
-        if (ready && !returned) {
-            const auto name = "Coop_" + local->id + "_1_R" + std::to_string(local->revision);
-            ImGui::Text(l10n::textSh3Mission(), name.c_str());
-        }
+        else ImGui::TextUnformatted(guest_ ? l10n::textWaitingLanHostProfile() :
+                                                             l10n::textWaitingPlayerProfilesFromLanRoom());
+
     }
-    if (career && local && nativeStartup_.appliedFor(*local)) {
+
+    if (started) {
         if (combat_ && ImGui::CollapsingHeader(l10n::combatLog())) {
             const auto journal = combat_->history();
             ImGui::Text(l10n::combatSummary(),journal.merchants+journal.warships,
@@ -1269,10 +1496,10 @@ void CareerPanel::drawNative(HWND window, bool career, const PanelGraphics& grap
             } else drawNativeScores(window,*local);
         }
     }
-    if (!career) ImGui::TextWrapped(l10n::textStandardMissionHint());
+    if (career) return;
+    ImGui::TextWrapped(l10n::textStandardMissionHint());
     if (ready && !working && local->returnDate.empty()) ImGui::TextWrapped(guest_ ?
         l10n::textGuestLobbyHint() :
-        career && sharing_ ? l10n::textHostLobbyHint() :
         l10n::textLobbyClassHint());
     if (!guest_ && state.state != sh3::patrol::State::applied) {
         ImGui::BeginDisabled(working || !ready || !nativePid_ || nativeInMission_ ||
