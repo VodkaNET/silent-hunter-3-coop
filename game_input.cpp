@@ -169,6 +169,67 @@ POINT MouseSensitivity::scale(POINT from, POINT to) {
     return {axis(from.x, to.x, remainder_.x), axis(from.y, to.y, remainder_.y)};
 }
 
+bool DoubleTap::down(DWORD now) {
+    if (held_) return false;
+    held_=true;
+    const bool twice=waiting_ && now-last_<=350;
+    waiting_=!twice;
+    last_=now;
+    return twice;
+}
+
+bool GameKeys::allowed(UINT key) {
+    return (key>='A' && key<='Z') || (key>='0' && key<='9') ||
+        (key>=VK_F1 && key<=VK_F24) || (key>=VK_NUMPAD0 && key<=VK_DIVIDE && key!=VK_SEPARATOR) ||
+        (key>=VK_PRIOR && key<=VK_DOWN) || key==VK_INSERT || key==VK_DELETE || key==VK_SPACE ||
+        (key>=VK_OEM_1 && key<=VK_OEM_3) || (key>=VK_OEM_4 && key<=VK_OEM_8) || key==VK_OEM_102;
+}
+
+bool GameKeys::bind(int action, UINT key) {
+    if (action<0 || action>=count || !allowed(key)) return false;
+    for (int i=0;i<count;++i) if (action!=i && keys[i]==key) return false;
+    keys[action]=key;
+    return true;
+}
+
+GameKeys GameKeys::load(const std::filesystem::path& ini, bool host) {
+    const auto packed=GetPrivateProfileIntW(host?L"Host":L"Guest",L"GameKeys",0,ini.c_str());
+    GameKeys result;
+    for (int i=0;i<count;++i) result.keys[i]=(packed>>(8*i))&255u;
+    for (int i=0;i<count;++i) if (!result.bind(i,result.keys[i])) return {};
+    return result;
+}
+
+bool GameKeys::save(const std::filesystem::path& ini, bool host) const {
+    // Store all three as one value so swapped keys are never half-written.
+    const auto packed=keys[camera] | (keys[faster]<<8) | (keys[slower]<<16);
+    return WritePrivateProfileStringW(host?L"Host":L"Guest",L"GameKeys",
+                                      std::to_wstring(packed).c_str(),ini.c_str())!=FALSE;
+}
+
+std::wstring GameKeys::name(UINT key) {
+    if (key==VK_ADD) return L"Num +";
+    if (key==VK_SUBTRACT) return L"Num -";
+    if (key>=VK_F1 && key<=VK_F24) return L"F"+std::to_wstring(1+key-VK_F1);
+    auto scan=MapVirtualKeyW(key,MAPVK_VK_TO_VSC_EX);
+    wchar_t text[64]{};
+    const LONG param=((scan&255)<<16) | ((scan&0xff00)?1<<24:0);
+    if (GetKeyNameTextW(param,text,64)>0) return text;
+    return L"VK "+std::to_wstring(key);
+}
+
+void GameInput::setKeys(GameKeys bindings, UINT cameraMessage) {
+    bindings_=bindings;
+    cameraMessage_=cameraMessage;
+    tap_.reset();
+    consumedCamera_=plusHeld_=minusHeld_=false;
+}
+
+void GameInput::enableCamera(bool enabled) {
+    if (cameraEnabled_!=enabled || (enabled && !foregroundGame())) tap_.interrupt();
+    cameraEnabled_=enabled;
+}
+
 GameInput* GameInput::active_ = nullptr;
 
 GameInput::~GameInput() { stop(); }
@@ -208,6 +269,8 @@ void GameInput::setGame(DWORD pid, bool enabled, bool mapBlocked) {
     if (pid != pid_) {
         sensitivity_.reset();
         pid_ = pid;
+        tap_.reset();
+        consumedCamera_=plusHeld_=minusHeld_=false;
         tabHeld_ = false;
         if (host_) {
             hud_ = TimeHud::read(gameFolder(pid_));
@@ -239,7 +302,10 @@ int GameInput::hudStepAt(HWND window, POINT position) const {
 }
 
 bool GameInput::handleKey(WPARAM message, const KBDLLHOOKSTRUCT& key) {
-    if (host_ && (key.vkCode == VK_F8 || key.vkCode == VK_F9)) {
+    if (!(key.flags & LLKHF_INJECTED) && key.vkCode!=bindings_.keys[GameKeys::camera] &&
+        (message==WM_KEYDOWN || message==WM_SYSKEYDOWN)) tap_.interrupt();
+    if (host_ && (key.vkCode == VK_F8 || key.vkCode == VK_F9) &&
+        (captureHeld_ || acceptHeld_ || (GetAsyncKeyState(VK_CONTROL) & GetAsyncKeyState(VK_SHIFT) & 0x8000))) {
         auto& held = key.vkCode == VK_F8 ? captureHeld_ : acceptHeld_;
         if (message == WM_KEYUP || message == WM_SYSKEYUP) {
             const bool consumed = held;
@@ -262,10 +328,31 @@ bool GameInput::handleKey(WPARAM message, const KBDLLHOOKSTRUCT& key) {
         }
         return false;
     }
-    if (!host_ || (key.vkCode != VK_ADD && key.vkCode != VK_SUBTRACT)) {
-        return false;
+    if (key.flags & LLKHF_INJECTED) return false;
+    if (key.vkCode==bindings_.keys[GameKeys::camera]) {
+        if (message==WM_KEYUP || message==WM_SYSKEYUP) {
+            tap_.up();
+            const bool consumed=consumedCamera_;
+            consumedCamera_=false;
+            return consumed;
+        }
+        if (tap_.held()) return consumedCamera_;
+        if (!cameraEnabled_ || message!=WM_KEYDOWN || !foregroundGame() ||
+            ((GetAsyncKeyState(VK_CONTROL)|GetAsyncKeyState(VK_SHIFT)|GetAsyncKeyState(VK_MENU)|
+              GetAsyncKeyState(VK_LWIN)|GetAsyncKeyState(VK_RWIN)) & 0x8000)) {
+            tap_.reset();
+            return false;
+        }
+        const bool jump=tap_.down(key.time);
+        // F12 goes to the game immediately. Only swallow the second tap.
+        // For a remap, request one ordinary F12 on the first tap.
+        consumedCamera_=(jump || key.vkCode!=VK_F12) &&
+            PostMessageW(receiver_,cameraMessage_,jump,pid_)!=FALSE;
+        return consumedCamera_;
     }
-    const bool plus = key.vkCode == VK_ADD;
+    if (!host_ || (key.vkCode!=bindings_.keys[GameKeys::faster] &&
+                   key.vkCode!=bindings_.keys[GameKeys::slower])) return false;
+    const bool plus = key.vkCode == bindings_.keys[GameKeys::faster];
     auto& held = plus ? plusHeld_ : minusHeld_;
     if (message == WM_KEYUP || message == WM_SYSKEYUP) {
         const bool consumed = held;
@@ -275,7 +362,7 @@ bool GameInput::handleKey(WPARAM message, const KBDLLHOOKSTRUCT& key) {
     if (held || (message != WM_KEYDOWN && message != WM_SYSKEYDOWN) || !enabled_ || !foregroundGame()) {
         return held;
     }
-    if ((GetAsyncKeyState(VK_CONTROL) | GetAsyncKeyState(VK_MENU)) & 0x8000) {
+    if ((GetAsyncKeyState(VK_CONTROL) | GetAsyncKeyState(VK_MENU) | GetAsyncKeyState(VK_LWIN) | GetAsyncKeyState(VK_RWIN)) & 0x8000) {
         return false;
     }
     held = PostMessageW(receiver_, message_, plus ? 1 : 0, FALSE) != FALSE;

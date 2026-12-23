@@ -46,6 +46,7 @@ constexpr UINT gameStepMessage = WM_APP + 12;
 constexpr UINT gameMapStopMessage = WM_APP + 13;
 constexpr UINT gameScoreMessage = WM_APP + 15;
 constexpr UINT gameTabMessage = WM_APP + 14;
+constexpr UINT gameCameraMessage = WM_APP + 16;
 
 enum class Action { attach, toggle, mark, close };
 
@@ -326,7 +327,7 @@ PanelSettings readSettings() {
         result.logs = result.shared / L"logs";
         std::filesystem::create_directories(result.shared);
     } else if (count != 1) {
-        throw std::runtime_error(l10n::textUsageSh3SyncPanelV33Host());
+        throw std::runtime_error(l10n::textUsageSh3SyncPanelV34Host());
     } else if (_wcsicmp(executable.filename().c_str(), L"SH3-LAN-Host.exe") == 0) {
         result.lan.emplace();
         result.lan->roomCode = sh3::newRoomCode();
@@ -427,6 +428,8 @@ public:
         : settings_(std::move(settings)), guest_(settings_.role == sh3::LinkRole::guest),
           paired_(settings_.lanGuest || settings_.lan || !settings_.shared.empty()) {
         if (paired_) {
+            keys_=sh3::GameKeys::load(settings_.profile,!guest_);
+            input_.setKeys(keys_,gameCameraMessage);
             mousePercent_ = sh3::MouseSensitivity::load(settings_.profile, !guest_);
             input_.setSensitivity(mousePercent_);
         }
@@ -540,6 +543,7 @@ public:
         }
         if (paired_) {
             input_.setGame(closing_ ? 0 : view_.live.pid, available() && !guest_ && canToggle(), view_.link.mapBlocked);
+            input_.enableCamera(!closing_ && career_ && career_->cameraAvailable());
             updateNotice();
         }
     }
@@ -597,10 +601,11 @@ public:
                 ImGui::EndTabItem();
             }
             if (paired_ && beginPanelTab(l10n::textOptions(), PanelTabIcon::gear)) {
+                drawKeyOptions();
                 drawMouseOptions();
                 if (controller_ && !guest_) drawHostOptions();
                 ImGui::EndTabItem();
-            }
+            } else cancelBinding();
             if (beginPanelTab(l10n::debugTab(), PanelTabIcon::bug)) {
                 if (controller_) drawJournal();
                 drawRenown();
@@ -621,6 +626,23 @@ public:
 
     void gameStep(int direction, bool fromHud) {
         if (controller_ && paired_ && !guest_ && !closing_) controller_->submitStep(direction, fromHud);
+    }
+
+    void gameCamera(bool jump, DWORD pid) {
+        if (!closing_ && career_ && pid==view_.live.pid) career_->cameraKey(jump);
+    }
+    void cancelBinding() { captureKey_=-1; keyConflict_=false; }
+    bool captureBinding(UINT vk, LPARAM flags) {
+        if (captureKey_<0) return false;
+        if (flags & (1u<<30)) return true;
+        if (vk==VK_ESCAPE) { cancelBinding(); return true; }
+        if ((GetKeyState(VK_CONTROL)|GetKeyState(VK_SHIFT)|GetKeyState(VK_MENU))&0x8000 ||
+            !keys_.bind(captureKey_,vk)) {
+            keyConflict_=true;
+            return true;
+        }
+        applyKeys();
+        return true;
     }
 
     void gameScore(bool confirm) {
@@ -731,6 +753,42 @@ private:
         ImGui::TextColored(muted, "UDP / TCP  %u", static_cast<unsigned>(lan.port));
         ImGui::EndChild();
         ImGui::EndTable();
+    }
+
+    void applyKeys() {
+        cancelBinding();
+        input_.setKeys(keys_,gameCameraMessage);
+        keySaveFailed_=!keys_.save(settings_.profile,!guest_);
+    }
+
+    void drawKeyOptions() {
+        beginCard("bindings",l10n::keyControls());
+        const char* labels[]={l10n::keyCamera(),l10n::keyFaster(),l10n::keySlower()};
+        if (ImGui::BeginTable("keys",2,ImGuiTableFlags_SizingStretchProp)) {
+            ImGui::TableSetupColumn("",ImGuiTableColumnFlags_WidthStretch);
+            ImGui::TableSetupColumn("",ImGuiTableColumnFlags_WidthFixed,160*scale_);
+            for (int i=0;i<(guest_ ? 1 : sh3::GameKeys::count);++i) {
+                ImGui::PushID(i);
+                ImGui::TableNextColumn();
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted(labels[i]);
+                ImGui::TableNextColumn();
+                const auto name=utf8(sh3::GameKeys::name(keys_.keys[i]));
+                if (ImGui::Button(captureKey_==i ? l10n::keyCapture() : name.c_str(),{-1,0})) {
+                    captureKey_=captureKey_==i ? -1 : i;
+                    keyConflict_=false;
+                }
+                ImGui::PopID();
+            }
+            ImGui::EndTable();
+        }
+        if (captureKey_>=0) ImGui::TextColored(keyConflict_ ? warning : teal,"%s",
+            keyConflict_ ? l10n::keyBusy() : l10n::keyCancel());
+        else ImGui::TextWrapped("%s",l10n::keyHint());
+        if (guest_) ImGui::TextDisabled("%s",l10n::keyGuest());
+        if (ImGui::SmallButton(l10n::textReset())) { keys_={}; applyKeys(); }
+        if (keySaveFailed_) ImGui::TextColored(warning,l10n::textThisSettingLastsUntilYouClose());
+        ImGui::EndChild();
     }
 
     void saveMouse() {
@@ -1052,6 +1110,9 @@ private:
     PlayerPanel players_{settings_.profile.parent_path(), guest_};
     GameOverlay overlay_{graphics_};
     sh3::GameInput input_;
+    sh3::GameKeys keys_;
+    int captureKey_=-1;
+    bool keyConflict_=false, keySaveFailed_=false;
     ReturnPanel returns_;
     int mousePercent_ = sh3::MouseSensitivity::normal;
     bool mouseDirty_ = false, mouseSaveFailed_ = false;
@@ -1092,6 +1153,12 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM,
 namespace {
 
 LRESULT CALLBACK panelProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
+    if (message==WM_KEYDOWN || message==WM_KILLFOCUS) {
+        if (auto* ui=reinterpret_cast<Panel*>(GetWindowLongPtrW(window,GWLP_USERDATA))) {
+            if (message==WM_KILLFOCUS) ui->cancelBinding();
+            else if (ui->captureBinding(static_cast<UINT>(wParam),lParam)) return 0;
+        }
+    }
     if (ImGui_ImplWin32_WndProcHandler(window, message, wParam, lParam)) return TRUE;
     if (message == WM_NCCREATE) {
         const auto* create = reinterpret_cast<const CREATESTRUCTW*>(lParam);
@@ -1113,6 +1180,7 @@ LRESULT CALLBACK panelProc(HWND window, UINT message, WPARAM wParam, LPARAM lPar
         case gameStepMessage: panel->gameStep(wParam ? 1 : -1, lParam != 0); return 0;
         case gameMapStopMessage: panel->gameMapStop(); return 0;
         case gameScoreMessage: panel->gameScore(wParam != 0); return 0;
+        case gameCameraMessage: panel->gameCamera(wParam!=0,static_cast<DWORD>(lParam)); return 0;
         case gameTabMessage: panel->gameTab(wParam != 0); return 0;
         case WM_DESTROY:
             KillTimer(window, timerId);

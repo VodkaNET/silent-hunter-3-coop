@@ -3,6 +3,8 @@
 #include <windows.h>
 #include <filesystem>
 #include <optional>
+#include <array>
+#include <string>
 
 namespace sh3 {
 
@@ -45,6 +47,28 @@ private:
     POINT remainder_{};
 };
 
+struct GameKeys {
+    enum Action { camera, faster, slower, count };
+    std::array<UINT,count> keys{VK_F12,VK_ADD,VK_SUBTRACT};
+    static GameKeys load(const std::filesystem::path& ini, bool host);
+    bool save(const std::filesystem::path& ini, bool host) const;
+    static bool allowed(UINT vk);
+    bool bind(int action, UINT vk);
+    static std::wstring name(UINT vk);
+};
+
+class DoubleTap {
+public:
+    bool down(DWORD now);
+    void up() { held_=false; }
+    void interrupt() { waiting_=false; }
+    void reset() { *this={}; }
+    bool held() const { return held_; }
+private:
+    DWORD last_=0;
+    bool held_=false, waiting_=false;
+};
+
 class GameInput {
 public:
     GameInput() = default;
@@ -54,6 +78,8 @@ public:
     bool start(HWND receiver, UINT message, UINT mapStopMessage, UINT tabMessage, UINT scoreMessage, bool host);
     void stop();
     void setGame(DWORD pid, bool enabled, bool mapBlocked);
+    void setKeys(GameKeys bindings, UINT cameraMessage);
+    void enableCamera(bool enabled);
     void setSensitivity(int percent) { sensitivity_.set(percent); }
     bool mouseReady() const { return mouse_ != nullptr; }
     bool hasHud() const { return mouse_ && hud_.has_value(); }
@@ -74,7 +100,10 @@ private:
     UINT message_ = 0;
     UINT mapStopMessage_ = 0;
     UINT tabMessage_ = 0;
-    UINT scoreMessage_ = 0;
+    UINT scoreMessage_ = 0, cameraMessage_ = 0;
+    GameKeys bindings_;
+    DoubleTap tap_;
+    bool cameraEnabled_ = false, consumedCamera_ = false;
     bool captureHeld_ = false, acceptHeld_ = false;
     DWORD pid_ = 0;
     bool host_ = false;

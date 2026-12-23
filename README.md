@@ -27,7 +27,7 @@ Select **EN** at the top of either panel to follow this guide in English. The pa
 3. **Host** — Check the roster, click **Create and send mission**, and wait for installation to finish on every PC. Select the new `Coop_…` mission in **Multiplayer → LAN**.
 4. **Everyone** — Guests join the LAN lobby in the order shown in **Room**. Once the host sees **All panels ready**, select your assigned boat class. Guests click **Ready** and the host starts the patrol.
 
-At sea, the host uses **Numpad + / −** to change time compression. Hold **Tab** to check progress. Keep the host’s boat inside the assigned grid for 24 in-game hours.
+At sea, the host uses **Numpad + / −** to change time compression. Press **F12** for free view or double-tap it to jump to the next loaded allied boat (experimental). Change these keys in **Options**. Hold **Tab** to check progress. Keep the host’s boat inside the assigned grid for 24 in-game hours.
 
 **Standard missions** — Import your boats under **Multiplayer**. The host chooses a regular LAN mission and clicks **Prepare all panels** before everyone selects their boat class.
 
@@ -45,8 +45,8 @@ Install **Visual Studio 2022** with **Desktop development with C++**, the x86 to
 ```powershell
 cmake -S . -B build -G "Visual Studio 17 2022" -A Win32 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
 cmake --build build --config Release --target sh3_panel
-Copy-Item .\build\Release\sh3_sync_panel_v33.exe .\build\Release\SH3-LAN-Host.exe
-Copy-Item .\build\Release\sh3_sync_panel_v33.exe .\build\Release\SH3-LAN-Guest.exe
+Copy-Item .\build\Release\sh3_sync_panel_v34.exe .\build\Release\SH3-LAN-Host.exe
+Copy-Item .\build\Release\sh3_sync_panel_v34.exe .\build\Release\SH3-LAN-Guest.exe
 ```
 
 The two executables in `build\Release` use their filenames to select the host and guest roles. Keep those names when sharing them.

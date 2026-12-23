@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ui_text.h"
+#include "ally_camera.h"
 #include <windows.h>
 #include "career.h"
 #include "career_return.h"
@@ -55,6 +56,8 @@ public:
     const sh3::Roster& patrolRoster() const { return departureRoster_; }
     void draw(HWND window, const PanelGraphics& graphics, ReturnPanel& returns);
     void scoreShortcut(bool confirm, bool automatic = false);
+    bool cameraAvailable() const { return cameraAvailable_; }
+    void cameraKey(bool jump);
     void overlay(OverlayContent& content, bool tab) const;
     void drawMultiplayer(HWND window, const PanelGraphics& graphics);
     void playerNames(std::string host, std::string guest);
@@ -110,6 +113,11 @@ private:
     int lanRealism_ = -1;
     sh3::patrol::EquipmentMode equipmentMode_ = sh3::patrol::EquipmentMode::mounts;
     sh3::patrol::Watch watch_;
+    sh3::camera::Camera camera_;
+    bool cameraAvailable_=false, cameraRestricted_=false, cameraPending_=false;
+    bool cameraStarted_=false, cameraRetry_=false;
+    std::chrono::steady_clock::time_point cameraDeadline_{}, cameraStart_{};
+    void updateCamera(bool sailing, const sh3::patrol::Status& state, const sh3::LiveState& live);
     std::unique_ptr<sh3::combat::Watch> combat_;
     bool combatStarted_ = false, finishError_ = false;
     size_t combatSlot_ = 0;

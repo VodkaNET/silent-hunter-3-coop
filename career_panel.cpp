@@ -4,6 +4,7 @@
 #include "career_panel.h"
 #include "game_overlay.h"
 #include "lan_transport.h"
+#include "live_link.h"
 #include "panel_graphics.h"
 #include "realism.h"
 #include "imgui.h"
@@ -433,6 +434,9 @@ void CareerPanel::update(const sh3::LiveState& live, const std::string& received
     }
     if (nativeState.state != sh3::patrol::State::waiting) readyNotice_ = false;
     if (nativeState.journal != nativeJournal_) {
+        camera_.reset();
+        cameraStarted_=cameraPending_=false;
+        cameraStart_={};
         combat_.reset();
         combatStarted_ = finishError_ = false;
         fleetLog_ = {};
@@ -484,6 +488,7 @@ void CareerPanel::update(const sh3::LiveState& live, const std::string& received
     }
     const bool sailing = nativePid_ && nativePid_ == departurePid_ && !nativeJournal_.empty() &&
                          nativeState.state == sh3::patrol::State::applied && !nativeReturn_;
+    updateCamera(sailing,nativeState,live);
     if (sailing && nativeInMission_ && !combatStarted_) {
         const auto local = guest_ ? nativePeer_ : nativeExchange();
         if (local && local->orders == Orders::patrol && nativeDate_ >= local->date &&
@@ -1301,6 +1306,93 @@ void CareerPanel::drawNative(HWND window, bool career, const PanelGraphics& grap
         }
     }
     if (!nativeMessage_.empty()) ImGui::TextWrapped("%s", l10n::display(nativeMessage_).c_str());
+}
+
+void CareerPanel::cameraKey(bool jump) {
+    if (!cameraAvailable_ || !sh3::isGameForeground(nativePid_)) return;
+    if (cameraRestricted_) {
+        if (jump) notify(l10n::cameraRestricted(),2);
+        return;
+    }
+    if (!jump) {
+        // Only used when the user has bound a different key. Native F12
+        // normally passes straight to SH3 without any synthesized input.
+        if (GetAsyncKeyState(VK_F12)&0x8000) return;
+        INPUT key{};
+        key.type=INPUT_KEYBOARD;
+        key.ki.wVk=VK_F12;
+        key.ki.wScan=static_cast<WORD>(MapVirtualKeyW(VK_F12,MAPVK_VK_TO_VSC));
+        if (SendInput(1,&key,sizeof(key))==1) {
+            Sleep(55);
+            key.ki.dwFlags=KEYEVENTF_KEYUP;
+            SendInput(1,&key,sizeof(key));
+        }
+        return;
+    }
+    cameraPending_=true;
+    cameraRetry_=false;
+    cameraDeadline_=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+    if (camera_.busy()) notify(l10n::cameraBusy(),1);
+}
+
+void CareerPanel::updateCamera(bool sailing, const sh3::patrol::Status& state, const sh3::LiveState& live) {
+    using namespace std::chrono;
+    const auto now=steady_clock::now();
+    const auto local=std::find_if(departureRoster_.begin(),departureRoster_.end(),
+                                 [](const auto& member){return member.self;});
+    cameraAvailable_=sailing && nativeInMission_ && departureRoster_.size()>=2 &&
+        departureRoster_.size()==preparedFleet_.size() && departureRoster_.size()<=8 &&
+        local!=departureRoster_.end() && (!live.scale || live.scale->appliedScale<=sh3::viewScaleLimit);
+    if (!cameraAvailable_) { cameraPending_=false; return; }
+    const auto settings=guest_ && nativePeer_ ? nativePeer_->realism : lanRealism_;
+    const auto realism=state.liveRealism>=0 ? state.liveRealism : settings;
+    cameraRestricted_=realism>=0 && (realism&(1<<13));
+    if (cameraRestricted_) { cameraPending_=false; return; }
+    if (cameraStart_==steady_clock::time_point{}) cameraStart_=now+seconds(1);
+    auto locate=[&](bool departure) {
+        std::vector<std::string> units;
+        for (const auto& boat:preparedFleet_) units.push_back(boat.name);
+        const auto self=static_cast<size_t>(local-departureRoster_.begin());
+        camera_.prepare(nativePid_,{self,departure && (guest_ ? !seedRoot_.empty() : nativeMission_.has_value()),
+                                   sh3::career::unitNames(std::move(units))});
+        cameraStarted_=true;
+    };
+    if (!cameraStarted_ && (now>=cameraStart_ || cameraPending_)) locate(true);
+    if (!cameraPending_) return;
+    if (!sh3::isGameForeground(nativePid_)) { cameraPending_=false; return; }
+    if (camera_.busy() && now<cameraDeadline_) return;
+    unsigned present=0;
+    for (size_t i=0;i<departureRoster_.size();++i)
+        if (std::any_of(roomRoster_.begin(),roomRoster_.end(),[&](const auto& user){
+            return user.id==departureRoster_[i].id;
+        })) present|=1u<<i;
+    using sh3::camera::Result;
+    const auto result=camera_.jump(present & ~lostBoats_);
+    if (result==Result::inactive && now+milliseconds(2350)<cameraDeadline_) return;
+    if (result==Result::noTarget && !cameraRetry_ && now<cameraDeadline_) {
+        cameraRetry_=true;
+        // The first snapshot may have run while the port was still loading.
+        // Only use the eye as our own reference before any successful jump.
+        locate(camera_.slot()==static_cast<size_t>(local-departureRoster_.begin()));
+        notify(l10n::cameraBusy(),1);
+        return;
+    }
+    cameraPending_=false;
+    const auto slot=camera_.slot();
+    logPatrol("camera "+camera_.summary()+" result="+
+              (result==Result::moved ? "moved" : result==Result::inactive ? "inactive" :
+               result==Result::noTarget ? "no_target" : "unsupported")+
+              " slot="+std::to_string(slot+1));
+    if (result!=Result::moved) {
+        notify(result==Result::inactive ? l10n::cameraInactive() :
+               result==Result::noTarget ? l10n::cameraNoTarget() : l10n::cameraUnsupported(),3);
+        return;
+    }
+    const auto& player=departureRoster_.at(slot);
+    const auto name=player.profile ? player.profile->name : preparedFleet_.at(slot).name;
+    wchar_t text[96]{};
+    MultiByteToWideChar(CP_UTF8,0,name.c_str(),-1,text,96);
+    notify(std::wstring(l10n::cameraBoat())+L" · "+text,2);
 }
 
 void CareerPanel::updateCombat() {
