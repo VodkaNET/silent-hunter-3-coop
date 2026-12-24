@@ -102,22 +102,39 @@ void run(const std::filesystem::path& ini) {
         ImGui::End();
         ImGui::Render();
     }
-    // Press and release both segments of the real header control.
+    // Open the header combo and choose each language, including reselecting the active one.
     select(Language::russian);
     ImVec2 origin{};
-    for (int i = 0; i < 8; ++i) {
-        if (i == 1 || i == 4) io.AddMousePosEvent(origin.x + (i == 1 ? 59.f : 19.f), origin.y + 7);
-        if (i == 2 || i == 5) io.AddMouseButtonEvent(0, true);
-        if (i == 3 || i == 6) io.AddMouseButtonEvent(0, false);
+    const auto languageFrame = [&](float scale) {
         ImGui::NewFrame();
         ImGui::SetNextWindowSize(io.DisplaySize);
         ImGui::Begin("panel");
+        ImGui::SetCursorPos({180,60});
         origin = ImGui::GetCursorScreenPos();
-        const bool changed = drawLanguageSwitch(1);
-        require(changed == (i == 3 || i == 6), "Language switch click");
-        require(language() == (i >= 3 && i < 6 ? Language::english : Language::russian), "Language switch state");
+        const bool changed = drawLanguageSwitch(scale);
         ImGui::End();
         ImGui::Render();
+        return changed;
+    };
+    for (float scale : {1.f,1.5f}) {
+        for (auto target : {Language::english,Language::english,Language::russian}) {
+            const bool change = language() != target;
+            require(!languageFrame(scale), "Changed language without interaction");
+            io.AddMousePosEvent(origin.x + 34*scale, origin.y + 8*scale);
+            languageFrame(scale);
+            io.AddMouseButtonEvent(0,true);
+            require(!languageFrame(scale), "Changed language on press");
+            io.AddMouseButtonEvent(0,false);
+            require(!languageFrame(scale), "Changed language on open");
+            languageFrame(scale);
+            // The popup is right aligned and the two rows are 28 logical pixels apart.
+            io.AddMousePosEvent(origin.x + 20*scale,origin.y + 13 + (target == Language::english ? 52 : 24)*scale);
+            languageFrame(scale);
+            io.AddMouseButtonEvent(0,true);
+            require(!languageFrame(scale), "Changed language before release");
+            io.AddMouseButtonEvent(0,false);
+            require(languageFrame(scale) == change && language() == target, "Language combo selection");
+        }
     }
     // Send mouse events to the actual footer without opening browsers or changing the OS clipboard.
     using namespace sh3::ui;

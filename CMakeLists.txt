@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(SilentHunter3Coop VERSION 0.36.0 LANGUAGES CXX)
+project(SilentHunter3Coop VERSION 0.36.1 LANGUAGES CXX)
 configure_file(panel_version.h.in panel_version.h @ONLY)
 
 if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 4)

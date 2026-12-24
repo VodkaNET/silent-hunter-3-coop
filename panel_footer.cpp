@@ -110,13 +110,6 @@ const ProjectLink* drawProjectFooter(float scale) {
         drawMark(draw,link.site,{min.x+offset,min.y+offset},size,
                  hover || focus ? link.highlight : ImGui::GetColorU32(ImGuiCol_TextDisabled),back);
         if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) ImGui::SetClipboardText(link.url);
-        if (hover || (focus && ImGui::GetIO().NavVisible)) {
-            ImGui::BeginTooltip();
-            ImGui::TextUnformatted(link.name);
-            ImGui::TextDisabled("%s",link.url);
-            ImGui::TextUnformatted(l10n::projectLinkHint());
-            ImGui::EndTooltip();
-        }
         x += side+gap;
     }
     ImGui::End();

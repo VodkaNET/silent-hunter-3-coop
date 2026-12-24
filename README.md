@@ -45,8 +45,8 @@ Install **Visual Studio 2022** with **Desktop development with C++**, the x86 to
 ```powershell
 cmake -S . -B build -G "Visual Studio 17 2022" -A Win32 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
 cmake --build build --config Release --target sh3_panel
-Copy-Item .\build\Release\sh3_sync_panel_v0.36.0.exe .\build\Release\SH3-LAN-Host.exe
-Copy-Item .\build\Release\sh3_sync_panel_v0.36.0.exe .\build\Release\SH3-LAN-Guest.exe
+Copy-Item .\build\Release\sh3_sync_panel_v0.36.1.exe .\build\Release\SH3-LAN-Host.exe
+Copy-Item .\build\Release\sh3_sync_panel_v0.36.1.exe .\build\Release\SH3-LAN-Guest.exe
 ```
 
 The two executables in `build\Release` use their filenames to select the host and guest roles. Keep those names when sharing them.

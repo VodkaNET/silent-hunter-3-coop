@@ -3,24 +3,63 @@
 #include <cmath>
 #include <string>
 
-bool drawLanguageSwitch(float scale) {
-    bool changed = false;
-    const auto selected = l10n::language();
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {6 * scale, 2 * scale});
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {2 * scale, 0});
-    for (auto lang : {l10n::Language::russian, l10n::Language::english}) {
-        if (lang == l10n::Language::english) ImGui::SameLine();
-        const bool active = selected == lang;
-        if (active) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_HeaderActive));
-        if (ImGui::Button(lang == l10n::Language::english ? "EN" : "RU", {38 * scale, 0}) && !active) {
-            l10n::select(lang);
-            changed = true;
+namespace {
+void drawLanguage(ImVec2 pos, float height, float scale, l10n::Language language, bool compact) {
+    auto& draw = *ImGui::GetWindowDrawList();
+    const float x = std::round(pos.x + 7*scale);
+    const float y = std::round(pos.y + (height - 12*scale)*.5f);
+    const auto at = [&](float dx, float dy) {
+        return ImVec2{std::round(x + dx*scale), std::round(y + dy*scale)};
+    };
+    const bool russian = language == l10n::Language::russian;
+    if (russian) {
+        draw.AddRectFilled(at(0,0), at(20,4), IM_COL32_WHITE);
+        draw.AddRectFilled(at(0,4), at(20,8), IM_COL32(13,77,182,255));
+        draw.AddRectFilled(at(0,8), at(20,12), IM_COL32(223,43,50,255));
+    } else {
+        constexpr auto red = IM_COL32(211,18,55,255);
+        draw.PushClipRect(at(0,0),at(20,12),true);
+        draw.AddRectFilled(at(0,0),at(20,12),IM_COL32(4,38,110,255));
+        for (auto color : {IM_COL32_WHITE, red}) {
+            const float width = (color == red ? 1.f : 3.f)*scale;
+            draw.AddLine(at(0,0),at(20,12),color,width);
+            draw.AddLine(at(0,12),at(20,0),color,width);
         }
-        if (active) ImGui::PopStyleColor();
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", l10n::languageHint());
+        draw.AddRectFilled(at(8,0),at(12,12),IM_COL32_WHITE);
+        draw.AddRectFilled(at(0,4),at(20,8),IM_COL32_WHITE);
+        draw.AddRectFilled(at(9,0),at(11,12),red);
+        draw.AddRectFilled(at(0,5),at(20,7),red);
+        draw.PopClipRect();
     }
-    ImGui::PopStyleVar(2);
-    return changed;
+    const char* text = compact ? (russian ? "RU" : "EN") : (russian ? "Русский" : "English");
+    draw.AddText({x + 26*scale, std::round(pos.y + (height-ImGui::GetTextLineHeight())*.5f)},
+                 ImGui::GetColorU32(ImGuiCol_Text), text);
+}
+} // namespace
+
+bool drawLanguageSwitch(float scale) {
+    const auto previous = l10n::language();
+    const auto pos = ImGui::GetCursorScreenPos();
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {7*scale, 3*scale});
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {7*scale, 5*scale});
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0, 2*scale});
+    ImGui::SetNextItemWidth(80*scale);
+    ImGui::SetNextWindowSizeConstraints({118*scale,0},{FLT_MAX,FLT_MAX});
+    if (ImGui::BeginCombo("##language", "", ImGuiComboFlags_PopupAlignLeft)) {
+        const float rowHeight = 26*scale;
+        for (const auto lang : {l10n::Language::russian, l10n::Language::english}) {
+            const auto row = ImGui::GetCursorScreenPos();
+            const auto id = lang == l10n::Language::russian ? "##ru" : "##en";
+            if (ImGui::Selectable(id, previous == lang, 0, {0,rowHeight}))
+                l10n::select(lang);
+            if (previous == lang) ImGui::SetItemDefaultFocus();
+            drawLanguage({row.x - 3*scale,row.y}, rowHeight, scale, lang, false);
+        }
+        ImGui::EndCombo();
+    }
+    drawLanguage(pos, ImGui::GetFrameHeight(), scale, l10n::language(), true);
+    ImGui::PopStyleVar(3);
+    return previous != l10n::language();
 }
 
 void drawPanelTabIcon(ImDrawList& draw, PanelTabIcon icon, ImVec2 origin, float size, bool animate) {
