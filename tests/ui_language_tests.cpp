@@ -5,6 +5,7 @@
 #include "realism.h"
 #include "player_profile.h"
 #include "panel_tabs.h"
+#include "panel_footer.h"
 #include <cstdio>
 #include <filesystem>
 #include <stdexcept>
@@ -117,6 +118,48 @@ void run(const std::filesystem::path& ini) {
         require(language() == (i >= 3 && i < 6 ? Language::english : Language::russian), "Language switch state");
         ImGui::End();
         ImGui::Render();
+    }
+    // Send mouse events to the actual footer without opening browsers or changing the OS clipboard.
+    using namespace sh3::ui;
+    const char* expected[]{
+        "https://discord.gg/HHJuX22pka",
+        "https://github.com/VodkaNET/silent-hunter-3-coop",
+        "https://www.moddb.com/mods/silent-hunter-3-co-op-tools",
+        "https://boosty.to/vodkanet"
+    };
+    static_assert(IM_ARRAYSIZE(expected) == projectLinks.size());
+    std::string copied;
+    auto& platform = ImGui::GetPlatformIO();
+    platform.Platform_ClipboardUserData = &copied;
+    platform.Platform_SetClipboardTextFn = [](ImGuiContext*, const char* value) {
+        *static_cast<std::string*>(ImGui::GetPlatformIO().Platform_ClipboardUserData) = value;
+    };
+    const auto frame = [](float scale) {
+        ImGui::NewFrame();
+        const auto* clicked = drawProjectFooter(scale);
+        ImGui::Render();
+        return clicked;
+    };
+    for (float scale : {1.f,1.5f}) {
+        select(scale==1.f ? Language::russian : Language::english);
+        io.DisplaySize = {620*scale,380*scale};
+        ImGui::GetStyle().WindowPadding = {22*scale,19*scale};
+        require(!frame(scale), "Automatic activation on resize");
+        for (size_t i=0; i<projectLinks.size(); ++i) {
+            const float x = io.DisplaySize.x - scale*(38+38*static_cast<float>(projectLinks.size()-1-i));
+            io.AddMousePosEvent(x,io.DisplaySize.y-footerHeight(scale)*.5f);
+            require(!frame(scale), "Hover opened a project page");
+            io.AddMouseButtonEvent(0,true);
+            require(!frame(scale), "Premature link activation");
+            io.AddMouseButtonEvent(0,false);
+            const auto* clicked = frame(scale);
+            require(clicked && std::string_view(clicked->url)==expected[i],"Incorrect project link");
+            copied.clear();
+            io.AddMouseButtonEvent(1,true);
+            require(!frame(scale) && copied==expected[i],"Right click did not copy the destination");
+            io.AddMouseButtonEvent(1,false);
+            require(!frame(scale),"Copy opened an external page");
+        }
     }
     ImGui::DestroyContext();
 }

@@ -1,0 +1,6 @@
+#pragma once
+
+// Generated from the project version for both the panel and the Windows resource compiler.
+#define SH3_VERSION_TEXT "@PROJECT_VERSION@"
+#define SH3_VERSION_WIDE L"@PROJECT_VERSION@"
+#define SH3_VERSION_NUMBERS @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0

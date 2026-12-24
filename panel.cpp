@@ -17,6 +17,8 @@
 #include "panel_graphics.h"
 #include "player_panel.h"
 #include "panel_assets.h"
+#include "panel_version.h"
+#include "panel_footer.h"
 #include "panel_tabs.h"
 #include "imgui.h"
 #include "imgui_impl_win32.h"
@@ -327,7 +329,7 @@ PanelSettings readSettings() {
         result.logs = result.shared / L"logs";
         std::filesystem::create_directories(result.shared);
     } else if (count != 1) {
-        throw std::runtime_error(l10n::textUsageSh3SyncPanelV35Host());
+        throw std::runtime_error(executable.filename().u8string() + " [--host SHARED_FOLDER | --guest SHARED_FOLDER]");
     } else if (_wcsicmp(executable.filename().c_str(), L"SH3-LAN-Host.exe") == 0) {
         result.lan.emplace();
         result.lan->roomCode = sh3::newRoomCode();
@@ -559,7 +561,7 @@ public:
         ImGui::NewFrame();
         const auto* viewport = ImGui::GetMainViewport();
         ImGui::SetNextWindowPos(viewport->WorkPos);
-        ImGui::SetNextWindowSize(viewport->WorkSize);
+        ImGui::SetNextWindowSize({viewport->WorkSize.x, viewport->WorkSize.y - sh3::ui::footerHeight(scale_)});
         ImGui::Begin("##panel", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
                      ImGuiWindowFlags_NoSavedSettings);
         drawHeader();
@@ -614,8 +616,17 @@ public:
             ImGui::EndTabBar();
         }
         ImGui::End();
+        const auto* link = sh3::ui::drawProjectFooter(scale_);
         ImGui::Render();
         if (!graphics_.render(ImGui::GetDrawData())) throw std::runtime_error(l10n::textDirect3DDeviceLost());
+        if (link) {
+            const auto url = wide(link->url);
+            const auto result = ShellExecuteW(window_, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            if (reinterpret_cast<INT_PTR>(result) <= 32) {
+                const auto message = std::wstring(l10n::projectLinkError()) + L"\n\n" + url;
+                MessageBoxW(window_, message.c_str(), SH3_TOOLS_TITLE, MB_OK | MB_ICONWARNING);
+            }
+        }
     }
 
     void shortcut() {
@@ -1216,7 +1227,7 @@ int runPanel(HINSTANCE instance, int show) {
     RECT usable{};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &usable, 0);
     const auto height = std::min<LONG>(MulDiv(panel.joining() ? 570 : 820, dpi, 96), usable.bottom - usable.top - 24);
-    const auto window = CreateWindowExW(0, panelClass, SH3_TOOLS_TITLE, WS_OVERLAPPEDWINDOW,
+    const auto window = CreateWindowExW(0, panelClass, SH3_TOOLS_TITLE L"  v" SH3_VERSION_WIDE, WS_OVERLAPPEDWINDOW,
         CW_USEDEFAULT, CW_USEDEFAULT, MulDiv(780, dpi, 96), height, nullptr, nullptr, instance, &panel);
     if (!window) throw std::runtime_error(l10n::textNotOpenPanelWindow());
 

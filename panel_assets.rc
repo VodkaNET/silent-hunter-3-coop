@@ -1,11 +1,12 @@
 #include "panel_assets.h"
+#include "panel_version.h"
 
 IDI_SH3_APP ICON "assets/silent-hunter-iii.ico"
 IDR_SH3_LOGO RCDATA "assets/silent-hunter-iii.png"
 
 1 VERSIONINFO
-FILEVERSION 27,0,0,0
-PRODUCTVERSION 27,0,0,0
+FILEVERSION SH3_VERSION_NUMBERS
+PRODUCTVERSION SH3_VERSION_NUMBERS
 FILEOS 0x40004
 FILETYPE 1
 BEGIN
@@ -15,8 +16,8 @@ BEGIN
         BEGIN
             VALUE "FileDescription", SH3_TOOLS_TITLE
             VALUE "ProductName", SH3_TOOLS_TITLE
-            VALUE "FileVersion", "27.0.0.0"
-            VALUE "ProductVersion", "27.0.0.0"
+            VALUE "FileVersion", SH3_VERSION_TEXT
+            VALUE "ProductVersion", SH3_VERSION_TEXT
         END
     END
     BLOCK "VarFileInfo"

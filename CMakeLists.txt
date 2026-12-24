@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
-project(SilentHunter3Coop LANGUAGES CXX)
+project(SilentHunter3Coop VERSION 0.36.0 LANGUAGES CXX)
+configure_file(panel_version.h.in panel_version.h @ONLY)
 
 if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
     message(FATAL_ERROR "Configure the project for Windows x86 (use -A Win32 in VS2022).")
@@ -28,12 +29,13 @@ add_library(sh3_imgui STATIC
 target_include_directories(sh3_imgui PUBLIC ${imgui_dir} ${imgui_dir}/backends)
 target_link_libraries(sh3_imgui PUBLIC d3d11 dxgi d3dcompiler dwmapi)
 
-add_executable(sh3_panel WIN32 panel.cpp ui_text.cpp discord_presence.cpp panel_graphics.cpp panel_tabs.cpp panel_images.cpp player_panel.cpp panel_assets.rc
+add_executable(sh3_panel WIN32 panel.cpp ui_text.cpp discord_presence.cpp panel_graphics.cpp panel_tabs.cpp panel_footer.cpp panel_images.cpp player_panel.cpp panel_assets.rc
     live_session.cpp game_exit.cpp live_link.cpp lan_transport.cpp patrol_share.cpp mission_cleanup.cpp player_profile.cpp game_input.cpp career.cpp career_panel.cpp ally_camera.cpp career_picker.cpp career_saves.cpp combat_log.cpp guest_saves.cpp career_renown.cpp career_return.cpp native_patrol.cpp patrol_watch.cpp port_save.cpp armament.cpp lan_score_image.cpp realism.cpp game_overlay.cpp)
-set_target_properties(sh3_panel PROPERTIES OUTPUT_NAME sh3_sync_panel_v35)
+set_target_properties(sh3_panel PROPERTIES OUTPUT_NAME sh3_sync_panel_v${PROJECT_VERSION})
 target_compile_definitions(sh3_panel PRIVATE UNICODE _UNICODE)
-target_include_directories(sh3_panel PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(sh3_panel PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR})
 set_property(SOURCE panel_assets.rc APPEND PROPERTY OBJECT_DEPENDS
+    "${CMAKE_CURRENT_BINARY_DIR}/panel_version.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/assets/silent-hunter-iii.png"
     "${CMAKE_CURRENT_SOURCE_DIR}/assets/silent-hunter-iii.ico")
 target_link_libraries(sh3_panel PRIVATE sh3_time wevtapi sh3_imgui shell32 comdlg32 ws2_32 iphlpapi bcrypt msimg32 windowscodecs ole32 windowsapp)
@@ -46,8 +48,8 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
-    add_executable(sh3_language_tests tests/ui_language_tests.cpp ui_text.cpp panel_tabs.cpp)
-    target_include_directories(sh3_language_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    add_executable(sh3_language_tests tests/ui_language_tests.cpp ui_text.cpp panel_tabs.cpp panel_footer.cpp)
+    target_include_directories(sh3_language_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR})
     target_compile_features(sh3_language_tests PRIVATE cxx_std_17)
     target_link_libraries(sh3_language_tests PRIVATE sh3_imgui)
     if(MSVC)
